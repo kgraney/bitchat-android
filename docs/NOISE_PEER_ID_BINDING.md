@@ -82,3 +82,59 @@ Fixed freshness vectors at synthetic receiver time `1700000000` seconds:
 | `9223372036854775807` | greater than 300 | reject |
 
 Signature and key validation still apply after this freshness check.
+
+## Nostr route binding (`[FAVORITED]` and `NOSTR_ROUTE_EXCHANGE`)
+
+Linking a peer's 32-byte X25519 Noise static key to a Nostr `npub` uses a
+cross-client BIP-340 Schnorr proof compatible with iOS `FriendInvite`:
+
+- **Binding digest**: `SHA-256("bitchat-invite-v1" || noisePublicKey || signingPublicKey)`,
+  where both `noisePublicKey` and `signingPublicKey` are 32 bytes.
+- **Proof**: a 64-byte BIP-340 Schnorr signature created by the Nostr secp256k1
+  key corresponding to `npub` over the binding digest.
+- **Wire encoding (5-field signed `[FAVORITED]` bundle)**:
+  `[FAVORITED]:<npub>:<b64url(noiseKey)>:<b64url(signingKey)>:<b64url(signature)>`
+  using unpadded URL-safe Base64 (250 UTF-8 bytes, fitting within the 255-byte
+  `PrivateMessagePacket` TLV `CONTENT` limit).
+- **`NoisePayloadType.NOSTR_ROUTE_EXCHANGE` (`0x22`)**: carries the UTF-8
+  5-field signed bundle directly inside an authenticated mesh Noise session and
+  is ignored if received over Nostr. Because iOS 2.x removed the manual
+  Favorites UI and sends `NOSTR_ROUTE_EXCHANGE` when the remote peer consents
+  to Nostr DM continuity, a verified `NOSTR_ROUTE_EXCHANGE` records both the
+  peer's `npub` and `theyFavoritedUs = true` (leaving local `isFavorite`
+  unchanged so the local user's favorite toggle remains explicit).
+
+Fail-closed acceptance rules:
+
+- **Mesh (`[FAVORITED]` and `NOSTR_ROUTE_EXCHANGE`)**:
+  - The peer identity is taken from the authenticated Noise session's
+    `remoteStaticKey`, whose derived 16-hex ID must match `fromPeerID` and must
+    not match the local peer ID.
+  - Bare 2-field `[FAVORITED]:<npub>` messages over mesh never bind an `npub`
+    (they only update `theyFavoritedUs` for legacy compatibility); binding an
+    `npub` over mesh requires a valid 5-field BIP-340 proof whose
+    `noisePublicKey` matches `remoteStaticKey` and whose `signingPublicKey`
+    matches any known authenticated or announced signing key for that peer.
+  - A binding claiming an `npub` already owned by a different Noise key or mesh
+    peer ID is rejected.
+- **Nostr (`[FAVORITED]` / `[UNFAVORITED]`)**:
+  - Rejected on geohash DMs (ephemeral location identities must never mutate
+    account favorites).
+  - Rejected if a 5-field bundle fails BIP-340 verification, if any embedded
+    `npub` differs from the NIP-17 authenticated sender, if the sender does not
+    map to an existing known contact Noise key, or if a signed bundle's
+    `noisePublicKey` disagrees with that contact's Noise key.
+
+Fixed synthetic golden vector (`bitchat-invite-v1`, BIP-340):
+
+| Field | Value |
+|---|---|
+| Synthetic Nostr secret key | `0000000000000000000000000000000000000000000000000000000000000003` |
+| Derived x-only pubkey | `f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9` |
+| `npub` | `npub1lycg5qvjtrp3qjf5f7zl382j9x6nrjz9sdhenvyxq8c3808qxmus6gq266` |
+| `noisePublicKey` (32 B) | `101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f` |
+| `signingPublicKey` (32 B) | `404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f` |
+| `auxRand` (32 B) | `a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5` |
+| `bindingDigest` (32 B) | `354075140dbf11b4fd6b9ba190cc14db868623226387e88463f0b6809881f3e9` |
+| BIP-340 signature (64 B) | `64570be6eac0ae5a222f32409707ee71d2df9207df537d0166ae0b17d57b21c984d08fb8c428bbc853edbb42b71598bd35f2869a76ed7447bfc182539e591fb0` |
+| Encoded bundle (250 B) | `[FAVORITED]:npub1lycg5qvjtrp3qjf5f7zl382j9x6nrjz9sdhenvyxq8c3808qxmus6gq266:EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8:QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8:ZFcL5urArloiLzJAlwfucdLfkgffU30BZq4LF9V7IcmE0I-4xCi7yFPtu0K3FZi9NfKGmnbtdEe_wYJTnlkfsA` |

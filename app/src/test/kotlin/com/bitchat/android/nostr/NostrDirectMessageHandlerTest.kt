@@ -1,6 +1,10 @@
 package com.bitchat.android.nostr
 
+import android.content.Context
 import android.os.Build
+import com.bitchat.android.crypto.NostrBindingProof
+import com.bitchat.android.favorites.FavoriteControlMessage
+import com.bitchat.android.favorites.FavoritesPersistenceService
 import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.services.ConversationRepository
 import com.bitchat.android.services.InMemoryConversationStorageCipher
@@ -23,6 +27,8 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,10 +64,17 @@ class NostrDirectMessageHandlerTest {
             storageCipher = InMemoryConversationStorageCipher()
         )
         AppStateStore.setConversationRepositoryForTest(conversationRepository)
+        FavoritesPersistenceService.initializeForTest(
+            RuntimeEnvironment.getApplication().getSharedPreferences(
+                "nostr-dm-favs-${UUID.randomUUID()}",
+                Context.MODE_PRIVATE
+            )
+        )
     }
 
     @After
     fun tearDown() {
+        FavoritesPersistenceService.resetForTest()
         AppStateStore.clear()
         AppStateStore.setConversationRepositoryForTest(null)
         conversationRepository.closeForTest()
@@ -191,6 +204,147 @@ class NostrDirectMessageHandlerTest {
         } finally {
             dataManager.removeGeohashBlockedUser(sender.publicKeyHex.lowercase())
         }
+    }
+
+    @Test
+    fun `nostr favorite notification rejects spoofing, noise-key hijack, forged bundles, and geohash DMs`() {
+        val application = RuntimeEnvironment.getApplication()
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val dataManager = DataManager(application)
+        val privateChatManager = PrivateChatManager(
+            state = state,
+            messageManager = MessageManager(state),
+            dataManager = dataManager,
+            noiseSessionDelegate = mock<NoiseSessionDelegate>()
+        )
+        val seenStore = mock<SeenMessageStore>()
+        whenever(seenStore.hasDelivered(any())).thenReturn(true)
+        whenever(seenStore.hasBeenReadLocally(any())).thenReturn(false)
+        val handler = NostrDirectMessageHandler(
+            application = application,
+            state = state,
+            privateChatManager = privateChatManager,
+            updateDeliveryStatus = { _, _ -> },
+            scope = scope,
+            repo = GeohashRepository(application, state, dataManager, scope),
+            dataManager = dataManager,
+            seenStoreProvider = { seenStore }
+        )
+
+        val recipient = NostrIdentity.generate()
+        val victim = NostrIdentity.generate()
+        val attacker = NostrIdentity.generate()
+        val victimNoiseKey = ByteArray(32) { 0x2A }
+        val victimSigningKey = ByteArray(32) { 0x3B }
+        val now = (System.currentTimeMillis() / 1000).toInt()
+
+        FavoritesPersistenceService.shared.updateFavoriteStatus(victimNoiseKey, "victim", isFavorite = true)
+        FavoritesPersistenceService.shared.updateNostrPublicKey(victimNoiseKey, victim.npub)
+
+        // 1. Attacker sends legacy 2-field [FAVORITED]:<victim.npub> -> must be rejected.
+        val spoofedLegacy = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                    content = "[FAVORITED]:${victim.npub}",
+                    messageID = "spoof-legacy"
+                )
+            ),
+            sender = attacker,
+            recipient = recipient,
+            rumorCreatedAt = now - 60,
+            giftWrapCreatedAt = now - 5
+        )
+        handler.onGiftWrap(spoofedLegacy, "", recipient)
+        assertFalse(FavoritesPersistenceService.shared.getFavoriteStatus(victimNoiseKey)!!.theyFavoritedUs)
+        assertEquals(victim.npub, FavoritesPersistenceService.shared.findNostrPubkey(victimNoiseKey))
+
+        // 2. Attacker signs a valid 5-field bundle with attacker's key naming victimNoiseKey -> must NOT hijack victim's npub.
+        val hijackBundle = FavoriteControlMessage.encodeSigned(
+            isFavorite = true,
+            npub = attacker.npub,
+            noisePublicKey = victimNoiseKey,
+            signingPublicKey = victimSigningKey,
+            nostrPrivateKeyHex = attacker.privateKeyHex
+        )
+        val hijackWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                    content = hijackBundle,
+                    messageID = "hijack-noise-key"
+                )
+            ),
+            sender = attacker,
+            recipient = recipient,
+            rumorCreatedAt = now - 50,
+            giftWrapCreatedAt = now - 5
+        )
+        handler.onGiftWrap(hijackWrap, "", recipient)
+        assertFalse(FavoritesPersistenceService.shared.getFavoriteStatus(victimNoiseKey)!!.theyFavoritedUs)
+        assertEquals(victim.npub, FavoritesPersistenceService.shared.findNostrPubkey(victimNoiseKey))
+
+        // 3. Geohash DM from known victim with valid signed bundle -> must be rejected.
+        val victimSignedBundle = FavoriteControlMessage.encodeSigned(
+            isFavorite = true,
+            npub = victim.npub,
+            noisePublicKey = victimNoiseKey,
+            signingPublicKey = victimSigningKey,
+            nostrPrivateKeyHex = victim.privateKeyHex
+        )
+        val geoWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                    content = victimSignedBundle,
+                    messageID = "geo-fav"
+                )
+            ),
+            sender = victim,
+            recipient = recipient,
+            rumorCreatedAt = now - 40,
+            giftWrapCreatedAt = now - 5
+        )
+        handler.onGiftWrap(geoWrap, "zzzzzz", recipient)
+        assertFalse(FavoritesPersistenceService.shared.getFavoriteStatus(victimNoiseKey)!!.theyFavoritedUs)
+
+        // 4. Forged 5-field bundle from victim -> must be rejected.
+        val forgedSig = NostrBindingProof.signBinding(victimNoiseKey, victimSigningKey, victim.privateKeyHex)!!
+            .also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+        val forgedBundle = NostrBindingProof.encodeSignedFavoritePayload(
+            victim.npub,
+            victimNoiseKey,
+            victimSigningKey,
+            forgedSig
+        )
+        val forgedWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                    content = forgedBundle,
+                    messageID = "forged-fav"
+                )
+            ),
+            sender = victim,
+            recipient = recipient,
+            rumorCreatedAt = now - 30,
+            giftWrapCreatedAt = now - 5
+        )
+        handler.onGiftWrap(forgedWrap, "", recipient)
+        assertFalse(FavoritesPersistenceService.shared.getFavoriteStatus(victimNoiseKey)!!.theyFavoritedUs)
+
+        // 5. Valid signed 5-field bundle from known victim on account DM -> accepted.
+        val validWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                    content = victimSignedBundle,
+                    messageID = "valid-fav"
+                )
+            ),
+            sender = victim,
+            recipient = recipient,
+            rumorCreatedAt = now - 20,
+            giftWrapCreatedAt = now - 5
+        )
+        handler.onGiftWrap(validWrap, "", recipient)
+        assertTrue(FavoritesPersistenceService.shared.getFavoriteStatus(victimNoiseKey)!!.theyFavoritedUs)
+        assertEquals(victim.npub, FavoritesPersistenceService.shared.findNostrPubkey(victimNoiseKey))
     }
 
     private fun waitForMessage(state: ChatState, messageId: String) {

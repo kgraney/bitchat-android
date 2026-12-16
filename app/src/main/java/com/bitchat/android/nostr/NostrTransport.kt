@@ -215,7 +215,14 @@ class NostrTransport(
                     return@launch
                 }
                 
-                val content = FavoriteControlMessage.encode(isFavorite, senderIdentity.npub)
+                val meshService = com.bitchat.android.service.MeshServiceHolder.meshService
+                val content = FavoriteControlMessage.encodeSigned(
+                    isFavorite = isFavorite,
+                    npub = senderIdentity.npub,
+                    noisePublicKey = meshService?.getStaticNoisePublicKey(),
+                    signingPublicKey = meshService?.getSigningPublicKey(),
+                    nostrPrivateKeyHex = senderIdentity.privateKeyHex
+                )
 
                 val recipientHex = ContactIdentityResolver.nostrPubkeyHex(recipientNostrPubkey)
                 if (recipientHex == null) {

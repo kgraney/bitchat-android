@@ -1453,6 +1453,10 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
     fun getStaticNoisePublicKey(): ByteArray? {
         return encryptionService.getStaticPublicKey()
     }
+
+    fun getSigningPublicKey(): ByteArray? {
+        return encryptionService.getSigningPublicKey()
+    }
     
     /**
      * Check if encryption icon should be shown for a peer

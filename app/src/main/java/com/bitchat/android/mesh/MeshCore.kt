@@ -985,6 +985,7 @@ class MeshCore(
     fun getIdentityFingerprint(): String = encryptionService.getIdentityFingerprint()
 
     fun getStaticNoisePublicKey(): ByteArray? = encryptionService.getStaticPublicKey()
+    fun getSigningPublicKey(): ByteArray? = encryptionService.getSigningPublicKey()
 
     fun shouldShowEncryptionIcon(peerID: String): Boolean = encryptionService.hasEstablishedSession(peerID)
 

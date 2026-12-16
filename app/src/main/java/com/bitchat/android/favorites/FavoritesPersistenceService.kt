@@ -76,7 +76,10 @@ interface FavoritesChangeListener {
  * Manages favorites with Noise↔Nostr mapping
  * Singleton pattern matching iOS implementation.
  */
-class FavoritesPersistenceService private constructor(private val context: Context) {
+class FavoritesPersistenceService private constructor(
+    private val stateManager: SecureIdentityStateManager
+) {
+    private constructor(context: Context) : this(SecureIdentityStateManager(context))
 
     companion object {
         private const val TAG = "FavoritesPersistenceService"
@@ -98,9 +101,23 @@ class FavoritesPersistenceService private constructor(private val context: Conte
                 }
             }
         }
+
+        @androidx.annotation.VisibleForTesting
+        internal fun initializeForTest(prefs: android.content.SharedPreferences) {
+            synchronized(this) {
+                INSTANCE = FavoritesPersistenceService(SecureIdentityStateManager(prefs, testOnly = true))
+            }
+        }
+
+        @androidx.annotation.VisibleForTesting
+        internal fun resetForTest() {
+            synchronized(this) {
+                INSTANCE?.clearAllFavorites()
+                INSTANCE = null
+            }
+        }
     }
 
-    private val stateManager = SecureIdentityStateManager(context)
     private val gson = Gson()
     private val favorites = mutableMapOf<String, FavoriteRelationship>() // noiseHex -> relationship
     private val peerIdIndex = mutableMapOf<String, String>() // peerID (lowercase 16-hex) -> npub

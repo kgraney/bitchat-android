@@ -1594,6 +1594,8 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
 
     override fun getStaticNoisePublicKey(): ByteArray? = meshCore.getStaticNoisePublicKey()
 
+    override fun getSigningPublicKey(): ByteArray? = meshCore.getSigningPublicKey()
+
     /**
      * @return true if the UI should show an “encrypted” indicator for this peer.
      */

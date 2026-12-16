@@ -1,16 +1,22 @@
 package com.bitchat.android.mesh
 
+import android.content.Context
 import android.os.Build
+import com.bitchat.android.crypto.NostrBindingProof
+import com.bitchat.android.favorites.FavoriteControlMessage
+import com.bitchat.android.favorites.FavoritesPersistenceService
 import com.bitchat.android.model.IdentityAnnouncement
 import com.bitchat.android.model.AuthenticatedPeerState
 import com.bitchat.android.model.BitchatFilePacket
 import com.bitchat.android.model.NoisePayload
 import com.bitchat.android.model.NoisePayloadType
 import com.bitchat.android.model.PeerCapabilities
+import com.bitchat.android.model.PrivateMessagePacket
 import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.noise.NoisePeerIdentity
 import com.bitchat.android.noise.AuthenticatedNoiseSession
 import com.bitchat.android.noise.NoiseDecryptionResult
+import com.bitchat.android.nostr.Bech32
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.protocol.SpecialRecipients
@@ -18,8 +24,11 @@ import com.bitchat.android.services.meshgraph.MeshGraphService
 import com.bitchat.android.util.AppConstants
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import java.util.UUID
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,7 +64,11 @@ class MessageHandlerTest {
     @Before
     fun setup() {
         MeshGraphService.resetForTesting()
-        handler = MessageHandler(myPeerID, RuntimeEnvironment.getApplication())
+        val app = RuntimeEnvironment.getApplication()
+        FavoritesPersistenceService.initializeForTest(
+            app.getSharedPreferences("msg-handler-favs-${UUID.randomUUID()}", Context.MODE_PRIVATE)
+        )
+        handler = MessageHandler(myPeerID, app)
         delegate = mock()
         handler.delegate = delegate
 
@@ -70,6 +83,7 @@ class MessageHandlerTest {
 
     @After
     fun tearDown() {
+        FavoritesPersistenceService.resetForTest()
         MeshGraphService.resetForTesting()
     }
 
@@ -433,6 +447,134 @@ class MessageHandlerTest {
         )
 
         assertTrue(handler.handleNoiseEncrypted(RoutedPacket(encryptedPacket(), peerID, "direct-link")))
+    }
+
+    @Test
+    fun `mesh signed favorite binds verified npub and updates theyFavoritedUs`() = runBlocking {
+        val privHex = "0000000000000000000000000000000000000000000000000000000000000003"
+        val npub = Bech32.encode("npub", NostrBindingProof.deriveXOnlyPublicKeyHex(privHex)!!.hexToBytes())
+        val signedContent = FavoriteControlMessage.encodeSigned(
+            isFavorite = true,
+            npub = npub,
+            noisePublicKey = noiseKey,
+            signingPublicKey = signingKey,
+            nostrPrivateKeyHex = privHex
+        )
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(peerInfo(signingKey))
+        whenever(delegate.encryptForPeer(any(), eq(peerID))).thenReturn(byteArrayOf(0x55))
+        val pm = PrivateMessagePacket(messageID = "fav-mesh-1", content = signedContent).encode()!!
+        val plaintext = NoisePayload(NoisePayloadType.PRIVATE_MESSAGE, pm).encode()
+        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
+            NoiseDecryptionResult(plaintext, authenticatedSession)
+        )
+
+        assertTrue(handler.handleNoiseEncrypted(RoutedPacket(encryptedPacket(), peerID, "direct-link")))
+
+        val status = FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
+        assertTrue(status?.theyFavoritedUs == true)
+        assertEquals(npub, status?.peerNostrPublicKey)
+        assertEquals(npub, FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID))
+    }
+
+    @Test
+    fun `mesh bare 2-field favorite updates theyFavoritedUs without binding unauthenticated npub`() = runBlocking {
+        val victimPriv = "0000000000000000000000000000000000000000000000000000000000000005"
+        val victimNpub = Bech32.encode("npub", NostrBindingProof.deriveXOnlyPublicKeyHex(victimPriv)!!.hexToBytes())
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(peerInfo(signingKey))
+        whenever(delegate.encryptForPeer(any(), eq(peerID))).thenReturn(byteArrayOf(0x55))
+        val pm = PrivateMessagePacket(messageID = "fav-mesh-bare", content = "[FAVORITED]:$victimNpub").encode()!!
+        val plaintext = NoisePayload(NoisePayloadType.PRIVATE_MESSAGE, pm).encode()
+        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
+            NoiseDecryptionResult(plaintext, authenticatedSession)
+        )
+
+        assertTrue(handler.handleNoiseEncrypted(RoutedPacket(encryptedPacket(), peerID, "direct-link")))
+
+        val status = FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
+        assertTrue(status?.theyFavoritedUs == true)
+        assertNull("Unauthenticated bare mesh npub must never be bound", status?.peerNostrPublicKey)
+        assertNull(FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID))
+    }
+
+    @Test
+    fun `mesh NOSTR_ROUTE_EXCHANGE accepts valid binding and rejects mismatched keys or hijacked npub`() = runBlocking {
+        val privHex = "0000000000000000000000000000000000000000000000000000000000000007"
+        val npub = Bech32.encode("npub", NostrBindingProof.deriveXOnlyPublicKeyHex(privHex)!!.hexToBytes())
+        val otherPriv = "0000000000000000000000000000000000000000000000000000000000000009"
+        val otherNpub = Bech32.encode("npub", NostrBindingProof.deriveXOnlyPublicKeyHex(otherPriv)!!.hexToBytes())
+        val otherNoiseKey = ByteArray(32) { 0x3C }
+        val wrongSigningKey = ByteArray(32) { 0x7E }
+
+        // Pre-seed another peer owning otherNpub.
+        FavoritesPersistenceService.shared.updateNostrPublicKey(otherNoiseKey, otherNpub)
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(peerInfo(signingKey))
+
+        // 1. Mismatched Noise key -> rejected.
+        val wrongNoisePayload = FavoriteControlMessage.encodeSigned(
+            isFavorite = true,
+            npub = npub,
+            noisePublicKey = otherNoiseKey,
+            signingPublicKey = signingKey,
+            nostrPrivateKeyHex = privHex
+        ).toByteArray(Charsets.UTF_8)
+        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
+            NoiseDecryptionResult(NoisePayload(NoisePayloadType.NOSTR_ROUTE_EXCHANGE, wrongNoisePayload).encode(), authenticatedSession)
+        )
+        handler.handleNoiseEncrypted(RoutedPacket(encryptedPacket(), peerID, "direct-link"))
+        assertNull(FavoritesPersistenceService.shared.findNostrPubkey(noiseKey))
+
+        // 2. Mismatched signing key -> rejected.
+        val wrongSignPayload = FavoriteControlMessage.encodeSigned(
+            isFavorite = true,
+            npub = npub,
+            noisePublicKey = noiseKey,
+            signingPublicKey = wrongSigningKey,
+            nostrPrivateKeyHex = privHex
+        ).toByteArray(Charsets.UTF_8)
+        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
+            NoiseDecryptionResult(NoisePayload(NoisePayloadType.NOSTR_ROUTE_EXCHANGE, wrongSignPayload).encode(), authenticatedSession)
+        )
+        handler.handleNoiseEncrypted(RoutedPacket(encryptedPacket(), peerID, "direct-link"))
+        assertNull(FavoritesPersistenceService.shared.findNostrPubkey(noiseKey))
+
+        // 3. Valid proof claiming another peer's npub -> rejected.
+        val hijackedNpubPayload = FavoriteControlMessage.encodeSigned(
+            isFavorite = true,
+            npub = otherNpub,
+            noisePublicKey = noiseKey,
+            signingPublicKey = signingKey,
+            nostrPrivateKeyHex = otherPriv
+        ).toByteArray(Charsets.UTF_8)
+        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
+            NoiseDecryptionResult(NoisePayload(NoisePayloadType.NOSTR_ROUTE_EXCHANGE, hijackedNpubPayload).encode(), authenticatedSession)
+        )
+        handler.handleNoiseEncrypted(RoutedPacket(encryptedPacket(), peerID, "direct-link"))
+        assertNull(FavoritesPersistenceService.shared.findNostrPubkey(noiseKey))
+        assertNull(FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey))
+
+        // 4. Valid proof matching session Noise key, signing key, and unowned npub -> accepted.
+        val validPayload = FavoriteControlMessage.encodeSigned(
+            isFavorite = true,
+            npub = npub,
+            noisePublicKey = noiseKey,
+            signingPublicKey = signingKey,
+            nostrPrivateKeyHex = privHex
+        ).toByteArray(Charsets.UTF_8)
+        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
+            NoiseDecryptionResult(NoisePayload(NoisePayloadType.NOSTR_ROUTE_EXCHANGE, validPayload).encode(), authenticatedSession)
+        )
+        handler.handleNoiseEncrypted(RoutedPacket(encryptedPacket(), peerID, "direct-link"))
+        assertEquals(npub, FavoritesPersistenceService.shared.findNostrPubkey(noiseKey))
+        assertEquals(npub, FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(peerID))
+        val status = FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
+        assertTrue(
+            "Verified NOSTR_ROUTE_EXCHANGE must mark theyFavoritedUs so mutual Nostr fallback works with iOS 2.x",
+            status?.theyFavoritedUs == true
+        )
+        assertFalse(
+            "Verified NOSTR_ROUTE_EXCHANGE must not unilaterally flip local isFavorite",
+            status?.isFavorite == true
+        )
     }
 
     private fun encryptedPacket(): BitchatPacket = BitchatPacket(

@@ -95,7 +95,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                         // Handle favorite/unfavorite notifications embedded as PMs
                         val pmContent = privateMessage.content
                         if (FavoriteControlMessage.parse(pmContent) != null) {
-                            handleFavoriteNotificationFromMesh(pmContent, peerID)
+                            handleFavoriteNotificationFromMesh(
+                                content = pmContent,
+                                fromPeerID = peerID,
+                                sessionRemoteNoiseKey = decryption.authenticatedSession.remoteStaticKey
+                            )
                             // Acknowledge delivery for UX parity
                             sendDeliveryAck(privateMessage.messageID, peerID)
                             return true
@@ -174,6 +178,14 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                             decryption.authenticatedSession
                         )
                     }
+                }
+
+                com.bitchat.android.model.NoisePayloadType.NOSTR_ROUTE_EXCHANGE -> {
+                    handleNostrRouteExchangeFromMesh(
+                        payload = noisePayload.data,
+                        fromPeerID = peerID,
+                        sessionRemoteNoiseKey = decryption.authenticatedSession.remoteStaticKey
+                    )
                 }
                 
                 com.bitchat.android.model.NoisePayloadType.DELIVERED -> {
@@ -634,61 +646,161 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
 
     /**
      * Handle favorite/unfavorite notification received over mesh as a private message.
-     * Content format: "[FAVORITED]:npub..." or "[UNFAVORITED]:npub..."
+     * Content format: "[FAVORITED]:<npub>:<b64url(noise)>:<b64url(sign)>:<b64url(sig)>",
+     * "[FAVORITED]:npub...", or "[UNFAVORITED]:npub...".
      */
-    private fun handleFavoriteNotificationFromMesh(content: String, fromPeerID: String) {
+    private fun handleFavoriteNotificationFromMesh(
+        content: String,
+        fromPeerID: String,
+        sessionRemoteNoiseKey: ByteArray
+    ) {
         try {
             val control = FavoriteControlMessage.parse(content) ?: return
+            val derivedPeerID = com.bitchat.android.noise.NoisePeerIdentity
+                .derivePeerID(sessionRemoteNoiseKey)
+                ?: return
+            if (derivedPeerID == myPeerID || !derivedPeerID.equals(fromPeerID, ignoreCase = true)) {
+                Log.w(TAG, "Dropping mesh favorite notification with mismatched Noise session identity")
+                return
+            }
 
             val peerInfo = delegate?.getPeerInfo(fromPeerID)
-            val noiseKey = peerInfo?.noisePublicKey
-            if (noiseKey != null) {
-                com.bitchat.android.favorites.FavoritesPersistenceService.shared.updatePeerFavoritedUs(noiseKey, control.isFavorite)
-                if (control.npub != null) {
-                    com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKey(noiseKey, control.npub)
-                    com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(fromPeerID, control.npub)
-                }
+            val favorites = com.bitchat.android.favorites.FavoritesPersistenceService.shared
+            favorites.updatePeerFavoritedUs(sessionRemoteNoiseKey, control.isFavorite)
 
-                val rel = com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
-                val guidance = if (control.isFavorite) {
-                    if (rel?.isFavorite == true) {
-                        " — mutual! You can continue DMs via Nostr when out of mesh."
+            // Over mesh (no NIP-17 sender authentication), never bind a bare unauthenticated
+            // npub — a mesh peer could claim a victim's unbound npub. Require a valid BIP-340
+            // Schnorr proof matching the authenticated Noise static key, any known signing key,
+            // and no conflicting existing owner.
+            val safeNpub = if (control.isFavorite && control.hasValidBinding) {
+                val boundNoise = control.boundNoisePublicKey
+                val boundSigning = control.boundSigningPublicKey
+                val candidateNpub = control.npub
+                val expectedSigningKey = delegate?.getAuthenticatedSigningKey(sessionRemoteNoiseKey)
+                    ?: peerInfo?.signingPublicKey
+                val noiseMatches = boundNoise != null && boundNoise.contentEquals(sessionRemoteNoiseKey)
+                val signingMatches = expectedSigningKey == null ||
+                    (boundSigning != null && boundSigning.contentEquals(expectedSigningKey))
+                if (candidateNpub != null && noiseMatches && signingMatches) {
+                    val existingOwner = favorites.findNoiseKey(candidateNpub)
+                    val existingPeerIdOwner = favorites.findPeerIDForNostrPubkey(candidateNpub)
+                    val conflictsNoise = existingOwner != null && !existingOwner.contentEquals(sessionRemoteNoiseKey)
+                    val conflictsPeerId = existingPeerIdOwner != null &&
+                        !existingPeerIdOwner.equals(derivedPeerID, ignoreCase = true)
+                    if (!conflictsNoise && !conflictsPeerId) {
+                        candidateNpub
                     } else {
-                        " — favorite back to continue DMs later."
+                        Log.w(TAG, "Ignoring mesh favorite npub already owned by another peer")
+                        null
                     }
                 } else {
-                    ". DMs over Nostr will pause unless you both favorite again."
+                    Log.w(TAG, "Ignoring mesh favorite binding with mismatched Noise or signing key")
+                    null
                 }
+            } else {
+                null
+            }
+            if (safeNpub != null) {
+                favorites.updateNostrPublicKey(sessionRemoteNoiseKey, safeNpub)
+                favorites.updateNostrPublicKeyForPeerID(derivedPeerID, safeNpub)
+            }
 
-                val action = if (control.isFavorite) "favorited" else "unfavorited"
-                val notice = "${peerInfo.nickname} $action you$guidance"
-                val sys = com.bitchat.android.model.BitchatMessage(
+            val rel = favorites.getFavoriteStatus(sessionRemoteNoiseKey)
+            val guidance = if (control.isFavorite) {
+                if (rel?.isFavorite == true) {
+                    " — mutual! You can continue DMs via Nostr when out of mesh."
+                } else {
+                    " — favorite back to continue DMs later."
+                }
+            } else {
+                ". DMs over Nostr will pause unless you both favorite again."
+            }
+
+            val action = if (control.isFavorite) "favorited" else "unfavorited"
+            val peerDisplayName = peerInfo?.nickname
+                ?: delegate?.getPeerNickname(fromPeerID)
+                ?: fromPeerID.take(8)
+            val notice = "$peerDisplayName $action you$guidance"
+            val sys = com.bitchat.android.model.BitchatMessage(
+                sender = "system",
+                content = notice,
+                timestamp = java.util.Date(),
+                isRelay = false
+            )
+            delegate?.onMessageReceived(sys)
+
+            // Mirror the notice into the private conversation so it's visible while chatting
+            try {
+                val conversationID = com.bitchat.android.services.ContactDirectory
+                    .canonicalConversationId(fromPeerID)
+                val sysPrivate = com.bitchat.android.model.BitchatMessage(
                     sender = "system",
                     content = notice,
                     timestamp = java.util.Date(),
-                    isRelay = false
+                    isRelay = false,
+                    isPrivate = true,
+                    senderPeerID = conversationID
                 )
-                delegate?.onMessageReceived(sys)
-
-                // Mirror the notice into the private conversation so it's visible while chatting
-                try {
-                    val conversationID = com.bitchat.android.services.ContactDirectory
-                        .canonicalConversationId(fromPeerID)
-                    val sysPrivate = com.bitchat.android.model.BitchatMessage(
-                        sender = "system",
-                        content = notice,
-                        timestamp = java.util.Date(),
-                        isRelay = false,
-                        isPrivate = true,
-                        senderPeerID = conversationID
-                    )
-                    delegate?.onMessageReceived(sysPrivate)
-                } catch (_: Exception) {
-                    // Best-effort; public notice already delivered
-                }
+                delegate?.onMessageReceived(sysPrivate)
+            } catch (_: Exception) {
+                // Best-effort; public notice already delivered
             }
         } catch (_: Exception) {
             // Best-effort; ignore errors
+        }
+    }
+
+    /**
+     * Handles iOS/Android `NoisePayloadType.NOSTR_ROUTE_EXCHANGE` (0x22) received over an
+     * authenticated Noise session. Requires a valid BIP-340 Schnorr proof binding the peer's
+     * Nostr `npub` to the exact Noise static key of the authenticated session.
+     */
+    private fun handleNostrRouteExchangeFromMesh(
+        payload: ByteArray,
+        fromPeerID: String,
+        sessionRemoteNoiseKey: ByteArray
+    ) {
+        try {
+            val derivedPeerID = com.bitchat.android.noise.NoisePeerIdentity
+                .derivePeerID(sessionRemoteNoiseKey)
+                ?: return
+            if (derivedPeerID == myPeerID || !derivedPeerID.equals(fromPeerID, ignoreCase = true)) {
+                Log.w(TAG, "Dropping NOSTR_ROUTE_EXCHANGE with mismatched Noise session identity")
+                return
+            }
+            val content = String(payload, Charsets.UTF_8)
+            val verified = com.bitchat.android.crypto.NostrBindingProof.parseAndVerifySignedFavoritePayload(content)
+            if (verified == null) {
+                Log.w(TAG, "Dropping invalid signed NOSTR_ROUTE_EXCHANGE from ${fromPeerID.take(8)}")
+                return
+            }
+            if (!verified.noisePublicKey.contentEquals(sessionRemoteNoiseKey)) {
+                Log.w(TAG, "Dropping NOSTR_ROUTE_EXCHANGE with mismatched Noise key from ${fromPeerID.take(8)}")
+                return
+            }
+            val expectedSigningKey = delegate?.getAuthenticatedSigningKey(sessionRemoteNoiseKey)
+                ?: delegate?.getPeerInfo(fromPeerID)?.signingPublicKey
+            if (expectedSigningKey != null && !verified.signingPublicKey.contentEquals(expectedSigningKey)) {
+                Log.w(TAG, "Dropping NOSTR_ROUTE_EXCHANGE with mismatched signing key from ${fromPeerID.take(8)}")
+                return
+            }
+            val favorites = com.bitchat.android.favorites.FavoritesPersistenceService.shared
+            val existingOwner = favorites.findNoiseKey(verified.npub)
+            if (existingOwner != null && !existingOwner.contentEquals(sessionRemoteNoiseKey)) {
+                Log.w(TAG, "Dropping NOSTR_ROUTE_EXCHANGE claiming another peer's npub")
+                return
+            }
+            val existingPeerIdOwner = favorites.findPeerIDForNostrPubkey(verified.npub)
+            if (existingPeerIdOwner != null && !existingPeerIdOwner.equals(derivedPeerID, ignoreCase = true)) {
+                Log.w(TAG, "Dropping NOSTR_ROUTE_EXCHANGE claiming another peerID's npub")
+                return
+            }
+            favorites.updateNostrPublicKeyForPeerID(derivedPeerID, verified.npub)
+            favorites.updatePeerFavoritedUs(sessionRemoteNoiseKey, true)
+            favorites.updateNostrPublicKey(sessionRemoteNoiseKey, verified.npub)
+            Log.d(TAG, "Learned verified Nostr route over Noise for ${fromPeerID.take(8)}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to process NOSTR_ROUTE_EXCHANGE from ${fromPeerID.take(8)}: ${e.message}")
         }
     }
 }
