@@ -59,18 +59,24 @@ data class BitchatFilePacket(
             } else {
                 android.util.Log.d("BitchatFilePacket", "📏 TLV sizes OK: name=${nameBytes.size}, mime=${mimeBytes.size}, content=${content.size}")
             }
-        val sizeFieldLen = 4 // UInt32 for FILE_SIZE (changed from 8 bytes)
-        val contentLenFieldLen = 4 // UInt32 for CONTENT TLV as requested
+        val sizeFieldLen = 4 // UInt32 for FILE_SIZE
+        val contentLenFieldLen = 4 // UInt32 for CONTENT TLV
+        val includeName = nameBytes.isNotEmpty()
+        val includeMime = mimeBytes.isNotEmpty()
 
         // Compute capacity: header TLVs + single CONTENT TLV with 4-byte length
+        val nameTLVBytes = if (includeName) (1 + 2 + nameBytes.size) else 0
+        val mimeTLVBytes = if (includeMime) (1 + 2 + mimeBytes.size) else 0
         val contentTLVBytes = 1 + contentLenFieldLen + content.size
-        val capacity = (1 + 2 + nameBytes.size) + (1 + 2 + sizeFieldLen) + (1 + 2 + mimeBytes.size) + contentTLVBytes
+        val capacity = nameTLVBytes + (1 + 2 + sizeFieldLen) + mimeTLVBytes + contentTLVBytes
         val buf = ByteBuffer.allocate(capacity).order(ByteOrder.BIG_ENDIAN)
 
-        // FILE_NAME
-        buf.put(TLVType.FILE_NAME.v.toByte())
-        buf.putShort(nameBytes.size.toShort())
-        buf.put(nameBytes)
+        // FILE_NAME (optional when empty, matching iOS)
+        if (includeName) {
+            buf.put(TLVType.FILE_NAME.v.toByte())
+            buf.putShort(nameBytes.size.toShort())
+            buf.put(nameBytes)
+        }
 
         // FILE_SIZE (4 bytes)
         buf.put(TLVType.FILE_SIZE.v.toByte())
@@ -78,9 +84,11 @@ data class BitchatFilePacket(
         buf.putInt(fileSize.toInt())
 
         // MIME_TYPE
-        buf.put(TLVType.MIME_TYPE.v.toByte())
-        buf.putShort(mimeBytes.size.toShort())
-        buf.put(mimeBytes)
+        if (includeMime) {
+            buf.put(TLVType.MIME_TYPE.v.toByte())
+            buf.putShort(mimeBytes.size.toShort())
+            buf.put(mimeBytes)
+        }
 
         // CONTENT (single TLV with 4-byte length)
         buf.put(TLVType.CONTENT.v.toByte())
@@ -115,12 +123,28 @@ data class BitchatFilePacket(
                     // other 2-byte TLV and skip its value, matching iOS.
                     val t = TLVType.from(data[off].toUByte())
                     off += 1
-                    // CONTENT uses 4-byte length; others use 2-byte length
+                    // CONTENT uses canonical 4-byte length, falling back to legacy 2-byte length
+                    // when the 4-byte interpretation exceeds the remaining buffer (matches iOS).
                     val len: Int
                     if (t == TLVType.CONTENT) {
-                        if (off + 4 > data.size) return null
-                        len = ((data[off].toInt() and 0xFF) shl 24) or ((data[off + 1].toInt() and 0xFF) shl 16) or ((data[off + 2].toInt() and 0xFF) shl 8) or (data[off + 3].toInt() and 0xFF)
-                        off += 4
+                        val snapshot = off
+                        val canonical = if (off + 4 <= data.size) {
+                            ((data[off].toInt() and 0xFF) shl 24) or
+                                ((data[off + 1].toInt() and 0xFF) shl 16) or
+                                ((data[off + 2].toInt() and 0xFF) shl 8) or
+                                (data[off + 3].toInt() and 0xFF)
+                        } else {
+                            -1
+                        }
+                        if (canonical >= 0 && off + 4 + canonical <= data.size) {
+                            len = canonical
+                            off += 4
+                        } else {
+                            off = snapshot
+                            if (off + 2 > data.size) return null
+                            len = ((data[off].toInt() and 0xFF) shl 8) or (data[off + 1].toInt() and 0xFF)
+                            off += 2
+                        }
                     } else {
                         if (off + 2 > data.size) return null
                         len = ((data[off].toInt() and 0xFF) shl 8) or (data[off + 1].toInt() and 0xFF)
@@ -144,9 +168,19 @@ data class BitchatFilePacket(
                     when (t) {
                         TLVType.FILE_NAME -> name = String(value, Charsets.UTF_8)
                         TLVType.FILE_SIZE -> {
-                            if (len != 4) return null
-                            val bb = ByteBuffer.wrap(value).order(ByteOrder.BIG_ENDIAN)
-                            size = bb.int.toLong()
+                            when (len) {
+                                4 -> {
+                                    val bb = ByteBuffer.wrap(value).order(ByteOrder.BIG_ENDIAN)
+                                    size = bb.int.toLong() and 0xFFFF_FFFFL
+                                }
+                                8 -> {
+                                    val bb = ByteBuffer.wrap(value).order(ByteOrder.BIG_ENDIAN)
+                                    val v = bb.long
+                                    if (v < 0) return null
+                                    size = v
+                                }
+                                else -> return null
+                            }
                         }
                         TLVType.MIME_TYPE -> mime = String(value, Charsets.UTF_8)
                         TLVType.CONTENT -> {
@@ -161,8 +195,8 @@ data class BitchatFilePacket(
                 if (skippedUnknownTLVs > 0) {
                     android.util.Log.d("BitchatFilePacket", "⏭️ Skipped $skippedUnknownTLVs unknown TLV(s)")
                 }
-                val n = name ?: return null
-                val c = contentBytes ?: return null
+                val n = name ?: ""
+                val c = contentBytes?.takeIf { it.isNotEmpty() } ?: return null
                 val s = size ?: c.size.toLong()
                 val m = mime ?: "application/octet-stream"
                 val result = BitchatFilePacket(n, s, m, c)
