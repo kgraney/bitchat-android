@@ -1,0 +1,21 @@
+{
+  "abis": [
+    "arm64-v8a",
+    "armeabi-v7a",
+    "x86_64",
+    "x86"
+  ],
+  "artifact": "bitchat-core-android",
+  "cargo_lock_sha256": "ea56be192357196351fba87fc5b7c1a5249677e71728ed793f2bc94ce959892e",
+  "git_commit": "406665b18674906adf424092feef63e349c21f5a",
+  "git_dirty_files": 10,
+  "source_date_epoch": 1764460800,
+  "toolchain": {
+    "android_api_level": 26,
+    "android_ndk": "27.3.13750724",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "cargo_ndk": "cargo-ndk 4.1.2",
+    "rustc": "1.100.1"
+  },
+  "version": "0.1.0"
+}

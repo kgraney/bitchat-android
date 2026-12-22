@@ -232,6 +232,7 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     
     // Testing
+    testImplementation(libs.jna)
     testImplementation(testFixtures(project(":core:mesh")))
     testImplementation(libs.androidx.lifecycle.runtime.testing)
     testImplementation(libs.bundles.testing)

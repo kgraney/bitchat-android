@@ -114,6 +114,7 @@ dependencies {
     implementation(libs.androidx.security.crypto)
 
     // Testing
+    testImplementation(libs.jna)
     testImplementation(libs.bundles.testing)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

@@ -19,6 +19,7 @@ android {
 // stack used by both :app and :wear. Replaces wear's syncSharedAppSources copy task.
 dependencies {
     api(project(":core:domain"))
+    api(project(":core:bitchat-core"))
     api(libs.kotlinx.coroutines.android)
     api(libs.javax.inject)
     implementation(libs.androidx.core.ktx)
@@ -27,5 +28,6 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.androidx.security.crypto)
 
+    testImplementation(libs.jna)
     testImplementation(libs.bundles.testing)
 }

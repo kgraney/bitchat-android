@@ -1,5 +1,10 @@
 package com.bitchat.android.protocol
 
+import com.bitchat.core.androidCompatDecodeLimits
+import com.bitchat.core.maxDeflateRatioForType
+import com.bitchat.core.maxFrameBytesForType
+import com.bitchat.core.maxPayloadBytesForType
+
 /**
  * Receive-side ceilings on how large a packet's payload may be, per type.
  *
@@ -48,10 +53,7 @@ object PacketPayloadLimits {
     const val MAX_MEDIA_DEFLATE_RATIO = 32
 
     /** Largest deflate expansion accepted for a packet of [type]. */
-    fun maxDeflateRatio(type: UByte): Int = when (MessageType.fromValue(type)) {
-        MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED -> MAX_MEDIA_DEFLATE_RATIO
-        else -> MAX_DEFLATE_RATIO
-    }
+    fun maxDeflateRatio(type: UByte): Int = maxDeflateRatioForType(type).toInt()
 
     private const val FRAGMENT_BYTES = 1_280
     private const val CONTROL_BYTES = 4 * 1024
@@ -83,23 +85,10 @@ object PacketPayloadLimits {
     private const val PONG: UByte = 0x27u
 
     /** Largest decoded payload accepted for a packet of [type], whether it arrived compressed or not. */
-    fun maxPayloadBytes(type: UByte): Int {
-        when (MessageType.fromValue(type)) {
-            MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED ->
-                return com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
-            MessageType.MESSAGE, MessageType.GROUP_MESSAGE -> return TWICE_V1_FRAME_BYTES
-            MessageType.NOSTR_CARRIER -> return ENVELOPE_BYTES
-            MessageType.REQUEST_SYNC -> return REQUEST_SYNC_BYTES
-            MessageType.FRAGMENT -> return FRAGMENT_BYTES
-            MessageType.ANNOUNCE, MessageType.LEAVE, MessageType.NOISE_HANDSHAKE,
-            MessageType.VOICE_FRAME -> return CONTROL_BYTES
-            null -> Unit
-        }
-        return when (type) {
-            COURIER_ENVELOPE -> ENVELOPE_BYTES
-            BOARD_POST, PREKEY_BUNDLE, PING, PONG -> CONTROL_BYTES
-            else -> TWICE_V1_FRAME_BYTES
-        }
+    fun maxPayloadBytes(type: UByte): Int = when (MessageType.fromValue(type)) {
+        MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED ->
+            androidCompatDecodeLimits().maxMediaPayloadBytes.toInt()
+        else -> maxPayloadBytesForType(type).toInt()
     }
 
     /**
@@ -110,11 +99,5 @@ object PacketPayloadLimits {
      * ceiling (`MAX_FRAMED_FILE_BYTES + MAX_FRAME_OVERHEAD_BYTES = 1,182,156 B`)
      * so mesh reassembly stays bounded and interoperable with iOS.
      */
-    fun maxFrameBytes(type: UByte): Int {
-        val payloadCap = when (MessageType.fromValue(type)) {
-            MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED -> MAX_FRAMED_FILE_BYTES
-            else -> maxPayloadBytes(type)
-        }
-        return payloadCap + MAX_FRAME_OVERHEAD_BYTES
-    }
+    fun maxFrameBytes(type: UByte): Int = maxFrameBytesForType(type).toInt()
 }
