@@ -1,17 +1,13 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.NostrException
+import com.bitchat.core.nostrNip44ConversationKey
+import com.bitchat.core.nostrNip44Decrypt
+import com.bitchat.core.nostrNip44Encrypt
+import com.bitchat.core.nostrNip44EncryptWithNonce
 import org.bouncycastle.crypto.digests.SHA256Digest
-import org.bouncycastle.crypto.engines.ChaCha7539Engine
 import org.bouncycastle.crypto.macs.HMac
 import org.bouncycastle.crypto.params.KeyParameter
-import org.bouncycastle.crypto.params.ParametersWithIV
-import java.math.BigInteger
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.Base64
 
 /**
  * Spec-compliant NIP-44 v2 authenticated encryption for Nostr interoperability
@@ -78,60 +74,20 @@ object Nip44v2 {
     private const val MAC_LENGTH = 32
     private const val EXPANDED_KEY_LENGTH = KEY_LENGTH + CHACHA_NONCE_LENGTH + MAC_LENGTH // 76
 
-    private val SALT = "nip44-v2".toByteArray(Charsets.UTF_8)
-    private val secureRandom = SecureRandom()
-
     // MARK: - Key Schedule
 
     /**
      * Derives the 32-byte NIP-44 v2 conversation key using secp256k1 x-only ECDH
-     * and `HKDF-Extract(salt = "nip44-v2", ikm = shared_x)`.
+     * and `HKDF-Extract(salt = "nip44-v2", ikm = shared_x)` via `bitchat-core`.
      */
     fun conversationKey(privateKey: ByteArray, peerXOnlyPublicKey: ByteArray): ByteArray {
         if (privateKey.size != KEY_LENGTH || peerXOnlyPublicKey.size != KEY_LENGTH) {
             throw Nip44v2Exception.InvalidKeyLength()
         }
-
-        val d = BigInteger(1, privateKey)
-        val n = NostrCrypto.secp256k1Params.n
-        if (d <= BigInteger.ZERO || d >= n) {
-            throw Nip44v2Exception.InvalidKey("Private key scalar out of range")
-        }
-
-        val x = BigInteger(1, peerXOnlyPublicKey)
-        if (x >= NostrCrypto.secp256k1Curve.curve.field.characteristic) {
-            throw Nip44v2Exception.InvalidKey("Public key x-coordinate out of field range")
-        }
-
-        val compressed = ByteArray(33)
-        var sharedX: ByteArray? = null
-        try {
-            compressed[0] = 0x02 // BIP-340 even-Y lift
-            System.arraycopy(peerXOnlyPublicKey, 0, compressed, 1, KEY_LENGTH)
-            val peerPoint = try {
-                NostrCrypto.secp256k1Curve.curve.decodePoint(compressed)
-            } catch (_: Exception) {
-                throw Nip44v2Exception.InvalidKey("Public key is not on secp256k1 curve")
-            }
-            if (peerPoint.isInfinity || !peerPoint.isValid) {
-                throw Nip44v2Exception.InvalidKey("Public key point is invalid")
-            }
-
-            val sharedPoint = peerPoint.multiply(d).normalize()
-            if (sharedPoint.isInfinity) {
-                throw Nip44v2Exception.InvalidKey("ECDH produced point at infinity")
-            }
-
-            sharedX = sharedPoint.xCoord.encoded
-            if (sharedX.size != KEY_LENGTH) {
-                throw Nip44v2Exception.InvalidKey("Unexpected shared x-coordinate length")
-            }
-
-            // HKDF-Extract(salt = "nip44-v2", ikm = shared_x) == HMAC-SHA256(key = salt, msg = ikm)
-            return hmacSha256(key = SALT, data = sharedX)
-        } finally {
-            compressed.fill(0)
-            sharedX?.fill(0)
+        return try {
+            nostrNip44ConversationKey(privateKey, peerXOnlyPublicKey)
+        } catch (e: NostrException) {
+            throw mapNostrException(e)
         }
     }
 
@@ -254,7 +210,7 @@ object Nip44v2 {
     // MARK: - Encrypt & Decrypt
 
     /**
-     * Encrypts [plaintext] using NIP-44 v2 and returns a standard Base64 payload
+     * Encrypts [plaintext] using NIP-44 v2 via `bitchat-core` and returns a standard Base64 payload
      * (`0x02 || nonce(32) || ciphertext || mac(32)`).
      */
     fun encrypt(
@@ -263,99 +219,28 @@ object Nip44v2 {
         nonce: ByteArray? = null
     ): String {
         if (conversationKey.size != KEY_LENGTH) throw Nip44v2Exception.InvalidKeyLength()
-        val plaintextBytes = plaintext.toByteArray(Charsets.UTF_8)
-        if (plaintextBytes.size !in MIN_PLAINTEXT_SIZE..MAX_PLAINTEXT_SIZE) {
-            plaintextBytes.fill(0)
-            throw Nip44v2Exception.InvalidPlaintextLength()
-        }
-
-        val actualNonce = if (nonce != null) {
-            if (nonce.size != NONCE_LENGTH) {
-                plaintextBytes.fill(0)
-                throw Nip44v2Exception.InvalidNonceLength()
+        if (nonce != null && nonce.size != NONCE_LENGTH) throw Nip44v2Exception.InvalidNonceLength()
+        return try {
+            if (nonce != null) {
+                nostrNip44EncryptWithNonce(plaintext, conversationKey, nonce)
+            } else {
+                nostrNip44Encrypt(plaintext, conversationKey)
             }
-            nonce
-        } else {
-            ByteArray(NONCE_LENGTH).also { secureRandom.nextBytes(it) }
-        }
-
-        var keys: MessageKeys? = null
-        var padded: ByteArray? = null
-        try {
-            keys = messageKeys(conversationKey, actualNonce)
-            padded = pad(plaintextBytes)
-            val ciphertext = chacha20Xor(padded, keys.chachaKey, keys.chachaNonce)
-            val mac = hmacAad(keys.hmacKey, ciphertext, actualNonce)
-
-            val payload = ByteArray(1 + NONCE_LENGTH + ciphertext.size + MAC_LENGTH)
-            payload[0] = VERSION
-            System.arraycopy(actualNonce, 0, payload, 1, NONCE_LENGTH)
-            System.arraycopy(ciphertext, 0, payload, 1 + NONCE_LENGTH, ciphertext.size)
-            System.arraycopy(mac, 0, payload, 1 + NONCE_LENGTH + ciphertext.size, MAC_LENGTH)
-            return Base64.getEncoder().encodeToString(payload)
-        } finally {
-            plaintextBytes.fill(0)
-            padded?.fill(0)
-            keys?.wipe()
+        } catch (e: NostrException) {
+            throw mapNostrException(e)
         }
     }
 
     /**
-     * Decrypts a standard NIP-44 v2 Base64 [payload] using [conversationKey].
+     * Decrypts a standard NIP-44 v2 Base64 [payload] using [conversationKey] via `bitchat-core`.
      * Fail-closed on unsupported version, invalid Base64, tampered MAC, invalid padding, or invalid UTF-8.
      */
     fun decrypt(payload: String, conversationKey: ByteArray): String {
         if (conversationKey.size != KEY_LENGTH) throw Nip44v2Exception.InvalidKeyLength()
-        if (payload.isEmpty() || payload[0] == '#') {
-            throw Nip44v2Exception.InvalidPayload()
-        }
-        if (payload.length !in MIN_BASE64_LENGTH..MAX_BASE64_LENGTH) {
-            throw Nip44v2Exception.InvalidPayload()
-        }
-        val decoded = try {
-            Base64.getDecoder().decode(payload)
-        } catch (_: IllegalArgumentException) {
-            throw Nip44v2Exception.InvalidPayload("Invalid Base64 encoding")
-        }
-        if (decoded.size !in MIN_PAYLOAD_LENGTH..MAX_PAYLOAD_LENGTH) {
-            throw Nip44v2Exception.InvalidPayload("Decoded payload length out of range")
-        }
-
-        val payloadVersion = decoded[0].toInt() and 0xFF
-        if (payloadVersion != VERSION.toInt()) {
-            throw Nip44v2Exception.UnsupportedVersion(payloadVersion)
-        }
-
-        val nonce = decoded.copyOfRange(1, 1 + NONCE_LENGTH)
-        val ciphertextEnd = decoded.size - MAC_LENGTH
-        val ciphertext = decoded.copyOfRange(1 + NONCE_LENGTH, ciphertextEnd)
-        val providedMac = decoded.copyOfRange(ciphertextEnd, decoded.size)
-
-        var keys: MessageKeys? = null
-        var padded: ByteArray? = null
-        var unpadded: ByteArray? = null
-        try {
-            keys = messageKeys(conversationKey, nonce)
-            val expectedMac = hmacAad(keys.hmacKey, ciphertext, nonce)
-            if (!MessageDigest.isEqual(providedMac, expectedMac)) {
-                throw Nip44v2Exception.InvalidMac()
-            }
-
-            padded = chacha20Xor(ciphertext, keys.chachaKey, keys.chachaNonce)
-            unpadded = unpad(padded)
-
-            val decoder = Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-            return try {
-                decoder.decode(ByteBuffer.wrap(unpadded)).toString()
-            } catch (e: CharacterCodingException) {
-                throw Nip44v2Exception.InvalidUtf8(e)
-            }
-        } finally {
-            keys?.wipe()
-            padded?.fill(0)
-            unpadded?.fill(0)
+        return try {
+            nostrNip44Decrypt(payload, conversationKey)
+        } catch (e: NostrException) {
+            throw mapNostrException(e)
         }
     }
 
@@ -372,31 +257,17 @@ object Nip44v2 {
 
     // MARK: - Internals
 
-    private fun chacha20Xor(data: ByteArray, key: ByteArray, nonce: ByteArray): ByteArray {
-        val engine = ChaCha7539Engine()
-        engine.init(true, ParametersWithIV(KeyParameter(key), nonce))
-        val out = ByteArray(data.size)
-        engine.processBytes(data, 0, data.size, out, 0)
-        return out
-    }
-
-    private fun hmacAad(key: ByteArray, message: ByteArray, aad: ByteArray): ByteArray {
-        val hmac = HMac(SHA256Digest())
-        hmac.init(KeyParameter(key))
-        hmac.update(aad, 0, aad.size)
-        hmac.update(message, 0, message.size)
-        val out = ByteArray(MAC_LENGTH)
-        hmac.doFinal(out, 0)
-        return out
-    }
-
-    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
-        val hmac = HMac(SHA256Digest())
-        hmac.init(KeyParameter(key))
-        hmac.update(data, 0, data.size)
-        val out = ByteArray(MAC_LENGTH)
-        hmac.doFinal(out, 0)
-        return out
+    private fun mapNostrException(e: NostrException): Nip44v2Exception = when (e) {
+        is NostrException.InvalidPrivateKey, is NostrException.InvalidPublicKey ->
+            Nip44v2Exception.InvalidKey(e.message ?: "Invalid secp256k1 key")
+        is NostrException.InvalidNonceLength -> Nip44v2Exception.InvalidNonceLength()
+        is NostrException.InvalidPlaintextLength -> Nip44v2Exception.InvalidPlaintextLength()
+        is NostrException.UnsupportedNip44Version ->
+            Nip44v2Exception.UnsupportedVersion(e.version.toInt() and 0xFF)
+        is NostrException.InvalidMac -> Nip44v2Exception.InvalidMac()
+        is NostrException.InvalidPadding -> Nip44v2Exception.InvalidPadding()
+        is NostrException.InvalidUtf8 -> Nip44v2Exception.InvalidUtf8(e)
+        else -> Nip44v2Exception.InvalidPayload(e.message ?: "Invalid NIP-44 payload")
     }
 
     private fun decodeHex32(hex: String): ByteArray {

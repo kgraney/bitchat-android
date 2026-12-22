@@ -1,5 +1,8 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.nostrDerivePublicKeyHex
+import com.bitchat.core.nostrGenerateKeypair
+import com.bitchat.core.nostrIsValidPrivateKeyHex
 import org.bouncycastle.crypto.ec.CustomNamedCurves
 import org.bouncycastle.crypto.params.ECDomainParameters
 import org.bouncycastle.crypto.params.ECPrivateKeyParameters
@@ -37,56 +40,20 @@ object NostrCrypto {
     )
     
     /**
-     * Generate secp256k1 key pair
+     * Generate secp256k1 key pair via `bitchat-core`.
      * Returns (privateKeyHex, publicKeyHex)
      */
     fun generateKeyPair(): Pair<String, String> {
-        val generator = ECKeyPairGenerator()
-        val keyGenParams = ECKeyGenerationParameters(secp256k1Params, secureRandom)
-        generator.init(keyGenParams)
-        
-        val keyPair = generator.generateKeyPair()
-        val privateKey = keyPair.private as ECPrivateKeyParameters
-        val publicKey = keyPair.public as ECPublicKeyParameters
-        
-        // Get private key as 32-byte hex - ensure proper padding
-        val privateKeyBigInt = privateKey.d
-        val privateKeyBytes = privateKeyBigInt.toByteArray()
-        
-        val privateKeyPadded = ByteArray(32)
-        if (privateKeyBytes.size <= 32) {
-            val srcStart = maxOf(0, privateKeyBytes.size - 32)
-            val destStart = maxOf(0, 32 - privateKeyBytes.size)
-            val length = minOf(privateKeyBytes.size, 32)
-            System.arraycopy(privateKeyBytes, srcStart, privateKeyPadded, destStart, length)
-        } else {
-            // If BigInteger added a sign byte, skip it
-            System.arraycopy(privateKeyBytes, privateKeyBytes.size - 32, privateKeyPadded, 0, 32)
-        }
-        
-        // Get x-only public key (32 bytes)
-        val publicKeyPoint = publicKey.q.normalize()
-        val xCoord = publicKeyPoint.xCoord.encoded
-        
-        return Pair(
-            privateKeyPadded.toHexString(),
-            xCoord.toHexString()
-        )
+        val kp = nostrGenerateKeypair()
+        return Pair(kp.privateKeyHex, kp.publicKeyHex)
     }
-    
+
     /**
-     * Derive public key from private key
+     * Derive public key from private key via `bitchat-core`.
      * Returns x-only public key (32 bytes hex)
      */
-    fun derivePublicKey(privateKeyHex: String): String {
-        val privateKeyBytes = privateKeyHex.hexToByteArray()
-        val privateKeyBigInt = BigInteger(1, privateKeyBytes)
-        
-        val publicKeyPoint = secp256k1Params.g.multiply(privateKeyBigInt).normalize()
-        val xCoord = publicKeyPoint.xCoord.encoded
-        
-        return xCoord.toHexString()
-    }
+    fun derivePublicKey(privateKeyHex: String): String =
+        nostrDerivePublicKeyHex(privateKeyHex)
     
     /**
      * Perform ECDH key agreement
@@ -332,21 +299,10 @@ object NostrCrypto {
     }
     
     /**
-     * Validate secp256k1 private key
+     * Validate secp256k1 private key via `bitchat-core`.
      */
-    fun isValidPrivateKey(privateKeyHex: String): Boolean {
-        return try {
-            val privateKeyBytes = privateKeyHex.hexToByteArray()
-            if (privateKeyBytes.size != 32) return false
-            
-            val privateKeyBigInt = BigInteger(1, privateKeyBytes)
-            
-            // Must be less than curve order and greater than 0
-            privateKeyBigInt > BigInteger.ZERO && privateKeyBigInt < secp256k1Params.n
-        } catch (e: Exception) {
-            false
-        }
-    }
+    fun isValidPrivateKey(privateKeyHex: String): Boolean =
+        nostrIsValidPrivateKeyHex(privateKeyHex)
     
     /**
      * Validate x-only public key

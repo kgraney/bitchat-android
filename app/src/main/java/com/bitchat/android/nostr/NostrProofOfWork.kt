@@ -1,92 +1,40 @@
 package com.bitchat.android.nostr
 
 import android.util.Log
+import com.bitchat.core.nostrPowCalculateDifficulty
+import com.bitchat.core.nostrPowMineEvent
+import com.bitchat.core.nostrPowValidateDifficulty
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 import kotlin.random.Random
 
 /**
- * Nostr Proof of Work (PoW) implementation following NIP-13
- * 
- * This implements the Proof of Work system for Nostr events to provide spam deterrence.
- * The difficulty is defined as the number of leading zero bits in the event ID.
- * 
- * Reference: https://github.com/nostr-protocol/nips/blob/master/13.md
+ * Nostr Proof of Work (PoW) implementation following NIP-13, backed by shared Rust `bitchat-core`.
  */
 object NostrProofOfWork {
-    
+
     private const val TAG = "NostrProofOfWork"
-    
+    private const val MINE_CHUNK_ITERATIONS = 16_384L
+
     /**
-     * Calculate the difficulty (number of leading zero bits) of an event ID
-     * @param eventIdHex The hexadecimal event ID
-     * @return The number of leading zero bits
+     * Calculate the difficulty (number of leading zero bits) of an event ID via `bitchat-core`.
      */
-    fun calculateDifficulty(eventIdHex: String): Int {
-        var count = 0
-        
-        for (i in eventIdHex.indices) {
-            val nibble = eventIdHex[i].toString().toInt(16)
-            if (nibble == 0) {
-                count += 4
-            } else {
-                // Count leading zeros in the nibble
-                count += when (nibble) {
-                    1 -> 3  // 0001
-                    2, 3 -> 2  // 001x
-                    4, 5, 6, 7 -> 1  // 01xx
-                    else -> 0  // 1xxx
-                }
-                break
-            }
-        }
-        
-        return count
-    }
-    
+    fun calculateDifficulty(eventIdHex: String): Int =
+        nostrPowCalculateDifficulty(eventIdHex).toInt()
+
     /**
-     * Validate that an event meets the minimum difficulty requirement
-     * @param event The Nostr event to validate
-     * @param minimumDifficulty The minimum required difficulty
-     * @return true if the event meets the difficulty requirement
+     * Validate that an event meets the minimum difficulty requirement via `bitchat-core`.
      */
     fun validateDifficulty(event: NostrEvent, minimumDifficulty: Int): Boolean {
         if (minimumDifficulty <= 0) return true
-        
-        // Require explicit nonce tag to recognize PoW per NIP-13 intent
-        if (!hasNonce(event)) {
-            Log.w(TAG, "Event ${event.id.take(16)}... missing nonce tag; treating as no PoW")
-            return false
-        }
-        
-        val actualDifficulty = calculateDifficulty(event.id)
-        val committedDifficulty = getCommittedDifficulty(event)
-        
-        Log.d(TAG, "Validating PoW: actual=$actualDifficulty, required=$minimumDifficulty, committed=$committedDifficulty")
-        
-        // Check if actual difficulty meets requirement
-        if (actualDifficulty < minimumDifficulty) {
-            Log.w(TAG, "Event ${event.id.take(16)}... has insufficient difficulty: $actualDifficulty < $minimumDifficulty")
-            return false
-        }
-        
-        // If there's a committed difficulty, it should match or exceed the minimum
-        if (committedDifficulty != null && committedDifficulty < minimumDifficulty) {
-            Log.w(TAG, "Event ${event.id.take(16)}... has committed difficulty $committedDifficulty but achieved $actualDifficulty (possible spam)")
-            return false
-        }
-        
-        return true
+        if (event.kind < 0) return false
+        return nostrPowValidateDifficulty(event.toCoreEvent(), minimumDifficulty.toUInt())
     }
-    
+
     /**
-     * Mine a Nostr event to achieve the target difficulty
-     * @param event The event to mine (will be modified with nonce tag)
-     * @param targetDifficulty The target difficulty to achieve
-     * @param maxIterations Maximum number of iterations before giving up (default: 1,000,000)
-     * @return The mined event with nonce tag, or null if mining failed
+     * Mine a Nostr event to achieve the target difficulty in native Rust chunks so
+     * coroutine cancellation remains responsive.
      */
     suspend fun mineEvent(
         event: NostrEvent,
@@ -94,42 +42,38 @@ object NostrProofOfWork {
         maxIterations: Int = 1_000_000
     ): NostrEvent? = withContext(Dispatchers.Default) {
         if (targetDifficulty <= 0) return@withContext event
-        
+        if (event.kind < 0 || maxIterations <= 0) return@withContext null
+
         Log.d(TAG, "Starting PoW mining for difficulty $targetDifficulty...")
         val startTime = System.currentTimeMillis()
-        
-        var nonce = Random.nextLong(0, 1_000_000).toString()
-        var iterations = 0
-        
-        while (iterations < maxIterations) {
-            // Stop promptly when the caller is cancelled (e.g. panic wipe or leaving the place).
-            if (iterations and 0x3FF == 0) ensureActive()
-            // Create a copy of the event with the nonce tag
-            val eventWithNonce = addNonceTag(event, nonce, targetDifficulty)
-            
-            // Calculate the event ID
-            val eventId = eventWithNonce.computeEventIdHex()
-            val actualDifficulty = calculateDifficulty(eventId)
-            
-            if (actualDifficulty >= targetDifficulty) {
+
+        var nonce = Random.nextLong(0, 1_000_000).toULong()
+        var remaining = maxIterations.toLong()
+        val updatedCreatedAt = (System.currentTimeMillis() / 1000).toInt()
+        val baseCore = event.copy(createdAt = updatedCreatedAt).toCoreEvent()
+
+        while (remaining > 0L) {
+            ensureActive()
+            val batch = minOf(remaining, MINE_CHUNK_ITERATIONS).toULong()
+            val mined = nostrPowMineEvent(
+                event = baseCore,
+                targetDifficulty = targetDifficulty.toUInt(),
+                startNonce = nonce,
+                maxIterations = batch
+            )
+            if (mined != null) {
                 val timeElapsed = System.currentTimeMillis() - startTime
-                Log.i(TAG, "✅ PoW mining successful! Difficulty: $actualDifficulty, iterations: $iterations, time: ${timeElapsed}ms")
-                
-                // Return the event with the computed ID
-                return@withContext eventWithNonce.copy(id = eventId)
+                Log.i(TAG, "✅ PoW mining successful! Difficulty: ${calculateDifficulty(mined.id)}, time: ${timeElapsed}ms")
+                return@withContext event.copy(
+                    id = mined.id,
+                    createdAt = mined.createdAt.toInt(),
+                    tags = mined.tags
+                )
             }
-            
-            // Increment nonce and try again
-            nonce = (nonce.toLongOrNull()?.plus(1) ?: Random.nextLong()).toString()
-            iterations++
-            
-            // Log progress every 100,000 iterations
-            if (iterations % 100_000 == 0) {
-                val timeElapsed = System.currentTimeMillis() - startTime
-                Log.d(TAG, "PoW mining progress: $iterations iterations, ${timeElapsed}ms elapsed")
-            }
+            nonce += batch
+            remaining -= batch.toLong()
         }
-        
+
         val timeElapsed = System.currentTimeMillis() - startTime
         Log.w(TAG, "❌ PoW mining failed after $maxIterations iterations (${timeElapsed}ms)")
         return@withContext null

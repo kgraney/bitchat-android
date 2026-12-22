@@ -1,10 +1,13 @@
 package com.bitchat.android.nostr
 
 import com.bitchat.android.util.toHexString as utilToHexString
+import com.bitchat.core.NostrEvent as CoreNostrEvent
+import com.bitchat.core.NostrException
+import com.bitchat.core.nostrComputeEventId
+import com.bitchat.core.nostrSignEvent
+import com.bitchat.core.nostrVerifyEventSignature
 import com.google.gson.Gson
-import com.google.gson.GsonBuilder
 import com.google.gson.annotations.SerializedName
-import java.security.MessageDigest
 
 /**
  * Nostr Event structure following NIP-01
@@ -22,8 +25,6 @@ data class NostrEvent(
     
     companion object {
         private val defaultGson = Gson()
-        private val compactGson = GsonBuilder().disableHtmlEscaping().create()
-        private val sha256ThreadLocal = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
 
         /**
          * Create from JSON dictionary
@@ -95,98 +96,50 @@ data class NostrEvent(
         }
     }
     
+    internal fun toCoreEvent(): CoreNostrEvent = CoreNostrEvent(
+        id = id,
+        pubkey = pubkey,
+        createdAt = createdAt.toLong(),
+        kind = kind.toUInt(),
+        tags = tags,
+        content = content,
+        sig = sig
+    )
+
     /**
-     * Sign event with secp256k1 private key
-     * Returns signed event with id and signature set
+     * Sign event with secp256k1 private key via `bitchat-core` (BIP-340 Schnorr).
+     * Returns signed event with id and signature set.
      */
     fun sign(privateKeyHex: String): NostrEvent {
-        val (eventId, eventIdHash) = calculateEventId()
-        
-        // Create signature using secp256k1
-        val signature = signHash(eventIdHash, privateKeyHex)
-        
-        return this.copy(
-            id = eventId,
-            sig = signature
-        )
-    }
-    
-    /**
-     * Compute event ID (NIP-01) without signing
-     */
-    fun computeEventIdHex(): String {
-        val (eventId, _) = calculateEventId()
-        return eventId
-    }
-    
-    /**
-     * Calculate event ID according to NIP-01
-     * Returns (hex_id, hash_bytes)
-     */
-    private fun calculateEventId(): Pair<String, ByteArray> {
-        // Create serialized array for hashing according to NIP-01
-        val serialized = listOf(
-            0,
-            pubkey,
-            createdAt,
-            kind,
-            tags,
-            content
-        )
-        
-        // Convert to JSON without escaping slashes (compact format)
-        val jsonString = compactGson.toJson(serialized)
-        
-        // SHA256 hash of the JSON string
-        val digest = sha256ThreadLocal.get()!!
-        digest.reset()
-        val jsonBytes = jsonString.toByteArray(Charsets.UTF_8)
-        val hash = digest.digest(jsonBytes)
-        
-        // Convert to hex
-        val hexId = hash.toHexString()
-        
-        return Pair(hexId, hash)
-    }
-    
-    /**
-     * Sign hash using BIP-340 Schnorr signatures
-     */
-    private fun signHash(hash: ByteArray, privateKeyHex: String): String {
         return try {
-            // Use the real BIP-340 Schnorr signature from NostrCrypto
-            NostrCrypto.schnorrSign(hash, privateKeyHex)
-        } catch (e: Exception) {
+            val signed = nostrSignEvent(toCoreEvent(), privateKeyHex)
+            this.copy(
+                id = signed.id,
+                sig = signed.sig
+            )
+        } catch (e: NostrException) {
             throw RuntimeException("Failed to sign event: ${e.message}", e)
         }
     }
-    
+
+    /**
+     * Compute event ID (NIP-01) without signing via `bitchat-core`.
+     */
+    fun computeEventIdHex(): String = nostrComputeEventId(toCoreEvent())
+
     /**
      * Convert to JSON string
      */
     fun toJsonString(): String {
         return defaultGson.toJson(this)
     }
-    
+
     /**
-     * Validate event signature using BIP-340 Schnorr verification
+     * Validate event signature using BIP-340 Schnorr verification via `bitchat-core`.
      */
     fun isValidSignature(): Boolean {
-        return try {
-            val signatureHex = sig ?: return false
-            if (id.isEmpty() || pubkey.isEmpty()) return false
-            
-            // Recalculate the event ID hash for verification
-            val (calculatedId, messageHash) = calculateEventId()
-            
-            // Check if the calculated ID matches the stored ID
-            if (calculatedId != id) return false
-            
-            // Verify the Schnorr signature
-            NostrCrypto.schnorrVerify(messageHash, signatureHex, pubkey)
-        } catch (e: Exception) {
-            false
-        }
+        if (kind < 0 || sig == null || id.isEmpty() || pubkey.isEmpty()) return false
+        return nostrVerifyEventSignature(toCoreEvent())
     }
     
     /**
