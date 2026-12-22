@@ -38,7 +38,7 @@ wear-ongoing = "1.1.0"
 # Cryptography
 bouncycastle = "1.85"
 tink-android = "1.23.0"
-jna = "5.14.0"
+jna = "5.17.0"
 
 # JSON
 gson = "2.14.0"
