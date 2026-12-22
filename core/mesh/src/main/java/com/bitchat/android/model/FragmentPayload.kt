@@ -1,22 +1,20 @@
 package com.bitchat.android.model
 
-import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.FragmentPayload as CoreFragmentPayload
+import com.bitchat.core.WireException
+import com.bitchat.core.decodeFragmentPayload
+import com.bitchat.core.encodeFragmentPayload
 
 /**
- * FragmentPayload - 100% iOS-compatible fragment payload structure
- * 
- * This class handles the encoding and decoding of fragment payloads exactly
- * as implemented in iOS bitchat SimplifiedBluetoothService.
- * 
- * Fragment payload structure (matching iOS):
+ * FragmentPayload - 100% iOS-compatible fragment payload structure backed by `bitchat-core`.
+ *
+ * Layout (13-byte header + chunk data):
  * - 8 bytes: Fragment ID (random bytes)
- * - 2 bytes: Index (big-endian) 
+ * - 2 bytes: Index (big-endian)
  * - 2 bytes: Total count (big-endian)
  * - 1 byte: Original message type
  * - Variable: Fragment data
- * 
- * Total header size: 13 bytes
  */
 data class FragmentPayload(
     val fragmentID: ByteArray,      // 8 bytes - random fragment identifier
@@ -31,40 +29,20 @@ data class FragmentPayload(
         const val FRAGMENT_ID_SIZE = 8
         
         /**
-         * Decode fragment payload from binary data
-         * Matches iOS implementation exactly
+         * Decode fragment payload from binary data via `bitchat-core`.
          */
         fun decode(payloadData: ByteArray): FragmentPayload? {
-            if (payloadData.size < HEADER_SIZE) {
-                return null
-            }
-            
-            try {
-                // Extract fragment ID (8 bytes)
-                val fragmentID = payloadData.sliceArray(0..<FRAGMENT_ID_SIZE)
-                
-                // Extract index (2 bytes, big-endian) - matching iOS
-                val index = ((payloadData[8].toInt() and 0xFF) shl 8) or 
-                           (payloadData[9].toInt() and 0xFF)
-                
-                // Extract total (2 bytes, big-endian) - matching iOS  
-                val total = ((payloadData[10].toInt() and 0xFF) shl 8) or
-                           (payloadData[11].toInt() and 0xFF)
-                
-                // Extract original type (1 byte)
-                val originalType = payloadData[12].toUByte()
-                
-                // Extract fragment data (remaining bytes)
-                val data = if (payloadData.size > HEADER_SIZE) {
-                    payloadData.sliceArray(HEADER_SIZE..<payloadData.size)
-                } else {
-                    ByteArray(0)
-                }
-                
-                return FragmentPayload(fragmentID, index, total, originalType, data)
-                
-            } catch (e: Exception) {
-                return null
+            return try {
+                val decoded = decodeFragmentPayload(payloadData)
+                FragmentPayload(
+                    fragmentID = decoded.fragmentId,
+                    index = decoded.index.toInt(),
+                    total = decoded.total.toInt(),
+                    originalType = decoded.originalType,
+                    data = decoded.data
+                )
+            } catch (_: WireException) {
+                null
             }
         }
         
@@ -80,35 +58,22 @@ data class FragmentPayload(
     }
     
     /**
-     * Encode fragment payload to binary data
-     * Matches iOS implementation exactly
+     * Encode fragment payload to binary data via `bitchat-core`.
      */
     fun encode(): ByteArray {
+        require(fragmentID.size == FRAGMENT_ID_SIZE) { "Fragment ID must be $FRAGMENT_ID_SIZE bytes" }
         require(index in 0..0xFFFF) { "Fragment index would truncate UInt16: $index" }
         require(total in 1..0xFFFF) { "Fragment total would truncate UInt16: $total" }
         require(index < total) { "Fragment index $index must be below total $total" }
-        val payload = ByteArray(HEADER_SIZE + data.size)
-        
-        // Fragment ID (8 bytes)
-        System.arraycopy(fragmentID, 0, payload, 0, FRAGMENT_ID_SIZE)
-        
-        // Index (2 bytes, big-endian) - matching iOS withUnsafeBytes(of: UInt16(index).bigEndian)
-        payload[8] = ((index shr 8) and 0xFF).toByte()
-        payload[9] = (index and 0xFF).toByte()
-        
-        // Total (2 bytes, big-endian) - matching iOS withUnsafeBytes(of: UInt16(fragments.count).bigEndian)
-        payload[10] = ((total shr 8) and 0xFF).toByte()
-        payload[11] = (total and 0xFF).toByte()
-        
-        // Original type (1 byte)
-        payload[12] = originalType.toByte()
-        
-        // Fragment data
-        if (data.isNotEmpty()) {
-            System.arraycopy(data, 0, payload, HEADER_SIZE, data.size)
-        }
-        
-        return payload
+        return encodeFragmentPayload(
+            CoreFragmentPayload(
+                fragmentId = fragmentID,
+                index = index.toUShort(),
+                total = total.toUShort(),
+                originalType = originalType,
+                data = data
+            )
+        )
     }
     
     /**

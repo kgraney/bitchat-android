@@ -1,16 +1,18 @@
 package com.bitchat.android.model
 
 import android.os.Parcelable
+import com.bitchat.core.NoisePayload as CoreNoisePayload
+import com.bitchat.core.NoisePayloadType as CoreNoisePayloadType
+import com.bitchat.core.PrivateMessagePacket as CorePrivateMessagePacket
+import com.bitchat.core.WireException
+import com.bitchat.core.decodeNoisePayload
+import com.bitchat.core.decodePrivateMessage
+import com.bitchat.core.encodeNoisePayload
+import com.bitchat.core.encodePrivateMessage
 import kotlinx.parcelize.Parcelize
 
 /**
- * Noise encrypted payload types and handling - 100% compatible with iOS SimplifiedBluetoothService
- * 
- * This handles all encrypted content that goes through noiseEncrypted packets:
- * - Private messages with TLV encoding
- * - Delivery acknowledgments
- * - Read receipts
- * - Future encrypted payload types
+ * Noise encrypted payload types and handling backed by shared Rust `bitchat-core`.
  */
 
 /**
@@ -30,6 +32,18 @@ enum class NoisePayloadType(val value: UByte) {
     /** Authenticated capabilities + Ed25519 binding for the current Noise generation. */
     PEER_STATE(0x21u);
 
+    internal fun toCore(): CoreNoisePayloadType = when (this) {
+        PRIVATE_MESSAGE -> CoreNoisePayloadType.PRIVATE_MESSAGE
+        READ_RECEIPT -> CoreNoisePayloadType.READ_RECEIPT
+        DELIVERED -> CoreNoisePayloadType.DELIVERED
+        GROUP_INVITE -> CoreNoisePayloadType.GROUP_INVITE
+        GROUP_KEY_UPDATE -> CoreNoisePayloadType.GROUP_KEY_UPDATE
+        VOICE_FRAME -> CoreNoisePayloadType.VOICE_FRAME
+        VERIFY_CHALLENGE -> CoreNoisePayloadType.VERIFY_CHALLENGE
+        VERIFY_RESPONSE -> CoreNoisePayloadType.VERIFY_RESPONSE
+        FILE_TRANSFER -> CoreNoisePayloadType.PRIVATE_FILE
+        PEER_STATE -> CoreNoisePayloadType.AUTHENTICATED_PEER_STATE
+    }
 
     companion object {
         // #1434 prerelease iOS builds briefly emitted private files as 0x09. Keep this
@@ -43,6 +57,20 @@ enum class NoisePayloadType(val value: UByte) {
             } else {
                 values().find { it.value == value }
             }
+        }
+
+        internal fun fromCore(core: CoreNoisePayloadType): NoisePayloadType? = when (core) {
+            CoreNoisePayloadType.PRIVATE_MESSAGE -> PRIVATE_MESSAGE
+            CoreNoisePayloadType.READ_RECEIPT -> READ_RECEIPT
+            CoreNoisePayloadType.DELIVERED -> DELIVERED
+            CoreNoisePayloadType.GROUP_INVITE -> GROUP_INVITE
+            CoreNoisePayloadType.GROUP_KEY_UPDATE -> GROUP_KEY_UPDATE
+            CoreNoisePayloadType.VOICE_FRAME -> VOICE_FRAME
+            CoreNoisePayloadType.VERIFY_CHALLENGE -> VERIFY_CHALLENGE
+            CoreNoisePayloadType.VERIFY_RESPONSE -> VERIFY_RESPONSE
+            CoreNoisePayloadType.PRIVATE_FILE -> FILE_TRANSFER
+            CoreNoisePayloadType.AUTHENTICATED_PEER_STATE -> PEER_STATE
+            else -> null
         }
     }
 }
@@ -58,35 +86,24 @@ data class NoisePayload(
 ) : Parcelable {
 
     /**
-     * Encode payload with type prefix - exactly like iOS
+     * Encode payload with type prefix via `bitchat-core`.
      * Format: [type_byte][payload_data]
      */
-    fun encode(): ByteArray {
-        val result = ByteArray(1 + data.size)
-        result[0] = type.value.toByte()
-        data.copyInto(result, destinationOffset = 1)
-        return result
-    }
+    fun encode(): ByteArray = encodeNoisePayload(CoreNoisePayload(type.toCore(), data))
 
     companion object {
         /**
-         * Decode payload from data - exactly like iOS
+         * Decode payload from data via `bitchat-core`.
          * Expects: [type_byte][payload_data]
          */
         fun decode(data: ByteArray): NoisePayload? {
-            if (data.isEmpty()) return null
-            
-            val typeValue = data[0].toUByte()
-            val type = NoisePayloadType.fromValue(typeValue) ?: return null
-            
-            // Extract payload data (remaining bytes after type byte)
-            val payloadData = if (data.size > 1) {
-                data.copyOfRange(1, data.size)
-            } else {
-                ByteArray(0)
+            return try {
+                val decoded = decodeNoisePayload(data)
+                val mappedType = NoisePayloadType.fromCore(decoded.payloadType) ?: return null
+                NoisePayload(mappedType, decoded.data)
+            } catch (_: WireException) {
+                null
             }
-            
-            return NoisePayload(type, payloadData)
         }
     }
 
@@ -111,24 +128,13 @@ data class NoisePayload(
 }
 
 /**
- * Private message packet with TLV encoding - matches iOS PrivateMessagePacket exactly
+ * Private message packet with TLV encoding backed by `bitchat-core`.
  */
 @Parcelize
 data class PrivateMessagePacket(
     val messageID: String,
     val content: String
 ) : Parcelable {
-
-    private enum class TLVType(val value: Byte, val lengthBytes: Int) {
-        MESSAGE_ID(0x00, lengthBytes = 1),
-        CONTENT(0x01, lengthBytes = 1),
-        /** Content too long for [CONTENT]. Clients that predate it drop the whole message. */
-        EXTENDED_CONTENT(0x02, lengthBytes = 2);
-
-        companion object {
-            fun fromValue(value: Byte): TLVType? = entries.find { it.value == value }
-        }
-    }
 
     /**
      * Encode to TLV binary data: `[type][length][value]` for each field, lengths big-endian.
@@ -137,23 +143,14 @@ data class PrivateMessagePacket(
      * 255 bytes, which older clients cannot read.
      */
     fun encode(allowExtendedContent: Boolean = false): ByteArray? {
-        val messageIDData = messageID.toByteArray(Charsets.UTF_8)
-        val contentData = content.toByteArray(Charsets.UTF_8)
-        if (messageIDData.size > MAX_SHORT_VALUE_BYTES) return null
-        val contentType = when {
-            contentData.size <= MAX_SHORT_VALUE_BYTES -> TLVType.CONTENT
-            allowExtendedContent && contentData.size <= MAX_EXTENDED_CONTENT_BYTES ->
-                TLVType.EXTENDED_CONTENT
-            else -> return null
+        return try {
+            encodePrivateMessage(
+                CorePrivateMessagePacket(messageId = messageID, content = content),
+                allowExtendedContent
+            )
+        } catch (_: WireException) {
+            null
         }
-        return field(TLVType.MESSAGE_ID, messageIDData) + field(contentType, contentData)
-    }
-
-    private fun field(type: TLVType, value: ByteArray): ByteArray {
-        val length = ByteArray(type.lengthBytes) { index ->
-            (value.size ushr (8 * (type.lengthBytes - 1 - index))).toByte()
-        }
-        return byteArrayOf(type.value) + length + value
     }
 
     companion object {
@@ -165,42 +162,12 @@ data class PrivateMessagePacket(
 
         /** Decode from TLV binary data. Unknown, repeated or malformed fields reject the message. */
         fun decode(data: ByteArray): PrivateMessagePacket? {
-            var offset = 0
-            var messageID: String? = null
-            var content: String? = null
-
-            while (offset + 2 <= data.size) {
-                val type = TLVType.fromValue(data[offset]) ?: return null
-                offset += 1
-
-                if (offset + type.lengthBytes > data.size) return null
-                var length = 0
-                repeat(type.lengthBytes) { length = (length shl 8) or (data[offset++].toInt() and 0xFF) }
-                if (offset + length > data.size) return null
-
-                val value = try {
-                    data.decodeToString(offset, offset + length, throwOnInvalidSequence = true)
-                } catch (_: CharacterCodingException) {
-                    return null
-                }
-                offset += length
-
-                when (type) {
-                    TLVType.MESSAGE_ID -> {
-                        if (messageID != null) return null
-                        messageID = value
-                    }
-                    TLVType.CONTENT, TLVType.EXTENDED_CONTENT -> {
-                        if (content != null || length > MAX_EXTENDED_CONTENT_BYTES) return null
-                        content = value
-                    }
-                }
+            return try {
+                val decoded = decodePrivateMessage(data)
+                PrivateMessagePacket(messageID = decoded.messageId, content = decoded.content)
+            } catch (_: WireException) {
+                null
             }
-
-            return PrivateMessagePacket(
-                messageID = messageID ?: return null,
-                content = content ?: return null
-            )
         }
     }
 

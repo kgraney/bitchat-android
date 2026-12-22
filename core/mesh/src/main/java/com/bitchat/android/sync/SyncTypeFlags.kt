@@ -59,7 +59,7 @@ class SyncTypeFlags private constructor(val rawValue: Long) {
             return fromRawValue(raw)
         }
 
-        private fun fromRawValue(rawValue: Long): SyncTypeFlags {
+        internal fun fromRawValue(rawValue: Long): SyncTypeFlags {
             var knownMask = 0L
             MessageType.entries.forEach { type ->
                 bitIndex(type)?.let { knownMask = knownMask or (1L shl it) }
