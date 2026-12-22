@@ -1,12 +1,14 @@
 package com.bitchat.android.services.meshgraph
 
+import com.bitchat.android.util.toHexString
+import com.bitchat.core.MeshTopologyGraph
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Maintains an internal graph of the mesh based on gossip.
+ * Maintains an internal graph of the mesh based on gossip, backed by shared Rust
+ * `bitchat-core` (`MeshTopologyGraph`, formally verified with TLA+/TLC and Kani).
  * Nodes are peers (peerID), edges are direct connections.
  */
 class MeshGraphService private constructor() {
@@ -14,47 +16,43 @@ class MeshGraphService private constructor() {
     data class GraphEdge(val a: String, val b: String, val isConfirmed: Boolean, val confirmedBy: String? = null)
     data class GraphSnapshot(val nodes: List<GraphNode>, val edges: List<GraphEdge>)
 
-    // Map peerID -> nickname (may be null if unknown)
-    private val nicknames = ConcurrentHashMap<String, String?>()
-    // Announcements: peerID -> set of neighbor peerIDs that *this* peer claims to see
-    private val announcements = ConcurrentHashMap<String, Set<String>>()
-    // Latest announcement timestamp per peer (ULong from packet)
-    private val lastUpdate = ConcurrentHashMap<String, ULong>()
+    // Unbounded TTL inside MeshTopologyGraph because Android drives peer expiry explicitly via removePeer().
+    private val coreGraph = MeshTopologyGraph(
+        entryTtlMs = ULong.MAX_VALUE / 2uL,
+        failureCooldownMs = 30_000uL
+    )
+
+    // Bidirectional mapping so both canonical 16-char lowercase hex peer IDs and synthetic test IDs
+    // (e.g. "PeerA", "a") round-trip losslessly through the 8-byte Rust peer ID representation.
+    private val stringToBytes = HashMap<String, ByteArray>()
+    private val bytesToString = HashMap<String, String>()
+    private var syntheticCounter = 1L
 
     private val _graphState = MutableStateFlow(GraphSnapshot(emptyList(), emptyList()))
     val graphState: StateFlow<GraphSnapshot> = _graphState.asStateFlow()
 
     /**
-     * Update graph from a verified announcement.
+     * Update graph from a verified announcement via `bitchat-core`.
      * Replaces previous neighbors for origin if this is newer (by timestamp).
      */
-    fun updateFromAnnouncement(originPeerID: String, originNickname: String?, neighborsOrNull: List<String>?, timestamp: ULong) {
+    fun updateFromAnnouncement(
+        originPeerID: String,
+        originNickname: String?,
+        neighborsOrNull: List<String>?,
+        timestamp: ULong
+    ) {
         synchronized(this) {
-            // Capture previous nickname before mutating so we can detect actual state changes.
-            val prevNickname = nicknames[originPeerID]
-            if (originNickname != null) nicknames[originPeerID] = originNickname
-
-            // 1. Check timestamp first to ensure this is the latest word from the peer
-            val prevTs = lastUpdate[originPeerID]
-            if (prevTs != null && prevTs >= timestamp) {
-                // Older or equal update: ignore (but publish if nickname actually changed)
-                if (originNickname != null && prevNickname != originNickname) {
-                    publishSnapshot()
-                }
-                return
-            }
-            lastUpdate[originPeerID] = timestamp
-
-            // 2. Latest announcement determines state.
-            // If neighborsOrNull is null (TLV omitted), it means the peer is not reporting any neighbors (empty list).
-            val neighbors = neighborsOrNull ?: emptyList()
-            
-            // Filter out self-loops just in case
-            val newSet = neighbors.distinct().take(10).filter { it != originPeerID }.toSet()
-            val prevNeighbors = announcements.put(originPeerID, newSet)
-
-            // Avoid rebuilding and sorting the entire graph snapshot on periodic unchanged announces.
-            if (prevNeighbors == null || prevNeighbors != newSet || (originNickname != null && prevNickname != originNickname)) {
+            val originBytes = internPeerId(originPeerID)
+            val neighborBytes = neighborsOrNull?.map { internPeerId(it) }
+            val changed = coreGraph.updateFromAnnouncement(
+                origin = originBytes,
+                nickname = originNickname,
+                neighbors = neighborBytes,
+                hasCapabilitiesTlv = true,
+                packetTimestampMs = timestamp,
+                nowMs = nowMsU64()
+            )
+            if (changed) {
                 publishSnapshot()
             }
         }
@@ -63,8 +61,16 @@ class MeshGraphService private constructor() {
     fun updateNickname(peerID: String, nickname: String?) {
         if (nickname == null) return
         synchronized(this) {
-            val prev = nicknames.put(peerID, nickname)
-            if (prev != nickname) {
+            val originBytes = internPeerId(peerID)
+            val changed = coreGraph.updateFromAnnouncement(
+                origin = originBytes,
+                nickname = nickname,
+                neighbors = null,
+                hasCapabilitiesTlv = false,
+                packetTimestampMs = 0uL,
+                nowMs = nowMsU64()
+            )
+            if (changed) {
                 publishSnapshot()
             }
         }
@@ -75,57 +81,103 @@ class MeshGraphService private constructor() {
      */
     fun removePeer(peerID: String) {
         synchronized(this) {
-            nicknames.remove(peerID)
-            announcements.remove(peerID)
-            lastUpdate.remove(peerID)
-            announcements.keys.toList().forEach { originPeerID ->
-                announcements.computeIfPresent(originPeerID) { _, neighbors ->
-                    neighbors - peerID
-                }
+            val bytes = lookupPeerId(peerID)
+            if (bytes != null) {
+                coreGraph.removePeer(bytes)
             }
             publishSnapshot()
         }
     }
 
-    private fun publishSnapshot() {
-        // Collect all known nodes from nicknames and announcements
-        val allNodes = mutableSetOf<String>()
-        allNodes.addAll(nicknames.keys)
-        announcements.forEach { (origin, neighbors) ->
-            allNodes.add(origin)
-            allNodes.addAll(neighbors)
+    /**
+     * Compute shortest confirmed bidirectional path `[src, ..., dst]` via `bitchat-core`.
+     */
+    internal fun shortestPath(src: String, dst: String): List<String>? {
+        if (src == dst) return listOf(src)
+        synchronized(this) {
+            val srcBytes = lookupPeerId(src) ?: return null
+            val dstBytes = lookupPeerId(dst) ?: return null
+            val now = nowMsU64()
+            if (coreGraph.hasConfirmedEdge(srcBytes, dstBytes, now)) {
+                return listOf(src, dst)
+            }
+            val intermediateHops = coreGraph.findSourceRoute(
+                fromPeer = srcBytes,
+                toPeer = dstBytes,
+                maxIntermediateHops = 64u,
+                requireV2Capable = false,
+                nowMs = now
+            ) ?: return null
+            val path = ArrayList<String>(intermediateHops.size + 2)
+            path.add(src)
+            for (hop in intermediateHops) {
+                path.add(decodePeerId(hop))
+            }
+            path.add(dst)
+            return path
         }
+    }
 
-        val nodeList = allNodes.map { GraphNode(it, nicknames[it]) }.sortedBy { it.peerID }
+    private fun publishSnapshot() {
+        val coreSnapshot = coreGraph.snapshot(nowMsU64())
+        val nodeList = coreSnapshot.nodes
+            .map { GraphNode(decodePeerId(it.peerId), it.nickname) }
+            .sortedBy { it.peerID }
+        val edgeList = coreSnapshot.edges
+            .map { edge ->
+                val aId = decodePeerId(edge.peerA)
+                val bId = decodePeerId(edge.peerB)
+                val (orderedA, orderedB) = if (aId <= bId) aId to bId else bId to aId
+                GraphEdge(
+                    a = orderedA,
+                    b = orderedB,
+                    isConfirmed = edge.isConfirmed,
+                    confirmedBy = edge.confirmedBy?.let(::decodePeerId)
+                )
+            }
+            .sortedWith(compareBy({ it.a }, { it.b }))
+        _graphState.value = GraphSnapshot(nodeList, edgeList)
+    }
 
-        val edges = mutableListOf<GraphEdge>()
-        val processedPairs = mutableSetOf<Pair<String, String>>()
-
-        // We only care about connections that exist in at least one direction.
-        // So iterating through all entries in `announcements` covers every declared edge.
-        announcements.forEach { (source, targets) ->
-            targets.forEach { target ->
-                val pair = if (source <= target) source to target else target to source
-                if (processedPairs.add(pair)) {
-                    // This is a new pair we haven't evaluated yet
-                    val (a, b) = pair
-                    val aAnnouncesB = announcements[a]?.contains(b) == true
-                    val bAnnouncesA = announcements[b]?.contains(a) == true
-
-                    if (aAnnouncesB && bAnnouncesA) {
-                        edges.add(GraphEdge(a, b, isConfirmed = true))
-                    } else if (aAnnouncesB) {
-                        edges.add(GraphEdge(a, b, isConfirmed = false, confirmedBy = a))
-                    } else if (bAnnouncesA) {
-                        edges.add(GraphEdge(a, b, isConfirmed = false, confirmedBy = b))
-                    }
-                }
+    private fun internPeerId(peerID: String): ByteArray {
+        stringToBytes[peerID]?.let { return it }
+        val parsed = parseStrictHexPeerId(peerID)
+        val bytes = parsed ?: ByteArray(8).also { buf ->
+            val id = syntheticCounter++
+            buf[0] = 0xFE.toByte()
+            for (i in 1 until 8) {
+                buf[i] = ((id ushr (8 * (7 - i))) and 0xFFL).toByte()
             }
         }
-
-        val sortedEdges = edges.sortedWith(compareBy({ it.a }, { it.b }))
-        _graphState.value = GraphSnapshot(nodeList, sortedEdges)
+        stringToBytes[peerID] = bytes
+        bytesToString[bytes.toHexString()] = peerID
+        return bytes
     }
+
+    private fun lookupPeerId(peerID: String): ByteArray? =
+        stringToBytes[peerID] ?: parseStrictHexPeerId(peerID)
+
+    private fun decodePeerId(bytes: ByteArray): String {
+        val hex = bytes.toHexString()
+        return bytesToString[hex] ?: hex
+    }
+
+    private fun parseStrictHexPeerId(peerID: String): ByteArray? {
+        if (peerID.length != 16) return null
+        val out = ByteArray(8)
+        for (i in 0 until 8) {
+            val c1 = peerID[i * 2]
+            val c2 = peerID[i * 2 + 1]
+            if (c1 !in '0'..'9' && c1 !in 'a'..'f') return null
+            if (c2 !in '0'..'9' && c2 !in 'a'..'f') return null
+            val hi = Character.digit(c1, 16)
+            val lo = Character.digit(c2, 16)
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    private fun nowMsU64(): ULong = System.currentTimeMillis().coerceAtLeast(0L).toULong()
 
     companion object {
         @Volatile private var INSTANCE: MeshGraphService? = null
@@ -136,6 +188,7 @@ class MeshGraphService private constructor() {
         @org.jetbrains.annotations.TestOnly
         fun resetForTesting() {
             synchronized(this) {
+                INSTANCE?.coreGraph?.close()
                 INSTANCE = null
             }
         }
