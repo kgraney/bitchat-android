@@ -6,6 +6,7 @@ import com.bitchat.android.crypto.EncryptionService
 import com.bitchat.android.util.AppConstants
 import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.cryptoIsQrTimestampFresh
 import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 import androidx.core.net.toUri
@@ -146,10 +147,9 @@ object VerificationService {
         val service = encryptionServiceRef?.get() ?: return null
         val qr = VerificationQR.fromUrlString(urlString) ?: return null
         val now = System.currentTimeMillis() / 1000L
-        // Freshness in both directions: a future-dated timestamp must not
-        // buy a QR a longer validity window than a fresh one gets. Extreme
-        // timestamps saturate the skew instead of wrapping into an accepted age.
-        if (verificationTimestampSkewSeconds(now, qr.ts) > maxAgeSeconds) return null
+        // Freshness in both directions via Kani-verified `bitchat-core` check:
+        // extreme timestamps saturate instead of wrapping into an accepted age.
+        if (!cryptoIsQrTimestampFresh(qr.ts, now, maxAgeSeconds)) return null
 
         val sig = qr.sigHex.dataFromHexString() ?: return null
         val signKey = qr.signKeyHex.dataFromHexString() ?: return null

@@ -4,12 +4,12 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.bitchat.android.identity.SecureIdentityStateManager
-import com.bitchat.android.util.toHexString
 import com.bitchat.android.mesh.PeerFingerprintManager
-import com.bitchat.android.noise.southernstorm.protocol.Noise
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.concurrent.ConcurrentHashMap
+import com.bitchat.core.cryptoEd25519Sign
+import com.bitchat.core.cryptoEd25519Verify
+import com.bitchat.core.cryptoGenerateEd25519Keypair
+import com.bitchat.core.cryptoGenerateX25519Keypair
+import com.bitchat.core.publicKeyFingerprintHex
 
 /**
  * Main Noise encryption service - 100% compatible with iOS implementation
@@ -144,13 +144,9 @@ class NoiseEncryptionService(private val context: Context) {
     }
     
     /**
-     * Get our identity fingerprint (SHA-256 hash of static public key)
+     * Get our identity fingerprint (SHA-256 hash of static public key) via `bitchat-core`.
      */
-    fun getIdentityFingerprint(): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val hash = digest.digest(staticIdentityPublicKey)
-        return hash.toHexString()
-    }
+    fun getIdentityFingerprint(): String = publicKeyFingerprintHex(staticIdentityPublicKey)
     
     /**
      * Get peer's public key data (if we have a session)
@@ -421,27 +417,12 @@ class NoiseEncryptionService(private val context: Context) {
     // MARK: - Private Helpers
     
     /**
-     * Generate a new Curve25519 key pair using the real Noise library
-     * Returns (privateKey, publicKey) as 32-byte arrays
+     * Generate a new Curve25519 key pair via `bitchat-core`.
+     * Returns (privateKey, publicKey) as 32-byte arrays.
      */
     private fun generateKeyPair(): Pair<ByteArray, ByteArray> {
-        try {
-            val dhState = com.bitchat.android.noise.southernstorm.protocol.Noise.createDH("25519")
-            dhState.generateKeyPair()
-            
-            val privateKey = ByteArray(32)
-            val publicKey = ByteArray(32)
-            
-            dhState.getPrivateKey(privateKey, 0)
-            dhState.getPublicKey(publicKey, 0)
-            
-            dhState.destroy()
-            
-            return Pair(privateKey, publicKey)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate key pair: ${e.message}")
-            throw e
-        }
+        val kp = cryptoGenerateX25519Keypair()
+        return Pair(kp.privateKey, kp.publicKey)
     }
     
     /**
@@ -475,13 +456,10 @@ class NoiseEncryptionService(private val context: Context) {
     }
     
     /**
-     * Calculate fingerprint from public key (SHA-256 hash)
+     * Calculate fingerprint from public key (SHA-256 hash) via `bitchat-core`.
      */
-    private fun calculateFingerprint(publicKey: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val hash = digest.digest(publicKey)
-        return hash.toHexString()
-    }
+    private fun calculateFingerprint(publicKey: ByteArray): String =
+        publicKeyFingerprintHex(publicKey)
     
     // MARK: - Packet Signing/Verification
 
@@ -539,57 +517,25 @@ class NoiseEncryptionService(private val context: Context) {
     }
 
     /**
-     * Generate a new Ed25519 key pair for signing using BouncyCastle
-     * Returns (privateKey, publicKey) as 32-byte arrays
+     * Generate a new Ed25519 key pair for signing via `bitchat-core`.
+     * Returns (seed, publicKey) as 32-byte arrays.
      */
     private fun generateEd25519KeyPair(): Pair<ByteArray, ByteArray> {
-        try {
-            // Use BouncyCastle for proper Ed25519 key generation
-            val keyGen = org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator()
-            keyGen.init(org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters(SecureRandom()))
-            val keyPair = keyGen.generateKeyPair()
-            
-            val privateKey = (keyPair.private as org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters).encoded
-            val publicKey = (keyPair.public as org.bouncycastle.crypto.params.Ed25519PublicKeyParameters).encoded
-            
-            return Pair(privateKey, publicKey)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate Ed25519 key pair: ${e.message}")
-            throw e
-        }
+        val kp = cryptoGenerateEd25519Keypair()
+        return Pair(kp.privateKey, kp.publicKey)
     }
 
     /**
-     * Sign data with Ed25519 private key using BouncyCastle
+     * Sign data with Ed25519 private key via `bitchat-core`.
      */
-    private fun signWithEd25519(data: ByteArray, privateKey: ByteArray): ByteArray {
-        try {
-            val privateKeyParams = org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters(privateKey, 0)
-            val signer = org.bouncycastle.crypto.signers.Ed25519Signer()
-            signer.init(true, privateKeyParams)
-            signer.update(data, 0, data.size)
-            return signer.generateSignature()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to sign data with Ed25519: ${e.message}")
-            throw e
-        }
-    }
+    private fun signWithEd25519(data: ByteArray, privateKey: ByteArray): ByteArray =
+        cryptoEd25519Sign(privateKey, data)
 
     /**
-     * Verify Ed25519 signature using BouncyCastle
+     * Verify Ed25519 signature via `bitchat-core`.
      */
-    private fun verifyWithEd25519(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
-        try {
-            val publicKeyParams = org.bouncycastle.crypto.params.Ed25519PublicKeyParameters(publicKey, 0)
-            val verifier = org.bouncycastle.crypto.signers.Ed25519Signer()
-            verifier.init(false, publicKeyParams)
-            verifier.update(data, 0, data.size)
-            return verifier.verifySignature(signature)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to verify Ed25519 signature: ${e.message}")
-            return false
-        }
-    }
+    private fun verifyWithEd25519(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean =
+        cryptoEd25519Verify(publicKey, data, signature)
 
     /**
      * Clean shutdown

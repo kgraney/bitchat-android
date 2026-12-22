@@ -1,10 +1,10 @@
 package com.bitchat.android.noise
 
-import com.bitchat.android.util.toHexString
-import java.security.MessageDigest
+import com.bitchat.core.shortPeerIdHex
 
 /**
- * Canonical binding between an authenticated Noise static key and its mesh wire identity.
+ * Canonical binding between an authenticated Noise static key and its mesh wire identity,
+ * backed by shared Rust `bitchat-core`.
  *
  * Mesh peer IDs are the first eight bytes of SHA-256(staticPublicKey), encoded as 16 lowercase
  * hexadecimal characters. A self-signed announcement or completed Noise XX handshake is not
@@ -14,13 +14,9 @@ object NoisePeerIdentity {
     const val STATIC_PUBLIC_KEY_SIZE = 32
     const val WIRE_PEER_ID_LENGTH = 16
 
-    private val sha256ThreadLocal = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
-
     fun derivePeerID(staticPublicKey: ByteArray): String? {
         if (staticPublicKey.size != STATIC_PUBLIC_KEY_SIZE) return null
-        val md = sha256ThreadLocal.get()!!
-        md.reset()
-        return md.digest(staticPublicKey).toHexString(8)
+        return shortPeerIdHex(staticPublicKey)
     }
 
     fun matchesClaimedPeerID(claimedPeerID: String, staticPublicKey: ByteArray): Boolean {
