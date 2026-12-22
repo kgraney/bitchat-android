@@ -5,11 +5,10 @@ import com.bitchat.android.nostr.NostrIdentity
 import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
 import java.security.SecureRandom
+import com.bitchat.core.cryptoEd25519Verify
 import org.bouncycastle.crypto.modes.ChaCha20Poly1305
 import org.bouncycastle.crypto.params.AEADParameters
-import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.params.KeyParameter
-import org.bouncycastle.crypto.signers.Ed25519Signer
 
 /** Cleartext framing of a group message. Only the group ID, epoch and nonce are readable. */
 class GroupMessageEnvelope(
@@ -276,15 +275,7 @@ object GroupCrypto {
 
     fun verify(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
         if (signature.size != 64 || publicKey.size != 32) return false
-        return try {
-            Ed25519Signer().run {
-                init(false, Ed25519PublicKeyParameters(publicKey, 0))
-                update(data, 0, data.size)
-                verifySignature(signature)
-            }
-        } catch (_: Exception) {
-            false
-        }
+        return cryptoEd25519Verify(publicKey, data, signature)
     }
 
     /**

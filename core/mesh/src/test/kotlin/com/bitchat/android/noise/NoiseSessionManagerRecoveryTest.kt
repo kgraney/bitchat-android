@@ -1,6 +1,6 @@
 package com.bitchat.android.noise
 
-import com.bitchat.android.noise.southernstorm.protocol.Noise
+import com.bitchat.core.cryptoGenerateX25519Keypair
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -548,16 +548,7 @@ class NoiseSessionManagerRecoveryTest {
     ).also { managers += it }
 
     private fun identity(): TestIdentity {
-        val dh = Noise.createDH("25519")
-        return try {
-            dh.generateKeyPair()
-            val privateKey = ByteArray(32)
-            val publicKey = ByteArray(32)
-            dh.getPrivateKey(privateKey, 0)
-            dh.getPublicKey(publicKey, 0)
-            TestIdentity(privateKey, publicKey, NoisePeerIdentity.derivePeerID(publicKey)!!)
-        } finally {
-            dh.destroy()
-        }
+        val kp = cryptoGenerateX25519Keypair()
+        return TestIdentity(kp.privateKey, kp.publicKey, NoisePeerIdentity.derivePeerID(kp.publicKey)!!)
     }
 }

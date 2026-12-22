@@ -1,6 +1,7 @@
 package com.bitchat.android.noise
 
-import com.bitchat.android.noise.southernstorm.protocol.Noise
+import com.bitchat.core.cryptoGenerateX25519Keypair
+import com.bitchat.core.cryptoX25519DerivePublicKey
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
@@ -416,31 +417,15 @@ class NoiseSessionManagerIdentityBindingTest {
     ).also { managers += it }
 
     private fun identity(): TestIdentity {
-        val dh = Noise.createDH("25519")
-        return try {
-            dh.generateKeyPair()
-            val privateKey = ByteArray(32)
-            val publicKey = ByteArray(32)
-            dh.getPrivateKey(privateKey, 0)
-            dh.getPublicKey(publicKey, 0)
-            TestIdentity(privateKey, publicKey, NoisePeerIdentity.derivePeerID(publicKey)!!)
-        } finally {
-            dh.destroy()
-        }
+        val kp = cryptoGenerateX25519Keypair()
+        return TestIdentity(kp.privateKey, kp.publicKey, NoisePeerIdentity.derivePeerID(kp.publicKey)!!)
     }
 
     private fun identity(privateKeyHex: String): TestIdentity {
         val privateKey = privateKeyHex.chunked(2)
             .map { it.toInt(16).toByte() }
             .toByteArray()
-        val dh = Noise.createDH("25519")
-        return try {
-            dh.setPrivateKey(privateKey, 0)
-            val publicKey = ByteArray(32)
-            dh.getPublicKey(publicKey, 0)
-            TestIdentity(privateKey, publicKey, NoisePeerIdentity.derivePeerID(publicKey)!!)
-        } finally {
-            dh.destroy()
-        }
+        val publicKey = cryptoX25519DerivePublicKey(privateKey)
+        return TestIdentity(privateKey, publicKey, NoisePeerIdentity.derivePeerID(publicKey)!!)
     }
 }

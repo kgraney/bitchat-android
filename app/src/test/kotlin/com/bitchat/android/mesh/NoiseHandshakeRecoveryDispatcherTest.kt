@@ -3,7 +3,7 @@ package com.bitchat.android.mesh
 import com.bitchat.android.noise.NoiseHandshakeRecoveryRequest
 import com.bitchat.android.noise.NoisePeerIdentity
 import com.bitchat.android.noise.NoiseSessionManager
-import com.bitchat.android.noise.southernstorm.protocol.Noise
+import com.bitchat.core.cryptoGenerateX25519Keypair
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -71,16 +71,7 @@ class NoiseHandshakeRecoveryDispatcherTest {
     }
 
     private fun identity(): Pair<ByteArray, ByteArray> {
-        val dh = Noise.createDH("25519")
-        return try {
-            dh.generateKeyPair()
-            val privateKey = ByteArray(32)
-            val publicKey = ByteArray(32)
-            dh.getPrivateKey(privateKey, 0)
-            dh.getPublicKey(publicKey, 0)
-            privateKey to publicKey
-        } finally {
-            dh.destroy()
-        }
+        val kp = cryptoGenerateX25519Keypair()
+        return kp.privateKey to kp.publicKey
     }
 }

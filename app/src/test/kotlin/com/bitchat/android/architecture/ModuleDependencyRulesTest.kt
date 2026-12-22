@@ -9,7 +9,7 @@ import org.junit.Test
 /**
  * Enforces the module dependency DAG across :core:* modules:
  * - :core:bitchat-core is a leaf (no project dependencies)
- * - :core:domain is a leaf (no project dependencies)
+ * - :core:domain depends only on :core:bitchat-core (shared with Wear)
  * - :core:tor is a leaf (no project dependencies)
  * - :core:designsystem depends only on :core:domain and never on Material3 (shared with Wear)
  * - :core:mesh depends only on :core:domain and :core:bitchat-core (shared with Wear)
@@ -38,8 +38,8 @@ class ModuleDependencyRulesTest {
     }
 
     @Test
-    fun domainIsALeaf() {
-        assertEquals(emptyList<String>(), projectDependencies("core/domain/build.gradle.kts"))
+    fun domainDependsOnlyOnBitchatCore() {
+        assertEquals(listOf(":core:bitchat-core"), projectDependencies("core/domain/build.gradle.kts"))
     }
 
     @Test

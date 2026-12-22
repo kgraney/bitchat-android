@@ -1,15 +1,13 @@
 package com.bitchat.android.noise
 
 import android.util.Log
-import com.bitchat.android.noise.southernstorm.protocol.CipherState
 import com.bitchat.core.CryptoException
 import com.bitchat.core.NoiseRole
 import com.bitchat.core.NoiseSession as CoreNoiseSession
 
-
 /**
- * Individual Noise session for a specific peer - REAL IMPLEMENTATION with noise-java
- * 100% compatible with iOS bitchat Noise Protocol
+ * Individual Noise session for a specific peer backed by shared Rust `bitchat-core`
+ * (`Noise_XX_25519_ChaChaPoly_SHA256`, formally verified handshake/replay/peer-ID binding).
  */
 class NoiseSession(
     private val peerID: String,
@@ -22,110 +20,15 @@ class NoiseSession(
     
     companion object {
         private const val TAG = "NoiseSession"
-        private const val NOISE_XX_PATTERN_LENGTH = 3
-        
-        // Noise Protocol Configuration (exactly matching iOS)
-        private const val PROTOCOL_NAME = "Noise_XX_25519_ChaChaPoly_SHA256"
-        
+
         // Rekey thresholds (same as iOS)
         private const val REKEY_TIME_LIMIT = com.bitchat.android.util.AppConstants.Noise.REKEY_TIME_LIMIT_MS // 1 hour
         private const val REKEY_MESSAGE_LIMIT = com.bitchat.android.util.AppConstants.Noise.REKEY_MESSAGE_LIMIT_SESSION // 10k messages
-        
+
         // XX Pattern Message Sizes (exactly matching iOS implementation)
         private const val XX_MESSAGE_1_SIZE = 32      // -> e (ephemeral key only)
-        private const val XX_MESSAGE_2_SIZE = 96      // <- e, ee, s, es (32 + 48) + 16 (MAC)
-        private const val XX_MESSAGE_3_SIZE = 48      // -> s, se (encrypted static key)
-        
-        // Maximum payload size for safety
-        private const val MAX_PAYLOAD_SIZE = com.bitchat.android.util.AppConstants.Noise.MAX_PAYLOAD_SIZE_BYTES
-        
-        // Constants for replay protection (matching iOS implementation)
-        private const val NONCE_SIZE_BYTES = 4
-        private const val REPLAY_WINDOW_SIZE = 1024
-        private const val REPLAY_WINDOW_BYTES = REPLAY_WINDOW_SIZE / 8 // 128 bytes
         private const val HIGH_NONCE_WARNING_THRESHOLD = com.bitchat.android.util.AppConstants.Noise.HIGH_NONCE_WARNING_THRESHOLD
-        
-        // MARK: - Sliding Window Replay Protection
-        
-        /**
-         * Check if nonce is valid for replay protection (matching iOS implementation)
-         */
-        internal fun isValidNonce(receivedNonce: Long, highestReceivedNonce: Long, replayWindow: ByteArray): Boolean {
-            if (receivedNonce + REPLAY_WINDOW_SIZE <= highestReceivedNonce) {
-                return false  // Too old, outside window
-            }
-            
-            if (receivedNonce > highestReceivedNonce) {
-                return true  // Always accept newer nonces
-            }
-            
-            val offset = (highestReceivedNonce - receivedNonce).toInt()
-            val byteIndex = offset / 8
-            val bitIndex = offset % 8
-            
-            return (replayWindow[byteIndex].toInt() and (1 shl bitIndex)) == 0  // Not yet seen
-        }
-        
-        /**
-         * Copying wrapper so tests can observe the window without sharing the session buffer.
-         */
-        internal fun markNonceAsSeen(receivedNonce: Long, highestReceivedNonce: Long, replayWindow: ByteArray): Pair<Long, ByteArray> {
-            val copy = replayWindow.copyOf()
-            val highest = markNonceAsSeenInPlace(receivedNonce, highestReceivedNonce, copy)
-            return Pair(highest, copy)
-        }
 
-        /**
-         * Mark nonce as seen in replay window in-place (caller must hold cipherLock).
-         * Returns the updated highestReceivedNonce.
-         * Older seen bits shift left as highestReceivedNonce advances.
-         */
-        private fun markNonceAsSeenInPlace(receivedNonce: Long, highestReceivedNonce: Long, replayWindow: ByteArray): Long {
-            var newHighestReceivedNonce = highestReceivedNonce
-
-            if (receivedNonce > highestReceivedNonce) {
-                val shift = (receivedNonce - highestReceivedNonce).toInt()
-
-                if (shift >= REPLAY_WINDOW_SIZE) {
-                    replayWindow.fill(0)
-                } else {
-                    val byteShift = shift ushr 3
-                    val bitShift = shift and 7
-                    for (i in (REPLAY_WINDOW_BYTES - 1) downTo 0) {
-                        val sourceByteIndex = i - byteShift
-                        var newByte = 0
-                        if (sourceByteIndex >= 0) {
-                            // Bit index (offset = highestReceivedNonce - nonce) increases as
-                            // highestReceivedNonce advances, so older seen bits shift LEFT toward
-                            // higher bit/byte offsets and carry from lower bytes.
-                            newByte = (replayWindow[sourceByteIndex].toInt() and 0xFF) shl bitShift
-                            if (sourceByteIndex > 0 && bitShift != 0) {
-                                newByte = newByte or ((replayWindow[sourceByteIndex - 1].toInt() and 0xFF) ushr (8 - bitShift))
-                            }
-                        }
-                        replayWindow[i] = (newByte and 0xFF).toByte()
-                    }
-                }
-
-                newHighestReceivedNonce = receivedNonce
-                replayWindow[0] = (replayWindow[0].toInt() or 1).toByte()
-            } else {
-                val offset = (highestReceivedNonce - receivedNonce).toInt()
-                val byteIndex = offset ushr 3
-                val bitIndex = offset and 7
-                replayWindow[byteIndex] = (replayWindow[byteIndex].toInt() or (1 shl bitIndex)).toByte()
-            }
-
-            return newHighestReceivedNonce
-        }
-
-        private fun extractNonce(combinedPayload: ByteArray): Long {
-            var extractedNonce = 0L
-            for (i in 0 until NONCE_SIZE_BYTES) {
-                extractedNonce = (extractedNonce shl 8) or (combinedPayload[i].toLong() and 0xFF)
-            }
-            return extractedNonce
-        }
         private fun parsePeerIdBytesOrNull(peerID: String): ByteArray? {
             if (peerID.length != NoisePeerIdentity.WIRE_PEER_ID_LENGTH) return null
             val out = ByteArray(8)
@@ -144,12 +47,6 @@ class NoiseSession(
     // Shared Rust Noise XX session (formally verified handshake, peer-ID binding, replay window)
     private var coreSession: CoreNoiseSession? = null
 
-    // Synthetic reflection seams retained solely for NoiseSessionReplayVectorTest / NoiseTransportFrameVectorTest.
-    @Suppress("unused")
-    private var sendCipher: CipherState? = null
-    @Suppress("unused")
-    private var receiveCipher: CipherState? = null
-
     // Session state
     private var state: NoiseSessionState = NoiseSessionState.Uninitialized
     private val creationTime = clock()
@@ -160,10 +57,6 @@ class NoiseSession(
     // Session counters
     private var messagesSent = 0L
     private var messagesReceived = 0L
-
-    // Sliding window replay protection (used only for the synthetic reflection test seam)
-    private var highestReceivedNonce = 0L
-    private var replayWindow = ByteArray(REPLAY_WINDOW_BYTES)
 
     // Dedicated lock for cipher operations
     private val cipherLock = Any()
@@ -355,52 +248,17 @@ class NoiseSession(
                 throw IllegalStateException("Session not established during cipher operation")
             }
 
-            val core = coreSession
-            if (core != null) {
-                try {
-                    val encrypted = core.encrypt(data, nowMsU64())
-                    val currentNonce = messagesSent
-                    messagesSent++
-                    if (currentNonce > HIGH_NONCE_WARNING_THRESHOLD) {
-                        Log.w(TAG, "High send nonce $currentNonce for $peerID - rekey recommended")
-                    }
-                    return encrypted
-                } catch (e: CryptoException.NonceExceeded) {
-                    throw SessionError.NonceExceeded("Nonce value $messagesSent exceeds 4-byte limit")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Encryption failed for $peerID: ${e.message}")
-                    throw SessionError.EncryptionFailed
-                }
-            }
-
-            // Fallback path strictly for reflection-injected synthetic sendCipher tests.
-            val syntheticSend = sendCipher ?: throw IllegalStateException("Send cipher not available")
-            if (messagesSent > UInt.MAX_VALUE.toLong() - 1) {
-                throw SessionError.NonceExceeded("Nonce value $messagesSent exceeds 4-byte limit")
-            }
+            val core = coreSession ?: throw IllegalStateException("Send cipher not available")
             try {
-                val macLength = syntheticSend.macLength
-                if (macLength != 16) {
-                    throw IllegalStateException("Send cipher MAC length is not 16")
-                }
+                val encrypted = core.encrypt(data, nowMsU64())
                 val currentNonce = messagesSent
-                val combinedPayload = ByteArray(NONCE_SIZE_BYTES + data.size + macLength)
-                combinedPayload[0] = ((currentNonce ushr 24) and 0xFF).toByte()
-                combinedPayload[1] = ((currentNonce ushr 16) and 0xFF).toByte()
-                combinedPayload[2] = ((currentNonce ushr 8) and 0xFF).toByte()
-                combinedPayload[3] = (currentNonce and 0xFF).toByte()
-                syntheticSend.setNonce(currentNonce)
-                val ciphertextLength = syntheticSend.encryptWithAd(
-                    null,
-                    data,
-                    0,
-                    combinedPayload,
-                    NONCE_SIZE_BYTES,
-                    data.size
-                )
                 messagesSent++
-                val totalLen = NONCE_SIZE_BYTES + ciphertextLength
-                return if (totalLen == combinedPayload.size) combinedPayload else combinedPayload.copyOf(totalLen)
+                if (currentNonce > HIGH_NONCE_WARNING_THRESHOLD) {
+                    Log.w(TAG, "High send nonce $currentNonce for $peerID - rekey recommended")
+                }
+                return encrypted
+            } catch (e: CryptoException.NonceExceeded) {
+                throw SessionError.NonceExceeded("Nonce value $messagesSent exceeds 4-byte limit")
             } catch (e: Exception) {
                 Log.e(TAG, "Encryption failed for $peerID: ${e.message}")
                 throw SessionError.EncryptionFailed
@@ -422,47 +280,13 @@ class NoiseSession(
                 throw IllegalStateException("Session not established during cipher operation")
             }
 
-            val core = coreSession
-            if (core != null) {
-                try {
-                    val plaintext = core.decrypt(combinedPayload, nowMsU64())
-                    messagesReceived++
-                    return plaintext
-                } catch (e: Exception) {
-                    Log.w(TAG, "Decrypt failed for $peerID: ${e.message} (state=$state)")
-                    throw SessionError.DecryptionFailed
-                }
-            }
-
-            // Fallback path strictly for reflection-injected synthetic receiveCipher tests.
-            val syntheticReceive = receiveCipher ?: throw IllegalStateException("Receive cipher not available")
+            val core = coreSession ?: throw IllegalStateException("Receive cipher not available")
             try {
-                if (combinedPayload.size < NONCE_SIZE_BYTES) {
-                    throw SessionError.DecryptionFailed
-                }
-                val extractedNonce = extractNonce(combinedPayload)
-                val ciphertextLength = combinedPayload.size - NONCE_SIZE_BYTES
-                val macLength = syntheticReceive.macLength
-                if (ciphertextLength < macLength) {
-                    throw SessionError.DecryptionFailed
-                }
-                if (!isValidNonce(extractedNonce, highestReceivedNonce, replayWindow)) {
-                    throw SessionError.DecryptionFailed
-                }
-                val plaintext = ByteArray(ciphertextLength - macLength)
-                syntheticReceive.setNonce(extractedNonce)
-                val plaintextLength = syntheticReceive.decryptWithAd(
-                    null,
-                    combinedPayload,
-                    NONCE_SIZE_BYTES,
-                    plaintext,
-                    0,
-                    ciphertextLength
-                )
-                highestReceivedNonce = markNonceAsSeenInPlace(extractedNonce, highestReceivedNonce, replayWindow)
-                return if (plaintextLength == plaintext.size) plaintext else plaintext.copyOf(plaintextLength)
+                val plaintext = core.decrypt(combinedPayload, nowMsU64())
+                messagesReceived++
+                return plaintext
             } catch (e: Exception) {
-                Log.w(TAG, "Decrypt failed for $peerID: ${e.message} (state=$state, highestNonce=$highestReceivedNonce)")
+                Log.w(TAG, "Decrypt failed for $peerID: ${e.message} (state=$state)")
                 throw SessionError.DecryptionFailed
             }
         }
@@ -525,10 +349,6 @@ class NoiseSession(
             messagesSent = 0
             messagesReceived = 0
 
-            // Reset sliding window replay protection
-            highestReceivedNonce = 0L
-            replayWindow = ByteArray(REPLAY_WINDOW_BYTES)
-
             remoteStaticPublicKey = null
             handshakeHash = null
             handshakeMessage1 = null
@@ -545,8 +365,6 @@ class NoiseSession(
     fun destroy() {
         try {
             coreSession?.close()
-            sendCipher?.destroy()
-            receiveCipher?.destroy()
 
             // Clear sensitive data
             remoteStaticPublicKey?.fill(0)
@@ -554,8 +372,6 @@ class NoiseSession(
 
             // Null out references
             coreSession = null
-            sendCipher = null
-            receiveCipher = null
             remoteStaticPublicKey = null
             handshakeHash = null
 

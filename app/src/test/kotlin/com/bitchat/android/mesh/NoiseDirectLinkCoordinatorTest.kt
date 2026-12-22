@@ -3,7 +3,7 @@ package com.bitchat.android.mesh
 import com.bitchat.android.noise.NoisePeerIdentity
 import com.bitchat.android.noise.NoiseSessionError
 import com.bitchat.android.noise.NoiseSessionManager
-import com.bitchat.android.noise.southernstorm.protocol.Noise
+import com.bitchat.core.cryptoGenerateX25519Keypair
 import com.bitchat.android.util.toHexString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -240,15 +240,8 @@ class NoiseDirectLinkCoordinatorTest {
     }
 
     private fun identity(): Pair<ByteArray, ByteArray> {
-        val dh = Noise.createDH("25519")
-        return try {
-            dh.generateKeyPair()
-            val privateKey = ByteArray(32).also { dh.getPrivateKey(it, 0) }
-            val publicKey = ByteArray(32).also { dh.getPublicKey(it, 0) }
-            privateKey to publicKey
-        } finally {
-            dh.destroy()
-        }
+        val kp = cryptoGenerateX25519Keypair()
+        return kp.privateKey to kp.publicKey
     }
 
     @Test
