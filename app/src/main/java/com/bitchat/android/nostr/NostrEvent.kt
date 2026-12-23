@@ -33,7 +33,7 @@ data class NostrEvent(
                 NostrEvent(
                     id = json["id"] as? String ?: "",
                     pubkey = json["pubkey"] as? String ?: return null,
-                    createdAt = (json["created_at"] as? Number)?.toInt() ?: return null,
+                    createdAt = (json["created_at"] as? Number)?.toLong()?.let(Math::toIntExact) ?: return null,
                     kind = (json["kind"] as? Number)?.toInt() ?: return null,
                     tags = (json["tags"] as? List<List<String>>) ?: return null,
                     content = json["content"] as? String ?: return null,
@@ -155,10 +155,15 @@ data class NostrEvent(
     }
 }
 
+/**
+ * Throws [ArithmeticException] when `created_at` does not fit in [NostrEvent.createdAt]. The event ID
+ * covers the timestamp, so truncating it would turn a validly signed event into a forged one, and
+ * the relay that delivered it would be quarantined for the forgery.
+ */
 internal fun com.bitchat.core.NostrEvent.toAndroidEvent(): NostrEvent = NostrEvent(
     id = id,
     pubkey = pubkey,
-    createdAt = createdAt.toInt(),
+    createdAt = Math.toIntExact(createdAt),
     kind = kind.toInt(),
     tags = tags,
     content = content,

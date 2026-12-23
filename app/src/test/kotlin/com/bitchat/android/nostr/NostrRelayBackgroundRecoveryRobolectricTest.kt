@@ -902,6 +902,46 @@ class NostrRelayBackgroundRecoveryRobolectricTest {
         assertTrue("Quarantined relay socket must be closed immediately", ws.closed)
     }
 
+    @Test
+    fun `validly signed events dated beyond the int range never quarantine the relay`() {
+        val manager = newManager()
+        manager.connect()
+        dispatcher.scheduler.runCurrent()
+        val targetRelay = NostrRelayManager.defaultRelays()[0]
+        val (ws, listener) = openRelay(targetRelay)
+        val delivered = mutableListOf<NostrEvent>()
+        manager.subscribe(
+            filter = NostrFilter(kinds = listOf(NostrKind.EPHEMERAL_EVENT)),
+            id = "sub-far-future",
+            handler = { delivered += it },
+            targetRelayUrls = listOf(targetRelay)
+        )
+        dispatcher.scheduler.runCurrent()
+
+        val sender = NostrIdentity.generate()
+        repeat(9) { idx ->
+            val event = com.bitchat.core.nostrSignEvent(
+                com.bitchat.core.NostrEvent(
+                    id = "",
+                    pubkey = sender.publicKeyHex,
+                    createdAt = (1L shl 32) + 1_700_000_000L + idx,
+                    kind = NostrKind.EPHEMERAL_EVENT.toUInt(),
+                    tags = emptyList(),
+                    content = "synthetic",
+                    sig = null
+                ),
+                sender.privateKeyHex
+            )
+            listener.onMessage(ws, """["EVENT","sub-far-future",${com.bitchat.core.nostrEventToJson(event)}]""")
+        }
+        dispatcher.scheduler.runCurrent()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(delivered.isEmpty())
+        assertFalse(manager.isRelayQuarantined(targetRelay))
+        assertFalse(ws.closed)
+    }
+
     private fun newManager(
         closestRelaysForGeohash: (String, Int) -> List<String> = RelayDirectory::closestRelaysForGeohash,
         ephemeralUplinkIdleTimeoutMs: Long = NostrRelayManager.EPHEMERAL_UPLINK_IDLE_RELEASE_MS

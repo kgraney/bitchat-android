@@ -30,4 +30,25 @@ class NostrResponseTest {
         assertTrue(response is NostrResponse.Auth)
         assertEquals("challenge-token-123", (response as NostrResponse.Auth).challenge)
     }
+
+    @Test
+    fun anEventDatedBeyondIntRangeIsIgnoredNotTruncated() {
+        val identity = NostrIdentity.generate()
+        val event = com.bitchat.core.nostrSignEvent(
+            com.bitchat.core.NostrEvent(
+                id = "",
+                pubkey = identity.publicKeyHex,
+                createdAt = (1L shl 32) + 1_700_000_000L,
+                kind = 1u,
+                tags = emptyList(),
+                content = "synthetic",
+                sig = null
+            ),
+            identity.privateKeyHex
+        )
+        val json = com.bitchat.core.nostrEventToJson(event)
+        val response = NostrResponse.fromJsonArray(JsonParser.parseString("""["EVENT","sub-1",$json]""").asJsonArray)
+        assertTrue("$response", response is NostrResponse.Unknown)
+        assertEquals(null, NostrEvent.fromJsonString(json))
+    }
 }
