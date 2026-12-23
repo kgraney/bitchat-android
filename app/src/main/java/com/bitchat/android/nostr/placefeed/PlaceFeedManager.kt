@@ -10,6 +10,10 @@ import com.bitchat.android.nostr.NostrKind
 import com.bitchat.android.nostr.NostrProtocol
 import com.bitchat.android.nostr.PoWMiningFailedException
 import com.bitchat.android.nostr.PoWPreferenceManager
+import com.bitchat.core.NostrEvent as CoreNostrEvent
+import com.bitchat.core.PlaceFeedDeletionTracker
+import com.bitchat.core.placeFeedParseDeletion
+import com.bitchat.core.placeFeedParseTextNote
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,8 +123,6 @@ class PlaceFeedManager internal constructor(
         private const val MAX_TRACKED_REPLY_THREADS = 500
         private const val MAX_TRACKED_REACTION_TARGETS = 1_000
         private const val MAX_TRACKED_REACTION_EVENTS = 2_000
-        private const val MAX_TRACKED_DELETIONS = 2_000
-        private const val MAX_DELETION_TAGS_PER_EVENT = 64
         private const val NOTES_BACKLOG_LIMIT = 200
         private const val ENGAGEMENT_BACKLOG_LIMIT = 500
         private const val MAX_MISSING_TARGET_FETCH = 100
@@ -131,7 +133,6 @@ class PlaceFeedManager internal constructor(
         private const val MAX_DELETION_WATCH_IDS = 250
         private const val MISSING_TARGET_FETCH_TIMEOUT_MS = 15_000L
         private const val MAX_REACTION_ID_RETRIES = 8
-        private const val CLOCK_SKEW_ALLOWANCE_SECONDS = 300L
         private const val GATEWAY_BACKFILL_WINDOW_SECONDS = 15L * 60L
         private const val GATEWAY_CACHED_ROOT_MAX_AGE_SECONDS = 24L * 60L * 60L
         private const val INITIAL_LOAD_FALLBACK_MS = 10_000L
@@ -258,8 +259,7 @@ class PlaceFeedManager internal constructor(
     private val ownReactionEventIds = mutableMapOf<String, String>()
     private val reactionMetaByEventId = mutableMapOf<String, ReactionMeta>()
 
-    private val deletedEventIds = createBoundedMap<String, Unit>(MAX_TRACKED_DELETIONS)
-    private val pendingDeletionsByTargetId = createBoundedMap<String, MutableSet<String>>(MAX_TRACKED_DELETIONS)
+    private val deletionTracker = PlaceFeedDeletionTracker()
 
     private var nextReplyOrphanSweepAt = MAX_TRACKED_REPLY_THREADS
     private var nextReactionOrphanSweepAt = MAX_TRACKED_REACTION_TARGETS
@@ -910,7 +910,7 @@ class PlaceFeedManager internal constructor(
                         createdAtSeconds = createdAt
                     )
                     var attempts = 0
-                    while (reactionEvent.id.lowercase() in deletedEventIds && attempts < MAX_REACTION_ID_RETRIES) {
+                    while (deletionTracker.isDeleted(reactionEvent.id) && attempts < MAX_REACTION_ID_RETRIES) {
                         attempts++
                         createdAt++
                         reactionEvent = NostrProtocol.createGeohashReactionEvent(
@@ -922,7 +922,7 @@ class PlaceFeedManager internal constructor(
                             createdAtSeconds = createdAt
                         )
                     }
-                    check(reactionEvent.id.lowercase() !in deletedEventIds) { "reaction toggled too fast" }
+                    check(!deletionTracker.isDeleted(reactionEvent.id)) { "reaction toggled too fast" }
                     if (generation != sessionGeneration) return@launchTracked
                     if (token != null && !deps.acceptsLiveLocationToken(token)) {
                         stopAndClearTarget()
@@ -1114,7 +1114,7 @@ class PlaceFeedManager internal constructor(
         }
         if (referencedRootId != null && referencedRootId !in forwardedGatewayRootIds) {
             val cached = cachedRootEventsById[referencedRootId]
-            if (cached != null && referencedRootId !in deletedEventIds) {
+            if (cached != null && !deletionTracker.isDeleted(referencedRootId)) {
                 val notExpired = cached.expiresAtSeconds == null || cached.expiresAtSeconds > nowSeconds
                 val ageDeltaSec = nowSeconds - cached.event.createdAt.toLong()
                 val withinGatewayWindow = ageDeltaSec <= GATEWAY_CACHED_ROOT_MAX_AGE_SECONDS &&
@@ -1135,83 +1135,64 @@ class PlaceFeedManager internal constructor(
         }
     }
 
+    private fun toCoreEvent(event: NostrEvent): CoreNostrEvent = CoreNostrEvent(
+        id = event.id,
+        pubkey = event.pubkey,
+        createdAt = event.createdAt.toLong(),
+        kind = event.kind.toUInt(),
+        tags = event.tags,
+        content = event.content,
+        sig = event.sig
+    )
+
     private fun ingestTextNote(event: NostrEvent, deps: PlaceFeedDependencies): String? {
         val normalizedId = event.id.lowercase()
         val authorPubkey = event.pubkey.lowercase()
-        if (normalizedId in noteIds || normalizedId in deletedEventIds) return null
-
-        val pendingDeleters = pendingDeletionsByTargetId[normalizedId]
-        if (pendingDeleters != null && authorPubkey in pendingDeleters) {
-            pendingDeletionsByTargetId.remove(normalizedId)
-            recordDeletedEventId(normalizedId)
+        if (normalizedId in noteIds || deletionTracker.consumeIfDeleted(normalizedId, authorPubkey)) {
             return null
         }
 
-        if (event.content.length > PlaceFeedValidation.MAX_CONTENT_CHARS) return null
+        val parsed = placeFeedParseTextNote(
+            event = toCoreEvent(event),
+            validGeohashes = validGeohashes.toList(),
+            nowSecs = deps.nowSeconds()
+        ) ?: return null
 
-        // Single pass over tags; ignore untrusted ["t", "urgent"] on public Nostr events
-        // so arbitrary remote authors cannot pin spam to the top of Place Feed.
-        var matchedGeohash: String? = null
-        var nick: String? = null
-        var expiresAtSeconds: Long? = null
-        var teleported = false
+        recordNoteId(parsed.id)
 
-        for (tag in event.tags) {
-            if (tag.size < 2) continue
-            when (tag[0].lowercase()) {
-                "g" -> if (matchedGeohash == null) {
-                    val candidate = tag[1].lowercase()
-                    if (candidate in validGeohashes) {
-                        matchedGeohash = candidate
-                    }
-                }
-                "n" -> if (nick == null) {
-                    nick = PlaceFeedValidation.sanitizeNickname(tag[1])
-                }
-                "expiration" -> if (expiresAtSeconds == null) {
-                    expiresAtSeconds = NostrProtocol.parseExpirationEpochSeconds(tag[1])
-                }
-                "t" -> if (tag[1].equals("teleport", ignoreCase = true)) {
-                    teleported = true
-                }
-            }
-        }
-
-        val cell = matchedGeohash ?: return null
-        val now = deps.nowSeconds()
-        if (expiresAtSeconds != null && expiresAtSeconds <= now) return null
-
-        recordNoteId(normalizedId)
-
-        val clampedCreatedAt = minOf(event.createdAt.toLong(), now + CLOCK_SKEW_ALLOWANCE_SECONDS)
-        val threadRef = NostrProtocol.parseThreadReference(event.tags)
-        val powDifficulty = NostrProtocol.validatedPoWDifficulty(event.id, event.tags)
-        val attachments = NostrProtocol.parseMediaAttachments(event.tags)
-
+        val cell = parsed.geohash
         val post = PlaceFeedPost(
-            id = normalizedId,
-            pubkey = authorPubkey,
-            content = event.content,
-            createdAtSeconds = clampedCreatedAt,
-            nickname = nick,
+            id = parsed.id,
+            pubkey = parsed.pubkey,
+            content = parsed.content,
+            createdAtSeconds = parsed.createdAtSecs,
+            nickname = parsed.nickname,
             geohash = cell,
-            expiresAtSeconds = expiresAtSeconds,
+            expiresAtSeconds = parsed.expiresAtSecs,
             isUrgent = false,
-            rootEventId = threadRef?.rootEventID,
-            replyToEventId = threadRef?.replyEventID,
-            powDifficulty = powDifficulty,
-            isTeleported = teleported,
-            attachments = attachments
+            rootEventId = parsed.rootEventId,
+            replyToEventId = parsed.replyToEventId,
+            powDifficulty = parsed.powDifficulty.toInt(),
+            isTeleported = parsed.isTeleported,
+            attachments = parsed.attachments.map {
+                NostrProtocol.MediaAttachment(
+                    url = it.url,
+                    mimeType = it.mimeType,
+                    sha256Hex = it.sha256Hex,
+                    sizeBytes = it.sizeBytes?.toInt(),
+                    dimensions = it.dimensions
+                )
+            }
         )
 
         if (post.rootEventId != null) {
             insertReplySorted(post, post.rootEventId)
             notifyLiveReplyOnOwnPostIfNeeded(post, event.createdAt.toLong(), cell, deps)
         } else {
-            cachedRootEventsById[normalizedId] = CachedRootEvent(
+            cachedRootEventsById[parsed.id] = CachedRootEvent(
                 event = event,
                 geohash = cell,
-                expiresAtSeconds = expiresAtSeconds
+                expiresAtSeconds = parsed.expiresAtSecs
             )
             insertPostSorted(post)
             enforceMemoryCap()
@@ -1229,12 +1210,9 @@ class PlaceFeedManager internal constructor(
     private fun ingestReaction(event: NostrEvent, deps: PlaceFeedDependencies): String? {
         val normalizedEventId = event.id.lowercase()
         val authorPubkey = event.pubkey.lowercase()
-        if (normalizedEventId in reactionEventIds || normalizedEventId in deletedEventIds) return null
-
-        val pendingDeleters = pendingDeletionsByTargetId[normalizedEventId]
-        if (pendingDeleters != null && authorPubkey in pendingDeleters) {
-            pendingDeletionsByTargetId.remove(normalizedEventId)
-            recordDeletedEventId(normalizedEventId)
+        if (normalizedEventId in reactionEventIds ||
+            deletionTracker.consumeIfDeleted(normalizedEventId, authorPubkey)
+        ) {
             return null
         }
 
@@ -1361,17 +1339,12 @@ class PlaceFeedManager internal constructor(
     }
 
     private fun ingestDeletion(event: NostrEvent): String? {
-        val deleterPubkey = event.pubkey.lowercase()
-        var processedTargets = 0
+        val parsed = placeFeedParseDeletion(toCoreEvent(event), validGeohashes.toList())
+            ?: return null
+        val deleterPubkey = parsed.deleterPubkey
         var acceptedAny = false
 
-        for (tag in event.tags) {
-            if (tag.size < 2 || !tag[0].equals("e", ignoreCase = true)) continue
-            if (processedTargets >= MAX_DELETION_TAGS_PER_EVENT) break
-            val targetId = tag[1].trim().lowercase()
-            if (targetId.length != 64 || !NostrProtocol.isValidHexIdentifier(targetId)) continue
-            processedTargets++
-
+        for (targetId in parsed.targetIds) {
             // 1. Retract a tracked kind-7 reaction if signed by the same author
             val reactionMeta = reactionMetaByEventId[targetId]
             if (reactionMeta != null) {
@@ -1420,20 +1393,14 @@ class PlaceFeedManager internal constructor(
             if (matchedReply) continue
 
             // 4. Target has not arrived yet (descending relay backfill): record author-scoped pending deletion
-            if (targetId !in deletedEventIds) {
+            if (!deletionTracker.isDeleted(targetId)) {
                 acceptedAny = true
                 recordPendingDeletion(targetId, deleterPubkey)
             }
         }
 
         if (!acceptedAny) return null
-        return event.tags.firstNotNullOfOrNull { tag ->
-            if (tag.size >= 2 && tag[0].equals("g", ignoreCase = true)) {
-                tag[1].lowercase().takeIf { it in validGeohashes }
-            } else {
-                null
-            }
-        }
+        return parsed.matchedGeohash
     }
 
     // MARK: - Expiry Pruning
@@ -1518,8 +1485,7 @@ class PlaceFeedManager internal constructor(
         inFlightReactionKeys.clear()
         _isSending.value = false
         stopAndClearTarget()
-        deletedEventIds.clear()
-        pendingDeletionsByTargetId.clear()
+        deletionTracker.clear()
         _ownPlacePubkey.value = null
         _ownPublicPubkey.value = null
         _ownCellPubkeys.value = emptyMap()
@@ -1636,10 +1602,10 @@ class PlaceFeedManager internal constructor(
         val center = _target.value?.geohash ?: return
         val missing = LinkedHashSet<String>()
         for (rootId in _repliesByRootId.value.keys) {
-            if (rootId !in noteIds && rootId !in deletedEventIds) missing.add(rootId)
+            if (rootId !in noteIds && !deletionTracker.isDeleted(rootId)) missing.add(rootId)
         }
         for (targetId in reactionActorsByTarget.keys) {
-            if (targetId !in noteIds && targetId !in deletedEventIds) missing.add(targetId)
+            if (targetId !in noteIds && !deletionTracker.isDeleted(targetId)) missing.add(targetId)
         }
         val ids = missing
             .filter { it !in missingTargetsRequested }
@@ -2237,18 +2203,11 @@ class PlaceFeedManager internal constructor(
     }
 
     private fun recordDeletedEventId(id: String) {
-        deletedEventIds[id] = Unit
+        deletionTracker.recordDeleted(id)
     }
 
     private fun recordPendingDeletion(targetId: String, deleterPubkey: String) {
-        val existing = pendingDeletionsByTargetId[targetId]
-        if (existing != null) {
-            if (existing.size < 8 || deleterPubkey in existing) {
-                existing.add(deleterPubkey)
-            }
-        } else {
-            pendingDeletionsByTargetId[targetId] = mutableSetOf(deleterPubkey)
-        }
+        deletionTracker.recordPendingDeletion(targetId, deleterPubkey)
     }
 
     private fun hasAnyExpiringPost(): Boolean {
