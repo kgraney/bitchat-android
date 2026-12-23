@@ -1,24 +1,29 @@
 package com.bitchat.android.services
 
-import android.net.Uri
-import android.util.Base64
 import com.bitchat.android.crypto.EncryptionService
 import com.bitchat.android.util.AppConstants
-import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
-import com.bitchat.core.cryptoIsQrTimestampFresh
-import java.io.ByteArrayOutputStream
-import java.security.SecureRandom
-import androidx.core.net.toUri
+import com.bitchat.core.VerificationQr as CoreVerificationQr
+import com.bitchat.core.cryptoDecodeVerifyChallenge
+import com.bitchat.core.cryptoDecodeVerifyResponse
+import com.bitchat.core.cryptoEncodeVerifyChallenge
+import com.bitchat.core.cryptoEncodeVerifyResponseWithSignature
+import com.bitchat.core.cryptoGenerateVerificationNonceB64
+import com.bitchat.core.cryptoQrTimestampSkewSeconds
+import com.bitchat.core.cryptoVerificationQrCanonicalBytes
+import com.bitchat.core.cryptoVerificationQrFromUrl
+import com.bitchat.core.cryptoVerificationQrToUrl
+import com.bitchat.core.cryptoVerifyResponseSignature
+import com.bitchat.core.cryptoVerifyResponseSigningPreimage
+import com.bitchat.core.cryptoVerifyScannedQr
 import java.lang.ref.WeakReference
 
 /**
  * QR verification helpers: schema, signing, and basic challenge/response helpers.
+ * Wire encoding, canonical preimages, URL serialization/parsing, timestamp skew bounds,
+ * and Ed25519 signature verification all delegate to `bitchat-core`.
  */
 object VerificationService {
-    private const val CONTEXT = "bitchat-verify-v1"
-    private const val RESPONSE_CONTEXT = "bitchat-verify-resp-v1"
-
     private var encryptionServiceRef: WeakReference<EncryptionService>? = null
 
     fun configure(encryptionService: EncryptionService) {
@@ -35,71 +40,24 @@ object VerificationService {
         val nonceB64: String,
         val sigHex: String
     ) {
-        fun canonicalBytes(): ByteArray {
-            val out = ByteArrayOutputStream()
+        internal fun toCore(): CoreVerificationQr = CoreVerificationQr(
+            v = v.toUInt(),
+            noiseKeyHex = noiseKeyHex,
+            signKeyHex = signKeyHex,
+            npub = npub,
+            nickname = nickname,
+            ts = ts,
+            nonceB64 = nonceB64,
+            sigHex = sigHex
+        )
 
-            fun appendField(value: String) {
-                val data = value.toByteArray(Charsets.UTF_8)
-                val len = minOf(data.size, 255)
-                out.write(len)
-                out.write(data, 0, len)
-            }
+        fun canonicalBytes(): ByteArray = cryptoVerificationQrCanonicalBytes(toCore())
 
-            appendField(CONTEXT)
-            appendField(v.toString())
-            appendField(noiseKeyHex.lowercase())
-            appendField(signKeyHex.lowercase())
-            appendField(npub ?: "")
-            appendField(nickname)
-            appendField(ts.toString())
-            appendField(nonceB64)
-            return out.toByteArray()
-        }
-
-        fun toUrlString(): String {
-            val builder = Uri.Builder()
-                .scheme("bitchat")
-                .authority("verify")
-                .appendQueryParameter("v", v.toString())
-                .appendQueryParameter("noise", noiseKeyHex)
-                .appendQueryParameter("sign", signKeyHex)
-                .appendQueryParameter("nick", nickname)
-                .appendQueryParameter("ts", ts.toString())
-                .appendQueryParameter("nonce", nonceB64)
-                .appendQueryParameter("sig", sigHex)
-            if (npub != null) {
-                builder.appendQueryParameter("npub", npub)
-            }
-            return builder.build().toString()
-        }
+        fun toUrlString(): String = cryptoVerificationQrToUrl(toCore())
 
         companion object {
-            fun fromUrlString(urlString: String): VerificationQR? {
-                val uri = runCatching { urlString.toUri() }.getOrNull() ?: return null
-                if (uri.scheme != "bitchat" || uri.host != "verify") return null
-
-                val vStr = uri.getQueryParameter("v") ?: return null
-                val v = vStr.toIntOrNull() ?: return null
-                val noise = uri.getQueryParameter("noise") ?: return null
-                val sign = uri.getQueryParameter("sign") ?: return null
-                val nick = uri.getQueryParameter("nick") ?: return null
-                val tsStr = uri.getQueryParameter("ts") ?: return null
-                val ts = tsStr.toLongOrNull() ?: return null
-                val nonce = uri.getQueryParameter("nonce") ?: return null
-                val sig = uri.getQueryParameter("sig") ?: return null
-                val npub = uri.getQueryParameter("npub")
-
-                return VerificationQR(
-                    v = v,
-                    noiseKeyHex = noise,
-                    signKeyHex = sign,
-                    npub = npub,
-                    nickname = nick,
-                    ts = ts,
-                    nonceB64 = nonce,
-                    sigHex = sig
-                )
-            }
+            fun fromUrlString(urlString: String): VerificationQR? =
+                cryptoVerificationQrFromUrl(urlString)?.toAndroid()
         }
     }
 
@@ -115,12 +73,7 @@ object VerificationService {
         val noiseKey = service.getStaticPublicKey()?.hexEncodedString() ?: return null
         val signKey = service.getSigningPublicKey()?.hexEncodedString() ?: return null
         val ts = System.currentTimeMillis() / 1000L
-        val nonce = ByteArray(16)
-        SecureRandom().nextBytes(nonce)
-        val nonceB64 = Base64.encodeToString(
-            nonce,
-            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
-        )
+        val nonceB64 = runCatching { cryptoGenerateVerificationNonceB64() }.getOrNull() ?: return null
 
         val payload = VerificationQR(
             v = 1,
@@ -144,59 +97,23 @@ object VerificationService {
         urlString: String,
         maxAgeSeconds: Long = AppConstants.Verification.QR_MAX_AGE_SECONDS
     ): VerificationQR? {
-        val service = encryptionServiceRef?.get() ?: return null
-        val qr = VerificationQR.fromUrlString(urlString) ?: return null
+        encryptionServiceRef?.get() ?: return null
         val now = System.currentTimeMillis() / 1000L
-        // Freshness in both directions via Kani-verified `bitchat-core` check:
-        // extreme timestamps saturate instead of wrapping into an accepted age.
-        if (!cryptoIsQrTimestampFresh(qr.ts, now, maxAgeSeconds)) return null
-
-        val sig = qr.sigHex.dataFromHexString() ?: return null
-        val signKey = qr.signKeyHex.dataFromHexString() ?: return null
-        val ok = service.verifyEd25519Signature(sig, qr.canonicalBytes(), signKey)
-        return if (ok) qr else null
+        return cryptoVerifyScannedQr(urlString, now, maxAgeSeconds)?.toAndroid()
     }
 
-    fun buildVerifyChallenge(noiseKeyHex: String, nonceA: ByteArray): ByteArray {
-        val noiseData = noiseKeyHex.toByteArray(Charsets.UTF_8)
-        val out = ByteArrayOutputStream()
-        out.write(0x01)
-        out.write(minOf(noiseData.size, 255))
-        out.write(noiseData, 0, minOf(noiseData.size, 255))
-        out.write(0x02)
-        out.write(minOf(nonceA.size, 255))
-        out.write(nonceA, 0, minOf(nonceA.size, 255))
-        return out.toByteArray()
-    }
+    fun buildVerifyChallenge(noiseKeyHex: String, nonceA: ByteArray): ByteArray =
+        cryptoEncodeVerifyChallenge(noiseKeyHex, nonceA)
 
     fun buildVerifyResponse(noiseKeyHex: String, nonceA: ByteArray): ByteArray? {
         val service = encryptionServiceRef?.get() ?: return null
-        val noiseData = noiseKeyHex.toByteArray(Charsets.UTF_8)
-        val msg = ByteArrayOutputStream()
-        msg.write(RESPONSE_CONTEXT.toByteArray(Charsets.UTF_8))
-        msg.write(minOf(noiseData.size, 255))
-        msg.write(noiseData, 0, minOf(noiseData.size, 255))
-        msg.write(nonceA)
-        val sig = service.signData(msg.toByteArray()) ?: return null
-
-        val out = ByteArrayOutputStream()
-        out.write(0x01)
-        out.write(minOf(noiseData.size, 255))
-        out.write(noiseData, 0, minOf(noiseData.size, 255))
-        out.write(0x02)
-        out.write(minOf(nonceA.size, 255))
-        out.write(nonceA, 0, minOf(nonceA.size, 255))
-        out.write(0x03)
-        out.write(minOf(sig.size, 255))
-        out.write(sig, 0, minOf(sig.size, 255))
-        return out.toByteArray()
+        val preimage = cryptoVerifyResponseSigningPreimage(noiseKeyHex, nonceA)
+        val sig = service.signData(preimage) ?: return null
+        return cryptoEncodeVerifyResponseWithSignature(noiseKeyHex, nonceA, sig)
     }
 
-    fun parseVerifyChallenge(data: ByteArray): Pair<String, ByteArray>? {
-        val (noiseBytes, afterNoise) = readTlv(data, 0, 0x01) ?: return null
-        val (nonce, _) = readTlv(data, afterNoise, 0x02) ?: return null
-        return noiseBytes.toString(Charsets.UTF_8) to nonce
-    }
+    fun parseVerifyChallenge(data: ByteArray): Pair<String, ByteArray>? =
+        cryptoDecodeVerifyChallenge(data)?.let { it.noiseKeyHex to it.nonceA }
 
     data class VerifyResponse(val noiseKeyHex: String, val nonceA: ByteArray, val signature: ByteArray) {
         override fun equals(other: Any?): Boolean {
@@ -220,22 +137,10 @@ object VerificationService {
         }
     }
 
-    fun parseVerifyResponse(data: ByteArray): VerifyResponse? {
-        val (noiseBytes, afterNoise) = readTlv(data, 0, 0x01) ?: return null
-        val (nonce, afterNonce) = readTlv(data, afterNoise, 0x02) ?: return null
-        val (sig, _) = readTlv(data, afterNonce, 0x03) ?: return null
-        return VerifyResponse(noiseBytes.toString(Charsets.UTF_8), nonce, sig)
-    }
-
-    private fun readTlv(data: ByteArray, offset: Int, expectedType: Int): Pair<ByteArray, Int>? {
-        if (data.size - offset < 2) return null
-        val type = data[offset].toInt() and 0xFF
-        if (type != expectedType) return null
-        val length = data[offset + 1].toInt() and 0xFF
-        val valueStart = offset + 2
-        if (length > data.size - valueStart) return null
-        return data.copyOfRange(valueStart, valueStart + length) to (valueStart + length)
-    }
+    fun parseVerifyResponse(data: ByteArray): VerifyResponse? =
+        cryptoDecodeVerifyResponse(data)?.let {
+            VerifyResponse(it.noiseKeyHex, it.nonceA, it.signature)
+        }
 
     fun verifyResponseSignature(
         noiseKeyHex: String,
@@ -243,15 +148,8 @@ object VerificationService {
         signature: ByteArray,
         signerPublicKeyHex: String
     ): Boolean {
-        val service = encryptionServiceRef?.get() ?: return false
-        val noiseData = noiseKeyHex.toByteArray(Charsets.UTF_8)
-        val msg = ByteArrayOutputStream()
-        msg.write(RESPONSE_CONTEXT.toByteArray(Charsets.UTF_8))
-        msg.write(minOf(noiseData.size, 255))
-        msg.write(noiseData, 0, minOf(noiseData.size, 255))
-        msg.write(nonceA)
-        val signerKey = signerPublicKeyHex.dataFromHexString() ?: return false
-        return service.verifyEd25519Signature(signature, msg.toByteArray(), signerKey)
+        encryptionServiceRef?.get() ?: return false
+        return cryptoVerifyResponseSignature(noiseKeyHex, nonceA, signature, signerPublicKeyHex)
     }
 
     private data class CacheEntry(
@@ -266,14 +164,18 @@ object VerificationService {
     }
 }
 
+private fun CoreVerificationQr.toAndroid(): VerificationService.VerificationQR =
+    VerificationService.VerificationQR(
+        v = v.toInt(),
+        noiseKeyHex = noiseKeyHex,
+        signKeyHex = signKeyHex,
+        npub = npub,
+        nickname = nickname,
+        ts = ts,
+        nonceB64 = nonceB64,
+        sigHex = sigHex
+    )
+
 /** Absolute age in seconds, saturating when the difference cannot fit in a Long. */
-internal fun verificationTimestampSkewSeconds(nowSeconds: Long, qrTimestampSeconds: Long): Long {
-    val difference = if (nowSeconds >= qrTimestampSeconds) {
-        nowSeconds - qrTimestampSeconds
-    } else {
-        qrTimestampSeconds - nowSeconds
-    }
-    // The ordered subtraction is nonnegative mathematically. A negative result
-    // means signed overflow (including Long.MIN_VALUE, whose abs is negative).
-    return if (difference < 0) Long.MAX_VALUE else difference
-}
+internal fun verificationTimestampSkewSeconds(nowSeconds: Long, qrTimestampSeconds: Long): Long =
+    cryptoQrTimestampSkewSeconds(nowSeconds, qrTimestampSeconds)
