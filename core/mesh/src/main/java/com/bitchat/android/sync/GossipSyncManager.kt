@@ -5,6 +5,7 @@ import com.bitchat.android.mesh.AnnouncementIdentityValidator
 import com.bitchat.android.mesh.BroadcastPacketPolicy
 import com.bitchat.android.mesh.MeshPacketUtils
 import com.bitchat.android.mesh.PowerManager
+import com.bitchat.android.model.FragmentPayload
 import com.bitchat.android.model.RequestSyncPacket
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
@@ -13,6 +14,7 @@ import com.bitchat.android.util.AppConstants
 import com.bitchat.android.util.toHexString
 import com.bitchat.core.GossipSyncEngine
 import com.bitchat.core.RequestSyncPacket as CoreRequestSyncPacket
+import com.bitchat.core.RsrValidation
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -41,7 +43,8 @@ class GossipSyncManager(
     private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val wallClockMs: () -> Long = { System.currentTimeMillis() },
     private val archive: GossipMessageArchive? = null,
-    private val archiveRestoreHandler: ArchiveRestoreHandler? = null
+    private val archiveRestoreHandler: ArchiveRestoreHandler? = null,
+    private val activeFragmentIdsProvider: () -> List<ByteArray> = { emptyList() }
 ) {
     interface Delegate {
         fun sendPacket(packet: BitchatPacket)
@@ -438,6 +441,14 @@ class GossipSyncManager(
 
     private fun sendPeriodicSyncRounds(roundNumber: Int) {
         sendRequestSync(PRIMARY_SYNC_TYPES)
+        val activeFragmentIds = try {
+            activeFragmentIdsProvider()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (activeFragmentIds.isNotEmpty()) {
+            sendTargetedFragmentSync(activeFragmentIds)
+        }
         if (hasFreshMediaCandidates() || roundNumber % MEDIA_SYNC_EVERY_N_ROUNDS == 0) {
             sendRequestSync(MEDIA_SYNC_TYPES)
         }
@@ -447,12 +458,36 @@ class GossipSyncManager(
         engine.hasFreshMediaCandidates(wallClockMs().coerceAtLeast(0L).toULong())
     }
 
+    /**
+     * Broadcasts a targeted fragment-only `REQUEST_SYNC` carrying TLV `0x06` (`fragmentIdFilter`)
+     * so neighboring peers only resend fragments belonging to currently stalled streams.
+     */
+    fun sendTargetedFragmentSync(fragmentIds: List<ByteArray>) {
+        if (fragmentIds.isEmpty()) return
+        val nowMs = wallClockMs().coerceAtLeast(0L).toULong()
+        val corePacket = synchronized(stateLock) {
+            engine.buildSyncRequest(
+                targetPeerId = null,
+                typesRaw = SyncTypeFlags.FRAGMENT.rawValue.toULong(),
+                fragmentIdFilter = fragmentIds,
+                nowMs = nowMs
+            )
+        }
+        val packet = BinaryProtocol.fromCorePacket(corePacket).copy(ttl = AppConstants.SYNC_TTL_HOPS)
+        val signed = delegate?.signPacketForBroadcast(packet) ?: packet
+        delegate?.sendPacket(signed)
+    }
+
     private fun sendRequestSync(types: SyncTypeFlags = PRIMARY_SYNC_TYPES) {
+        val nowMs = wallClockMs().coerceAtLeast(0L).toULong()
         val payload = buildGcsPayload(types)
+        synchronized(stateLock) {
+            engine.registerBroadcastRequest(nowMs)
+        }
         val packet = BitchatPacket(
             type = MessageType.REQUEST_SYNC.value,
             senderID = myPeerIDBytes,
-            timestamp = wallClockMs().toULong(),
+            timestamp = nowMs,
             payload = payload,
             ttl = AppConstants.SYNC_TTL_HOPS // neighbors only
         )
@@ -461,18 +496,51 @@ class GossipSyncManager(
     }
 
     private fun sendRequestSyncToPeer(peerID: String, types: SyncTypeFlags = PRIMARY_SYNC_TYPES) {
+        val nowMs = wallClockMs().coerceAtLeast(0L).toULong()
         val payload = buildGcsPayload(types)
+        val peerBytes = peerIdBytes8(peerID)
+        synchronized(stateLock) {
+            engine.registerUnicastRequest(peerBytes, nowMs)
+        }
         val packet = BitchatPacket(
             type = MessageType.REQUEST_SYNC.value,
             senderID = myPeerIDBytes,
-            recipientID = peerIdBytes8(peerID),
-            timestamp = wallClockMs().toULong(),
+            recipientID = peerBytes,
+            timestamp = nowMs,
             payload = payload,
             ttl = AppConstants.SYNC_TTL_HOPS // neighbor only
         )
         Log.d(TAG, "Sending sync request to $peerID (${payload.size} bytes)")
         val signed = delegate?.signPacketForBroadcast(packet) ?: packet
         delegate?.sendPacketToPeer(peerID, signed)
+    }
+
+    /**
+     * Validates an inbound packet carrying `isRsr = true` against our active unicast and
+     * discovery broadcast `REQUEST_SYNC` windows via `bitchat-core`'s `RequestSyncTracker`.
+     * Non-RSR packets always pass this gate.
+     */
+    fun validateRsr(fromPeerID: String, packet: BitchatPacket): Boolean {
+        if (!packet.isRsr) return true
+        val fragmentOriginalType = if (packet.type == MessageType.FRAGMENT.value) {
+            FragmentPayload.decode(packet.payload)?.originalType
+        } else {
+            null
+        }
+        val nowMs = wallClockMs().coerceAtLeast(0L).toULong()
+        val decision = synchronized(stateLock) {
+            engine.validateRsr(
+                responderPeerId = peerIdBytes8(fromPeerID),
+                packet = BinaryProtocol.toCorePacket(packet),
+                fragmentOriginalType = fragmentOriginalType,
+                nowMs = nowMs
+            )
+        }
+        if (decision != RsrValidation.ACCEPTED) {
+            Log.w(TAG, "Rejecting RSR packet type=${packet.type} from ${fromPeerID.take(8)} ($decision)")
+            return false
+        }
+        return true
     }
 
     fun handleRequestSync(fromPeerID: String, request: RequestSyncPacket) {
@@ -533,7 +601,7 @@ class GossipSyncManager(
                 data = next.request.data,
                 typesRaw = next.requestedTypes.rawValue.toULong(),
                 sinceTimestamp = next.request.sinceTimestamp,
-                fragmentIdFilter = null
+                fragmentIdFilter = next.request.fragmentIdFilter
             )
 
             val plan = synchronized(stateLock) {
@@ -956,6 +1024,7 @@ class GossipSyncManager(
         val cap = configProvider.seenCapacity().coerceAtLeast(1).toUInt()
 
         val result = synchronized(stateLock) {
+            engine.pruneExpiredRequests(wallNow)
             val res = engine.pruneExpired(wallNow, monoNow, cap)
             if (res.messagesPruned && archive != null) {
                 archiveRevision++

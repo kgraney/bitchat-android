@@ -1202,6 +1202,71 @@ class GossipSyncManagerTest {
         )
     }
 
+    @Test
+    fun `sync responses carry isRsr flag, honor fragmentIdFilter, and validateRsr rejects unsolicited frames`() {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val nowMs = AtomicLong(baseNowMs)
+        val sent = mutableListOf<BitchatPacket>()
+        val broadcasts = mutableListOf<BitchatPacket>()
+        val responder = createManager(scope, dispatcher, nowMs = nowMs, sent = sent)
+        val requester = createManager(scope, dispatcher, nowMs = nowMs, broadcasts = broadcasts)
+
+        val wantedFrag = fragmentPacket(
+            peerA,
+            baseNowMs - 1_000L,
+            MessageType.FILE_TRANSFER,
+            "wanted-stream",
+            fragmentIdSeed = 0xAA.toByte()
+        )
+        val otherFrag = fragmentPacket(
+            peerA,
+            baseNowMs - 1_000L,
+            MessageType.FILE_TRANSFER,
+            "other-stream",
+            fragmentIdSeed = 0xBB.toByte()
+        )
+        responder.onPublicPacketSeen(wantedFrag)
+        responder.onPublicPacketSeen(otherFrag)
+
+        // Request only stream 0xAA..AA via TLV 0x06 fragmentIdFilter
+        val wantedFilterHex = "aa".repeat(8)
+        responder.handleRequestSync(
+            requesterA,
+            RequestSyncPacket(
+                p = 8,
+                m = 1,
+                data = ByteArray(0),
+                types = SyncTypeFlags.FRAGMENT,
+                fragmentIdFilter = wantedFilterHex
+            )
+        )
+        scope.advanceUntilIdle()
+
+        assertEquals(1, sent.size)
+        val rsrFrag = sent.single()
+        assertTrue("Sync responses must carry isRsr = true", rsrFrag.isRsr)
+        assertEquals("wanted-stream", String(FragmentPayload.decode(rsrFrag.payload)!!.data))
+
+        // Unsolicited RSR frame is rejected before any outgoing REQUEST_SYNC window is registered.
+        assertFalse(requester.validateRsr(peerB, rsrFrag))
+
+        // Sending a targeted fragment sync registers a broadcast window -> RSR frame accepted!
+        requester.sendTargetedFragmentSync(listOf(ByteArray(8) { 0xAA.toByte() }))
+        assertEquals(1, broadcasts.size)
+        val decodedReq = RequestSyncPacket.decode(broadcasts.single().payload)!!
+        assertEquals(wantedFilterHex, decodedReq.fragmentIdFilter)
+        assertTrue(requester.validateRsr(peerB, rsrFrag))
+
+        // Unsolicited directed non-fragment RSR or future-dated RSR is rejected even inside window.
+        val futureRsr = signedMessage(peerA, baseNowMs + 5 * 60_000L, "future").copy(ttl = 0u, isRsr = true)
+        assertFalse(requester.validateRsr(peerB, futureRsr))
+
+        // After the 30s broadcast window elapses, RSR is rejected again.
+        nowMs.addAndGet(31_000L)
+        assertFalse(requester.validateRsr(peerB, rsrFrag))
+    }
+
     private fun hex(s: String): ByteArray =
         s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }

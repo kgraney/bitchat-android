@@ -261,7 +261,8 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             }
 
             if (msgType == MessageType.ANNOUNCE) {
-                val allowHistorical = packet.ttl == com.bitchat.android.util.AppConstants.SYNC_TTL_HOPS
+                val allowHistorical = packet.isRsr ||
+                    packet.ttl == com.bitchat.android.util.AppConstants.SYNC_TTL_HOPS
                 val announcement = AnnouncementIdentityValidator.verify(
                     packet = packet,
                     claimedPeerID = peerID,

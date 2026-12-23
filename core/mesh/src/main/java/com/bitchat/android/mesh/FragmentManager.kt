@@ -137,6 +137,11 @@ class FragmentManager internal constructor(
         }
     }
 
+    /** Returns active incomplete fragment stream IDs (8 bytes each) for targeted TLV 0x06 resync. */
+    fun activeFragmentIds(): List<ByteArray> = synchronized(fragmentStateLock) {
+        reassembler.activeFragmentIds()
+    }
+
     internal fun globalBufferedBytesForTesting(): Long = synchronized(fragmentStateLock) {
         reassembler.totalBufferedBytes().toLong()
     }

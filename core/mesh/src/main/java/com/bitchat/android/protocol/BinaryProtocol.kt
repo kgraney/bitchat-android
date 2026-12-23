@@ -104,6 +104,7 @@ data class BitchatPacket(
     var signature: ByteArray? = null,  // Changed from val to var for packet signing
     var ttl: UByte,
     var route: List<ByteArray>? = null, // Optional source route: ordered list of peerIDs (8 bytes each), not including sender and final recipient
+    val isRsr: Boolean = false, // Request-Sync-Response flag (bit 4): link-local sync response, never relayed
     // Set by BinaryProtocol.decode. Not part of packet identity, so it stays out of
     // the parcel, equals and hashCode. Losing it only costs a re-compression.
     @IgnoredOnParcel val wirePayload: WirePayload? = null
@@ -182,6 +183,7 @@ data class BitchatPacket(
             if (!signature.contentEquals(other.signature)) return false
         } else if (other.signature != null) return false
         if (ttl != other.ttl) return false
+        if (isRsr != other.isRsr) return false
         if (route != null || other.route != null) {
             val a = route?.map { it.toList() } ?: emptyList()
             val b = other.route?.map { it.toList() } ?: emptyList()
@@ -200,6 +202,7 @@ data class BitchatPacket(
         result = 31 * result + payload.contentHashCode()
         result = 31 * result + (signature?.contentHashCode() ?: 0)
         result = 31 * result + ttl.hashCode()
+        result = 31 * result + isRsr.hashCode()
         result = 31 * result + (route?.fold(1) { acc, bytes -> 31 * acc + bytes.contentHashCode() } ?: 0)
         return result
     }
@@ -225,6 +228,7 @@ object BinaryProtocol {
         const val HAS_SIGNATURE: UByte = 0x02u
         const val IS_COMPRESSED: UByte = 0x04u
         const val HAS_ROUTE: UByte = 0x08u
+        const val IS_RSR: UByte = 0x10u
     }
 
     private fun getHeaderSize(version: UByte): Int {
@@ -257,7 +261,7 @@ object BinaryProtocol {
             signature = packet.signature,
             ttl = packet.ttl,
             route = packet.route,
-            isRsr = false,
+            isRsr = packet.isRsr,
             wirePayload = coreWire
         )
     }
@@ -286,6 +290,7 @@ object BinaryProtocol {
             signature = core.signature,
             ttl = core.ttl,
             route = core.route,
+            isRsr = core.isRsr,
             wirePayload = wirePayload
         )
     }
@@ -387,6 +392,7 @@ object BinaryProtocol {
             val isCompressed = (flags and Flags.IS_COMPRESSED) != 0u.toUByte()
             // HAS_ROUTE is only valid for v2+ packets; ignore the flag for v1
             val hasRoute = (version >= 2u.toUByte()) && (flags and Flags.HAS_ROUTE) != 0u.toUByte()
+            val isRsr = (flags and Flags.IS_RSR) != 0u.toUByte()
 
             // Payload length - version-dependent (2 or 4 bytes)
             val payloadLength = if (version >= 2u.toUByte()) {
@@ -539,6 +545,7 @@ object BinaryProtocol {
                 signature = signature,
                 ttl = ttl,
                 route = route,
+                isRsr = isRsr,
                 wirePayload = WirePayload(
                     bytes = receivedCompressed ?: payload,
                     compressed = receivedCompressed != null,

@@ -147,7 +147,8 @@ class MeshCore(
             },
             syncIntervalFlow = PowerManager.getInstance(context).profile
                 .map { GossipSyncManager.recommendedSyncIntervalMs(it) }
-                .distinctUntilChanged()
+                .distinctUntilChanged(),
+            activeFragmentIdsProvider = { fragmentManager.activeFragmentIds() }
         )
     private val ownsGossipManager: Boolean = sharedGossipManager == null
 
@@ -577,6 +578,9 @@ class MeshCore(
 
         packetProcessor.delegate = object : PacketProcessorDelegate {
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean {
+                if (packet.isRsr && !gossipSyncManager.validateRsr(peerID, packet)) {
+                    return false
+                }
                 return securityManager.validatePacket(packet, peerID)
             }
 

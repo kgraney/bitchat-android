@@ -90,7 +90,7 @@ class PacketRelayManager(private val myPeerID: String) {
             signature = packet.signature,
             ttl = packet.ttl,
             route = packet.route,
-            isRsr = false,
+            isRsr = packet.isRsr,
             wirePayload = null
         )
 

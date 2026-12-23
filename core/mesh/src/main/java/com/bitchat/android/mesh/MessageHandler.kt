@@ -603,13 +603,13 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val isFileTransfer = MessageType.fromValue(packet.type) == MessageType.FILE_TRANSFER
         if (isFileTransfer) {
             val localIdBytes = hexStringToByteArray(myPeerID)
-            if (protocolIsFileTransferSelfEcho(packet.senderID, localIdBytes, isRsr = false, ttl = packet.ttl)) {
+            if (protocolIsFileTransferSelfEcho(packet.senderID, localIdBytes, isRsr = packet.isRsr, ttl = packet.ttl)) {
                 return false
             }
             val deliveryPlan = protocolPlanIncomingFileDelivery(
                 recipientId = packet.recipientID,
                 localPeerId = localIdBytes,
-                isRsr = false
+                isRsr = packet.isRsr
             ) ?: return true
             val activePeer = delegate?.getPeerInfo(peerID)
             val senderNickname = activePeer?.nickname ?: delegate?.getPeerNickname(peerID)

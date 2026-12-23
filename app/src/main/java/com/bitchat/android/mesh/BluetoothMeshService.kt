@@ -255,7 +255,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                     com.bitchat.android.sync.GossipArchiveRestoreCoordinator
                         .loadBlockedFingerprints(context)
                 }
-            )
+            ),
+            activeFragmentIdsProvider = { fragmentManager.activeFragmentIds() }
         )
 
         com.bitchat.android.service.MeshServiceHolder.setGossipManager(gossipSyncManager) { packet ->
@@ -723,6 +724,9 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         // PacketProcessor delegates
         packetProcessor.delegate = object : PacketProcessorDelegate {
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean {
+                if (packet.isRsr && !gossipSyncManager.validateRsr(peerID, packet)) {
+                    return false
+                }
                 return securityManager.validatePacket(packet, peerID)
             }
             

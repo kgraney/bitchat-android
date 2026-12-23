@@ -100,6 +100,12 @@ class MeshPacketPipelineTest {
         val encodedUnpadded = BinaryProtocol.encode(v2, padding = false)
         assertNotNull(encodedUnpadded)
         assertEquals(v2, BinaryProtocol.decode(encodedUnpadded!!))
+
+        val rsr = v1.copy(ttl = 0u, isRsr = true)
+        val decodedRsr = BinaryProtocol.decode(BinaryProtocol.encode(rsr, padding = false)!!)
+        assertNotNull(decodedRsr)
+        assertTrue(decodedRsr!!.isRsr)
+        assertEquals(rsr, decodedRsr)
     }
 
     @Test
