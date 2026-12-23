@@ -1,7 +1,7 @@
 package com.bitchat.android.geohash
 
+import com.bitchat.core.LiveLocationAccessPolicy as CoreLiveLocationAccessPolicy
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -10,7 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Process-wide, fail-closed consent gate for accessing live device location.
+ * Process-wide, fail-closed consent gate for accessing live device location,
+ * backed by `bitchat-core`'s monotonic consent-epoch token state machine.
  *
  * A generation token prevents callbacks that were started under an older consent
  * state from being accepted after location access is disabled or re-enabled.
@@ -19,7 +20,7 @@ internal class LiveLocationAccessPolicy(
     initialEnabled: Boolean = DEFAULT_LIVE_LOCATION_ENABLED,
 ) {
     private val accessLock = ReentrantReadWriteLock()
-    private val generation = AtomicLong(0L)
+    private val core = CoreLiveLocationAccessPolicy(initialEnabled)
     private val _enabled = MutableStateFlow(initialEnabled)
     private var accessAvailable = initialEnabled
 
@@ -29,7 +30,10 @@ internal class LiveLocationAccessPolicy(
 
     fun update(enabled: Boolean) {
         accessLock.write {
-            generation.incrementAndGet()
+            val transition = core.setEnabled(enabled)
+            if (!transition.changed) {
+                core.invalidate()
+            }
             _enabled.value = enabled
             accessAvailable = enabled
         }
@@ -37,7 +41,7 @@ internal class LiveLocationAccessPolicy(
 
     fun invalidate() {
         accessLock.write {
-            generation.incrementAndGet()
+            core.invalidate()
             accessAvailable = false
         }
     }
@@ -45,7 +49,7 @@ internal class LiveLocationAccessPolicy(
     fun resumeAccess() {
         accessLock.write {
             if (_enabled.value && !accessAvailable) {
-                generation.incrementAndGet()
+                core.invalidate()
                 accessAvailable = true
             }
         }
@@ -53,22 +57,17 @@ internal class LiveLocationAccessPolicy(
 
     fun captureToken(): Long? =
         accessLock.read {
-            val capturedGeneration = generation.get()
-            capturedGeneration.takeIf {
-                _enabled.value &&
-                    accessAvailable &&
-                    generation.get() == capturedGeneration
-            }
+            if (!_enabled.value || !accessAvailable) null else core.captureToken()
         }
 
     fun accepts(token: Long): Boolean =
         accessLock.read {
-            _enabled.value && accessAvailable && generation.get() == token
+            _enabled.value && accessAvailable && core.acceptsToken(token)
         }
 
     fun runIfAllowed(token: Long, action: () -> Unit): Boolean =
         accessLock.read {
-            if (!_enabled.value || !accessAvailable || generation.get() != token) {
+            if (!_enabled.value || !accessAvailable || !core.acceptsToken(token)) {
                 false
             } else {
                 action()

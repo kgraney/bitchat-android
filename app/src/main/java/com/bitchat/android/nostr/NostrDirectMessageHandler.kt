@@ -29,7 +29,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 import java.util.Date
 
 class NostrDirectMessageHandler(
@@ -233,16 +232,22 @@ class NostrDirectMessageHandler(
         // Location-channel DMs use per-geohash identities and must never mix with the account.
         if (GeohashConversationRegistry.get(peerConvKey) != null) return
         peerInteropStore.recordAccountDmAlias(peerConvKey, peerPubkey)
-        // Our other client reached this peer with plain NIP-17, so a reply from here should too,
-        // unless they are already known to speak BitChat framing.
-        if (peerInteropStore.mode(peerPubkey) == null &&
-            runCatching { FavoritesPersistenceService.shared.findNoiseKey(peerPubkey) }.getOrNull() == null
-        ) {
-            peerInteropStore.recordMode(NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT, peerPubkey)
+        // Honor iOS `bitchat-wire` hints on linked-device self-copies so they never downgrade a
+        // BitChat peer to plain NIP-17; otherwise record plain NIP-17 when no mode is known yet.
+        when (decrypted.wireModeHint) {
+            "bitchatNIP44v2" -> peerInteropStore.recordMode(NostrPeerWireMode.BITCHAT_NIP44_V2, peerPubkey)
+            "bitchatLegacyV2" -> peerInteropStore.recordMode(NostrPeerWireMode.BITCHAT_LEGACY_V2, peerPubkey)
+            else -> {
+                if (peerInteropStore.mode(peerPubkey) == null &&
+                    runCatching { FavoritesPersistenceService.shared.findNoiseKey(peerPubkey) }.getOrNull() == null
+                ) {
+                    peerInteropStore.recordMode(NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT, peerPubkey)
+                }
+            }
         }
 
         val conversationID = ContactDirectory.canonicalConversationId(peerConvKey)
-        val messageId = deriveStandardNip17MessageId(decrypted, localPubkey, content)
+        val messageId = decrypted.originalMessageId ?: deriveStandardNip17MessageId(decrypted, localPubkey, content)
         val existingMessages = state.getPrivateChatsValue()[conversationID] ?: emptyList()
         if (existingMessages.any { it.id == messageId }) return
 
@@ -434,10 +439,7 @@ class NostrDirectMessageHandler(
         if (HEX_64_REGEX.matches(candidate)) {
             return candidate
         }
-        val fallbackInput = "nip17|$senderPubkey|${decrypted.timestamp}|$content"
-        return MessageDigest.getInstance("SHA-256")
-            .digest(fallbackInput.toByteArray(Charsets.UTF_8))
-            .toHexString()
+        return NostrProtocol.nip17FallbackMessageId(senderPubkey, decrypted.timestamp, content)
     }
 
     private fun decodeEmbeddedBitChatPacket(content: String): BitchatPacket? {

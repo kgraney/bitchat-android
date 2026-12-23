@@ -7,6 +7,8 @@ import com.bitchat.android.geohash.GeohashNostrPrivacyPolicy
 import com.bitchat.android.geohash.LiveLocationPrivacyGate
 import com.bitchat.android.geohash.LocationChannelManager
 import com.bitchat.android.mesh.PowerManager
+import com.bitchat.android.privacy.PrivacyModeManager
+import com.bitchat.core.privacyGenerateOpaqueSubscriptionId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,8 @@ object NostrBackgroundRuntime {
     private const val TAG = "NostrBackground"
     private const val ACCOUNT_DM_SUBSCRIBE_INITIAL_RETRY_MS = 5_000L
     private const val ACCOUNT_DM_SUBSCRIBE_MAX_RETRY_MS = 60_000L
+    private const val PRESENCE_DECORRELATION_MIN_MS = 2_000L
+    private const val PRESENCE_DECORRELATION_MAX_MS = 5_000L
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val random = SecureRandom().asKotlinRandom()
@@ -45,9 +49,14 @@ object NostrBackgroundRuntime {
     private var accountDmSubscribeRetryJob: Job? = null
     @Volatile private var activeGeohash: String? = null
     @Volatile private var activeGeohashLiveToken: Long? = null
+    @Volatile private var activeGeohashMessagesSubId: String? = null
+    @Volatile private var activeGeohashDmSubId: String? = null
     @Volatile private var conversationGeohash: String? = null
+    @Volatile private var conversationDmSubId: String? = null
     /** Stealth Mode hook (PRV-1): return `false` to suppress publishing kind-10050 DM relay lists. */
-    @Volatile internal var allowDmRelayListPublish: () -> Boolean = { true }
+    @Volatile internal var allowDmRelayListPublish: () -> Boolean = {
+        PrivacyModeManager.currentEffectivePolicy().allowDmRelayListPublish
+    }
     private lateinit var application: Application
     private lateinit var subscriptions: NostrSubscriptionManager
     private lateinit var locationChannels: LocationChannelManager
@@ -92,6 +101,9 @@ object NostrBackgroundRuntime {
             accountDmSubscribedPubkey = null
             accountDmSubscribeRetryJob?.cancel()
             accountDmSubscribeRetryJob = null
+            activeGeohashMessagesSubId = null
+            activeGeohashDmSubId = null
+            conversationDmSubId = null
         }
         subscriptions.unsubscribeAllOwned()
         scope.launch {
@@ -121,7 +133,10 @@ object NostrBackgroundRuntime {
         scope.coroutineContext.cancelChildren()
         activeGeohash = null
         activeGeohashLiveToken = null
+        activeGeohashMessagesSubId = null
+        activeGeohashDmSubId = null
         conversationGeohash = null
+        conversationDmSubId = null
         runCatching { subscriptions.unsubscribeAllOwned() }
     }
 
@@ -133,11 +148,13 @@ object NostrBackgroundRuntime {
                 (selectedLiveToken == null ||
                     LiveLocationPrivacyGate.accepts(selectedLiveToken))
         if (selectedChannelSubscriptionIsUsable) return
-        conversationGeohash?.let { subscriptions.unsubscribe("geo-dm-conversation-$it") }
+        conversationDmSubId?.let { subscriptions.unsubscribe(it) }
+        val newSubId = privacyGenerateOpaqueSubscriptionId("dmconv")
         conversationGeohash = geohash
+        conversationDmSubId = newSubId
         subscribeGeohashDm(
             geohash = geohash,
-            subscriptionId = "geo-dm-conversation-$geohash",
+            subscriptionId = newSubId,
             liveLocationToken = null
         )
     }
@@ -267,14 +284,15 @@ object NostrBackgroundRuntime {
                     return@collectLatest
                 }
 
-                previous?.let {
-                    subscriptions.unsubscribe("geohash-$it")
-                    subscriptions.unsubscribe("geo-dm-$it")
-                }
+                activeGeohashMessagesSubId?.let { subscriptions.unsubscribe(it) }
+                activeGeohashMessagesSubId = null
+                activeGeohashDmSubId?.let { subscriptions.unsubscribe(it) }
+                activeGeohashDmSubId = null
                 activeGeohash = next
                 activeGeohashLiveToken = nextToken
                 if (conversationGeohash == next) {
-                    subscriptions.unsubscribe("geo-dm-conversation-$next")
+                    conversationDmSubId?.let { subscriptions.unsubscribe(it) }
+                    conversationDmSubId = null
                     conversationGeohash = null
                 }
                 next?.let { geohash ->
@@ -292,11 +310,15 @@ object NostrBackgroundRuntime {
         geohash: String,
         liveLocationToken: Long?
     ) {
+        val messagesSubId = privacyGenerateOpaqueSubscriptionId("geo")
+        val dmSubId = privacyGenerateOpaqueSubscriptionId("dm")
+        activeGeohashMessagesSubId = messagesSubId
+        activeGeohashDmSubId = dmSubId
         subscriptions.subscribeGeohashMessages(
             geohash = geohash,
             sinceMs = System.currentTimeMillis() - 3_600_000L,
             limit = 200,
-            id = "geohash-$geohash",
+            id = messagesSubId,
             handler = { event ->
                 eventProcessor.onGeohashMessage(event, geohash)
                 geohashEventListeners.forEach { listener ->
@@ -305,7 +327,7 @@ object NostrBackgroundRuntime {
             },
             liveLocationToken = liveLocationToken
         )
-        subscribeGeohashDm(geohash, "geo-dm-$geohash", liveLocationToken)
+        subscribeGeohashDm(geohash, dmSubId, liveLocationToken)
     }
 
     private fun subscribeGeohashDm(
@@ -342,17 +364,18 @@ object NostrBackgroundRuntime {
     private fun startPresenceScheduler() {
         val powerManager = PowerManager.getInstance(application)
         scope.launch {
-            val nostrSchedule = powerManager.profile
-                .map { it.nostr }
+            val profileState = powerManager.profile
+                .map { it.isBackground to it.nostr }
                 .distinctUntilChanged()
             combine(
                 locationChannels.availableChannels,
                 LiveLocationPrivacyGate.enabled,
-                nostrSchedule
-            ) { channels, liveLocationEnabled, schedule ->
+                profileState
+            ) { channels, liveLocationEnabled, (isBackground, schedule) ->
                 val targets = GeohashNostrPrivacyPolicy.livePresenceTargets(
                     availableChannels = channels,
-                    liveLocationEnabled = liveLocationEnabled
+                    liveLocationEnabled = liveLocationEnabled,
+                    isForeground = !isBackground
                 )
                 targets to schedule
             }.collectLatest { (targets, schedule) ->
@@ -368,23 +391,29 @@ object NostrBackgroundRuntime {
                     }
                     delay(waitMs)
 
-                    // Send every target in one wake window; do not spread the batch over seconds.
-                    targets.forEach { geohash ->
+                    // Stagger multi-precision heartbeats by 2-5s (matches iOS/bitchat-core) so
+                    // relays cannot trivially correlate Region/Province/City keys by send time.
+                    targets.forEachIndexed { idx, geohash ->
                         try {
+                            if (idx > 0) {
+                                delay(random.nextLong(PRESENCE_DECORRELATION_MIN_MS, PRESENCE_DECORRELATION_MAX_MS + 1))
+                            }
+                            if (powerManager.profile.value.isBackground) return@forEachIndexed
                             val token = LiveLocationPrivacyGate.captureToken()
-                                ?: return@forEach
+                                ?: return@forEachIndexed
                             if (geohash !in GeohashNostrPrivacyPolicy.livePresenceTargets(
                                     availableChannels = locationChannels.availableChannels.value,
-                                    liveLocationEnabled = true
+                                    liveLocationEnabled = true,
+                                    isForeground = !powerManager.profile.value.isBackground
                                 )
-                            ) return@forEach
+                            ) return@forEachIndexed
 
                             var identity: NostrIdentity? = null
                             LiveLocationPrivacyGate.runIfAllowed(token) {
                                 identity = NostrIdentityBridge.deriveIdentity(geohash, application)
                             }
-                            val preparedIdentity = identity ?: return@forEach
-                            if (!LiveLocationPrivacyGate.accepts(token)) return@forEach
+                            val preparedIdentity = identity ?: return@forEachIndexed
+                            if (!LiveLocationPrivacyGate.accepts(token)) return@forEachIndexed
                             val event = NostrProtocol.createGeohashPresenceEvent(
                                 geohash,
                                 preparedIdentity

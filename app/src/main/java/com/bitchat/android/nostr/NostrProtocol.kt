@@ -1,12 +1,20 @@
 package com.bitchat.android.nostr
 
 import android.util.Log
-import com.bitchat.core.NostrEvent as CoreNostrEvent
+import com.bitchat.core.EnvelopeFormat as CoreEnvelopeFormat
 import com.bitchat.core.PlaceFeedMediaAttachment
+import com.bitchat.core.PrivateMessageOptionsFfi
+import com.bitchat.core.TimestampRandomizationFfi
+import com.bitchat.core.nostrCreateBitchatPrivateMessage
 import com.bitchat.core.nostrCreateDmRelayListEvent
 import com.bitchat.core.nostrCreateEphemeralGeohashEvent
 import com.bitchat.core.nostrCreateGeohashPresenceEvent
+import com.bitchat.core.nostrCreateNip17PrivateMessageWithSelfCopy
+import com.bitchat.core.nostrCreatePrivateMessageConfigured
+import com.bitchat.core.nostrDecryptPrivateMessageWithOptions
+import com.bitchat.core.nostrGeodmConversationKey
 import com.bitchat.core.nostrIsGiftWrapAddressedTo
+import com.bitchat.core.nostrNip17FallbackMessageId
 import com.bitchat.core.nostrNormalizeRelayUrl
 import com.bitchat.core.nostrParseDmRelayList
 import com.bitchat.core.placeFeedEncodeImetaTag
@@ -19,10 +27,6 @@ import com.bitchat.core.placeFeedParseReactionTarget
 import com.bitchat.core.placeFeedParseThreadReference
 import com.bitchat.core.placeFeedValidatedPowDifficulty
 import com.bitchat.core.protocolFitsStandardNip17Plaintext
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonArray
-import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -43,7 +47,6 @@ class PoWMiningFailedException(val difficulty: Int) :
 object NostrProtocol {
 
     private const val TAG = "NostrProtocol"
-    private val gson = Gson()
 
     /** Minimum committed NIP-13 leading-zero bit count for verified PoW badges & filters. */
     const val VERIFIED_POW_THRESHOLD_BITS = 8
@@ -98,7 +101,9 @@ object NostrProtocol {
         val timestamp: Int,
         val format: EnvelopeFormat,
         val rumorId: String,
-        val rumorTags: List<List<String>>
+        val rumorTags: List<List<String>>,
+        val originalMessageId: String? = null,
+        val wireModeHint: String? = null
     ) {
         /**
          * For NIP-17 multi-device self-copies (`senderPubkey == localPubkey`),
@@ -129,20 +134,27 @@ object NostrProtocol {
      */
     const val MAXIMUM_LEGACY_ENVELOPE_CIPHERTEXT_BYTES = 640 * 1024
 
-    private fun maximumCiphertextBytes(format: EnvelopeFormat): Int = when (format) {
-        EnvelopeFormat.LEGACY_V2 -> MAXIMUM_LEGACY_ENVELOPE_CIPHERTEXT_BYTES
-        EnvelopeFormat.NIP44_V2 -> MAXIMUM_PRIVATE_ENVELOPE_CIPHERTEXT_BYTES
-    }
     const val MAX_DM_RELAYS = 8
-    private const val MAX_INNER_TAGS = 256
-    private const val MAX_INNER_TAG_ELEMENTS = 16
-    private const val MAX_INNER_TAG_ELEMENT_CHARS = 2_048
     private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
 
-    private val compactGson = GsonBuilder().disableHtmlEscaping().create()
+    /**
+     * Canonical geohash-scoped DM conversation key matching iOS `GeoDMConversationKey` via
+     * `bitchat-core`: `"nostr_" + hex(SHA256("bitchat-geodm-v1|<geohash>|<pubkey>"))[..16]`.
+     */
+    fun geoDmConversationKey(pubkeyHex: String, geohash: String): String =
+        nostrGeodmConversationKey(pubkeyHex, geohash)
 
     /**
-     * Create a private message gift-wrap (receiver copy only).
+     * Canonical deterministic fallback message ID for standard NIP-17 messages via `bitchat-core`.
+     */
+    fun nip17FallbackMessageId(
+        senderPubkeyHex: String,
+        rumorTimestampSecs: Int,
+        content: String
+    ): String = nostrNip17FallbackMessageId(senderPubkeyHex, rumorTimestampSecs.toLong(), content)
+
+    /**
+     * Create a private message gift-wrap (receiver copy only) via `bitchat-core`.
      * Defaults to [EnvelopeFormat.LEGACY_V2] for backward compatibility with deployed BitChat peers.
      */
     fun createPrivateMessage(
@@ -152,56 +164,32 @@ object NostrProtocol {
         format: EnvelopeFormat = EnvelopeFormat.LEGACY_V2,
         rumorCreatedAt: Int = (System.currentTimeMillis() / 1000).toInt()
     ): List<NostrEvent> {
-        if (format == EnvelopeFormat.NIP44_V2) {
-            return listOf(
-                createNip17PrivateMessage(
-                    content = content,
-                    recipientPubkey = recipientPubkey,
-                    senderIdentity = senderIdentity,
-                    rumorCreatedAt = rumorCreatedAt
-                )
-            )
-        }
-
         val normalizedRecipient = normalizeHexPubkey(recipientPubkey)
-        Log.d(TAG, "Creating legacy private message for recipient: ${normalizedRecipient.take(16)}...")
-
-        // 1. Create the rumor (unsigned kind 14) with p-tag
-        val rumorBase = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex.lowercase(),
-            createdAt = rumorCreatedAt,
-            kind = NostrKind.DIRECT_MESSAGE,
-            tags = listOf(listOf("p", normalizedRecipient)),
-            content = content
-        )
-        val rumor = rumorBase.copy(id = rumorBase.computeEventIdHex())
-
-        // 2. Seal the rumor with randomized past timestamp (inside iOS's 24-hour lookback)
-        val sealedEvent = createSeal(
-            rumor = rumor,
-            recipientPubkey = normalizedRecipient,
-            senderPrivateKey = senderIdentity.privateKeyHex,
-            senderPublicKey = senderIdentity.publicKeyHex.lowercase(),
-            format = EnvelopeFormat.LEGACY_V2
-        )
-
-        // 3. Gift wrap to recipient (kind 1059) with ephemeral key
-        val giftWrapToRecipient = createGiftWrap(
-            seal = sealedEvent,
-            recipientPubkey = normalizedRecipient,
-            format = EnvelopeFormat.LEGACY_V2
-        )
-        Log.d(TAG, "Created legacy gift wrap: toRecipient=${giftWrapToRecipient.id.take(16)}...")
-        return listOf(giftWrapToRecipient)
+        val nowUnixSecs = System.currentTimeMillis() / 1000L
+        val event = nostrCreatePrivateMessageConfigured(
+            content = content,
+            recipientPubkeyHex = normalizedRecipient,
+            senderPrivateKeyHex = senderIdentity.privateKeyHex,
+            options = PrivateMessageOptionsFfi(
+                format = format.toCoreFormat(),
+                extraRumorTags = emptyList(),
+                wrapRecipientPubkeyHex = null,
+                rumorCreatedAt = rumorCreatedAt.toLong(),
+                nowUnixSecs = nowUnixSecs,
+                timestampRandomization = TimestampRandomizationFfi.Backdate(
+                    NostrCrypto.NIP17_DEFAULT_MAX_PAST_SECONDS.toLong()
+                ),
+                includeLegacyRecipientPTag = true,
+                maxLegacyCiphertextBytes = MAXIMUM_LEGACY_ENVELOPE_CIPHERTEXT_BYTES.toUInt()
+            )
+        ).toAndroidEvent()
+        return listOf(event)
     }
 
     /**
-     * Creates a BitChat-embedded (`bitchat1:`) private message in [preferredFormat].
-     *
-     * A NIP-44 v2 layer carries at most [Nip44v2.MAX_PLAINTEXT_SIZE] bytes, which is less than the
-     * largest payload BitChat senders accept (e.g. a maximum-length group message). When the
-     * content does not fit, this falls back to [EnvelopeFormat.LEGACY_V2], which every BitChat
-     * receiver still reads, instead of failing the send on every retry.
+     * Creates a BitChat-embedded (`bitchat1:`) private message in [preferredFormat] via `bitchat-core`,
+     * automatically falling back to [EnvelopeFormat.LEGACY_V2] (up to 640 KiB) if [preferredFormat]
+     * is [EnvelopeFormat.NIP44_V2] and exceeds NIP-44 v2's 65,535-byte plaintext limit.
      */
     fun createBitchatPrivateMessage(
         content: String,
@@ -209,18 +197,23 @@ object NostrProtocol {
         senderIdentity: NostrIdentity,
         preferredFormat: EnvelopeFormat
     ): List<NostrEvent> {
-        if (preferredFormat == EnvelopeFormat.NIP44_V2) {
-            try {
-                return createPrivateMessage(content, recipientPubkey, senderIdentity, EnvelopeFormat.NIP44_V2)
-            } catch (_: Nip44v2.Nip44v2Exception.InvalidPlaintextLength) {
-                Log.d(TAG, "Payload exceeds NIP-44 v2 bounds; using the legacy envelope")
-            }
-        }
-        return createPrivateMessage(content, recipientPubkey, senderIdentity, EnvelopeFormat.LEGACY_V2)
+        val normalizedRecipient = normalizeHexPubkey(recipientPubkey)
+        val nowUnixSecs = System.currentTimeMillis() / 1000L
+        val event = nostrCreateBitchatPrivateMessage(
+            content = content,
+            recipientPubkeyHex = normalizedRecipient,
+            senderPrivateKeyHex = senderIdentity.privateKeyHex,
+            preferredFormat = preferredFormat.toCoreFormat(),
+            rumorCreatedAt = nowUnixSecs,
+            nowUnixSecs = nowUnixSecs,
+            maxPastSecs = NostrCrypto.NIP17_DEFAULT_MAX_PAST_SECONDS.toLong(),
+            maxLegacyCiphertextBytes = MAXIMUM_LEGACY_ENVELOPE_CIPHERTEXT_BYTES.toUInt()
+        ).toAndroidEvent()
+        return listOf(event)
     }
 
     /**
-     * Create a standard NIP-17 / NIP-44 v2 / NIP-59 private DM gift-wrap (kind 1059).
+     * Create a standard NIP-17 / NIP-44 v2 / NIP-59 private DM gift-wrap (kind 1059) via `bitchat-core`.
      */
     fun createNip17PrivateMessage(
         content: String,
@@ -230,8 +223,26 @@ object NostrProtocol {
         wrapRecipientPubkey: String? = null,
         rumorCreatedAt: Int = (System.currentTimeMillis() / 1000).toInt()
     ): NostrEvent {
-        val rumor = createNip17Rumor(content, recipientPubkey, senderIdentity, extraRumorTags, rumorCreatedAt)
-        return wrapNip17Rumor(rumor, normalizeHexPubkey(wrapRecipientPubkey ?: recipientPubkey), senderIdentity)
+        val normalizedRecipient = normalizeHexPubkey(recipientPubkey)
+        val normalizedWrapTarget = wrapRecipientPubkey?.let(::normalizeHexPubkey)
+        val nowUnixSecs = System.currentTimeMillis() / 1000L
+        return nostrCreatePrivateMessageConfigured(
+            content = content,
+            recipientPubkeyHex = normalizedRecipient,
+            senderPrivateKeyHex = senderIdentity.privateKeyHex,
+            options = PrivateMessageOptionsFfi(
+                format = CoreEnvelopeFormat.NIP44_V2,
+                extraRumorTags = extraRumorTags,
+                wrapRecipientPubkeyHex = normalizedWrapTarget,
+                rumorCreatedAt = rumorCreatedAt.toLong(),
+                nowUnixSecs = nowUnixSecs,
+                timestampRandomization = TimestampRandomizationFfi.Backdate(
+                    NostrCrypto.NIP17_DEFAULT_MAX_PAST_SECONDS.toLong()
+                ),
+                includeLegacyRecipientPTag = false,
+                maxLegacyCiphertextBytes = MAXIMUM_PRIVATE_ENVELOPE_CIPHERTEXT_BYTES.toUInt()
+            )
+        ).toAndroidEvent()
     }
 
     /** A standard NIP-17 DM: the recipient's gift wrap and the sender's own copy of the same rumor. */
@@ -242,8 +253,8 @@ object NostrProtocol {
     )
 
     /**
-     * Creates a standard NIP-17 DM and, as NIP-17 asks of senders, a copy of the same rumor
-     * gift-wrapped to [senderIdentity], so other clients on this account can show it as sent.
+     * Creates a standard NIP-17 DM and a copy of the exact same canonical rumor gift-wrapped to
+     * [senderIdentity] via `bitchat-core`, so other clients on this account show it as sent.
      */
     fun createNip17PrivateMessageWithSelfCopy(
         content: String,
@@ -251,52 +262,21 @@ object NostrProtocol {
         senderIdentity: NostrIdentity,
         rumorCreatedAt: Int = (System.currentTimeMillis() / 1000).toInt()
     ): Nip17Outgoing {
-        val rumor = createNip17Rumor(content, recipientPubkey, senderIdentity, emptyList(), rumorCreatedAt)
-        return Nip17Outgoing(
-            rumorId = rumor.id,
-            toRecipient = wrapNip17Rumor(rumor, normalizeHexPubkey(recipientPubkey), senderIdentity),
-            selfCopy = wrapNip17Rumor(rumor, normalizeHexPubkey(senderIdentity.publicKeyHex), senderIdentity)
-        )
-    }
-
-    private fun createNip17Rumor(
-        content: String,
-        recipientPubkey: String,
-        senderIdentity: NostrIdentity,
-        extraRumorTags: List<List<String>>,
-        rumorCreatedAt: Int
-    ): NostrEvent {
-        val rumorTags = buildList(1 + extraRumorTags.size) {
-            add(listOf("p", normalizeHexPubkey(recipientPubkey)))
-            addAll(extraRumorTags)
-        }
-        val rumorBase = NostrEvent(
-            pubkey = normalizeHexPubkey(senderIdentity.publicKeyHex),
-            createdAt = rumorCreatedAt,
-            kind = NostrKind.DIRECT_MESSAGE,
-            tags = rumorTags,
+        val normalizedRecipient = normalizeHexPubkey(recipientPubkey)
+        val nowUnixSecs = System.currentTimeMillis() / 1000L
+        val pair = nostrCreateNip17PrivateMessageWithSelfCopy(
             content = content,
-            sig = null
+            recipientPubkeyHex = normalizedRecipient,
+            senderPrivateKeyHex = senderIdentity.privateKeyHex,
+            extraRumorTags = emptyList(),
+            rumorCreatedAt = rumorCreatedAt.toLong(),
+            nowUnixSecs = nowUnixSecs,
+            maxPastSecs = NostrCrypto.NIP17_DEFAULT_MAX_PAST_SECONDS.toLong()
         )
-        return rumorBase.copy(id = rumorBase.computeEventIdHex())
-    }
-
-    private fun wrapNip17Rumor(
-        rumor: NostrEvent,
-        wrapTarget: String,
-        senderIdentity: NostrIdentity
-    ): NostrEvent {
-        val seal = createSeal(
-            rumor = rumor,
-            recipientPubkey = wrapTarget,
-            senderPrivateKey = senderIdentity.privateKeyHex,
-            senderPublicKey = normalizeHexPubkey(senderIdentity.publicKeyHex),
-            format = EnvelopeFormat.NIP44_V2
-        )
-        return createGiftWrap(
-            seal = seal,
-            recipientPubkey = wrapTarget,
-            format = EnvelopeFormat.NIP44_V2
+        return Nip17Outgoing(
+            rumorId = pair.rumorId,
+            toRecipient = pair.toRecipient.toAndroidEvent(),
+            selfCopy = pair.selfCopy.toAndroidEvent()
         )
     }
 
@@ -309,7 +289,7 @@ object NostrProtocol {
 
     /**
      * Decrypt a received private envelope (auto-detecting BitChat legacy `v2:` vs. standard NIP-44 v2)
-     * with strict fail-closed NIP-59 / NIP-17 validation.
+     * with strict fail-closed NIP-59 / NIP-17 validation via `bitchat-core`.
      */
     fun decryptPrivateMessageDetailed(
         giftWrap: NostrEvent,
@@ -317,91 +297,21 @@ object NostrProtocol {
         outerSignatureAlreadyVerified: Boolean = false
     ): DecryptedPrivateMessage? {
         return try {
-            // 0. Bound and authenticate the untrusted outer envelope before any decryption work.
-            val outerFormat = if (giftWrap.content.startsWith("v2:")) {
-                EnvelopeFormat.LEGACY_V2
-            } else {
-                EnvelopeFormat.NIP44_V2
-            }
-            if (giftWrap.content.toByteArray(Charsets.UTF_8).size > maximumCiphertextBytes(outerFormat)) {
-                Log.w(TAG, "Rejecting DM: oversized outer envelope ciphertext")
-                return null
-            }
-            if (giftWrap.kind != NostrKind.GIFT_WRAP) {
-                Log.w(TAG, "Rejecting DM: unexpected outer kind=${giftWrap.kind}")
-                return null
-            }
-            val recipientHex = recipientIdentity.publicKeyHex.lowercase()
-            if (!isGiftWrapAddressed(giftWrap, recipientHex)) {
-                Log.w(TAG, "Rejecting DM: gift wrap is not exclusively addressed to recipient")
-                return null
-            }
-            if (!outerSignatureAlreadyVerified && !giftWrap.isValidSignature()) {
-                Log.w(TAG, "Rejecting DM: invalid outer gift wrap signature")
-                return null
-            }
-
-            // 1. Unwrap the gift wrap
-            val seal = unwrapGiftWrap(giftWrap, recipientIdentity.privateKeyHex, outerFormat)
-                ?: return null
-
-            // 2. Authenticate the seal: kind 13, empty tags (NIP-59), valid sender signature.
-            if (seal.kind != NostrKind.SEAL || seal.tags.isNotEmpty() || !seal.isValidSignature()) {
-                Log.w(TAG, "Rejecting DM: malformed seal or invalid seal signature")
-                return null
-            }
-
-            // 3. Require consistent inner/outer format to prevent downgrade or format confusion.
-            val innerFormat = if (seal.content.startsWith("v2:")) {
-                EnvelopeFormat.LEGACY_V2
-            } else {
-                EnvelopeFormat.NIP44_V2
-            }
-            if (innerFormat != outerFormat) {
-                Log.w(TAG, "Rejecting DM: mismatched inner/outer envelope format")
-                return null
-            }
-
-            // 4. Open the seal
-            val rumor = openSeal(seal, recipientIdentity.privateKeyHex, innerFormat)
-                ?: return null
-
-            // 5. Validate the unsigned inner rumor and bind sender to seal signer.
-            if (rumor.kind != NostrKind.DIRECT_MESSAGE || rumor.sig != null) {
-                Log.w(TAG, "Rejecting DM: rumor must be unsigned kind 14")
-                return null
-            }
-            if (!seal.pubkey.equals(rumor.pubkey, ignoreCase = true)) {
-                Log.w(TAG, "Rejecting DM: seal pubkey does not match rumor pubkey")
-                return null
-            }
-
-            val validInnerTags = when (innerFormat) {
-                EnvelopeFormat.LEGACY_V2 -> validLegacyInnerMessageTags(rumor.tags, recipientHex)
-                EnvelopeFormat.NIP44_V2 -> validNip17InnerMessageTags(
-                    rumor.tags,
-                    recipientPubkeyHex = recipientHex,
-                    senderPubkeyHex = seal.pubkey.lowercase()
-                )
-            }
-            if (!validInnerTags) {
-                Log.w(TAG, "Rejecting DM: invalid inner rumor tags for format=$innerFormat")
-                return null
-            }
-
-            val canonicalRumorId = rumor.computeEventIdHex()
-            if (rumor.id.isNotEmpty() && !rumor.id.equals(canonicalRumorId, ignoreCase = true)) {
-                Log.w(TAG, "Rejecting DM: claimed rumor ID does not match canonical NIP-01 digest")
-                return null
-            }
-
+            val decrypted = nostrDecryptPrivateMessageWithOptions(
+                giftWrap = giftWrap.toCoreEvent(),
+                recipientPrivateKeyHex = recipientIdentity.privateKeyHex,
+                maxLegacyCiphertextBytes = MAXIMUM_LEGACY_ENVELOPE_CIPHERTEXT_BYTES.toUInt(),
+                verifyOuterSignature = !outerSignatureAlreadyVerified
+            )
             DecryptedPrivateMessage(
-                content = rumor.content,
-                senderPubkey = seal.pubkey.lowercase(),
-                timestamp = rumor.createdAt,
-                format = innerFormat,
-                rumorId = canonicalRumorId,
-                rumorTags = rumor.tags
+                content = decrypted.content,
+                senderPubkey = decrypted.senderPubkey,
+                timestamp = decrypted.timestamp.toInt(),
+                format = decrypted.format.toAndroidFormat(),
+                rumorId = decrypted.rumorId,
+                rumorTags = decrypted.rumorTags,
+                originalMessageId = decrypted.originalMessageId,
+                wireModeHint = decrypted.wireModeHint
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to decrypt private message: ${e.message}")
@@ -828,15 +738,15 @@ object NostrProtocol {
     
     // MARK: - Private Methods
 
-    private fun CoreNostrEvent.toAndroidEvent(): NostrEvent = NostrEvent(
-        id = id,
-        pubkey = pubkey,
-        createdAt = createdAt.toInt(),
-        kind = kind.toInt(),
-        tags = tags,
-        content = content,
-        sig = sig
-    )
+    private fun EnvelopeFormat.toCoreFormat(): CoreEnvelopeFormat = when (this) {
+        EnvelopeFormat.LEGACY_V2 -> CoreEnvelopeFormat.LEGACY_V2
+        EnvelopeFormat.NIP44_V2 -> CoreEnvelopeFormat.NIP44_V2
+    }
+
+    private fun CoreEnvelopeFormat.toAndroidFormat(): EnvelopeFormat = when (this) {
+        CoreEnvelopeFormat.LEGACY_V2 -> EnvelopeFormat.LEGACY_V2
+        CoreEnvelopeFormat.NIP44_V2 -> EnvelopeFormat.NIP44_V2
+    }
 
     private fun normalizeHexPubkey(pubkeyHex: String): String {
         val normalized = pubkeyHex.trim().lowercase()
@@ -844,232 +754,5 @@ object NostrProtocol {
             "Invalid 32-byte hex Nostr public key"
         }
         return normalized
-    }
-
-    private fun validLegacyInnerMessageTags(
-        tags: List<List<String>>,
-        recipientPubkeyHex: String
-    ): Boolean {
-        if (tags.isEmpty()) return true
-        return tags.size == 1 &&
-            tags[0].size == 2 &&
-            tags[0][0] == "p" &&
-            tags[0][1].equals(recipientPubkeyHex, ignoreCase = true)
-    }
-
-    private fun validNip17InnerMessageTags(
-        tags: List<List<String>>,
-        recipientPubkeyHex: String,
-        senderPubkeyHex: String
-    ): Boolean {
-        if (tags.isEmpty()) return true
-        val pTags = tags.filter { it.firstOrNull() == "p" }
-        if (pTags.isEmpty()) return false
-        val addressesRecipient = pTags.any { tag ->
-            tag.size >= 2 && tag[1].equals(recipientPubkeyHex, ignoreCase = true)
-        }
-        val isSelfCopy = senderPubkeyHex.equals(recipientPubkeyHex, ignoreCase = true) &&
-            pTags.any { tag -> tag.size >= 2 && HEX_64_REGEX.matches(tag[1].lowercase()) }
-        return addressesRecipient || isSelfCopy
-    }
-
-    private fun createSeal(
-        rumor: NostrEvent,
-        recipientPubkey: String,
-        senderPrivateKey: String,
-        senderPublicKey: String,
-        format: EnvelopeFormat
-    ): NostrEvent {
-        val rumorJson = compactGson.toJson(rumor)
-        val encrypted = encryptLayer(
-            plaintext = rumorJson,
-            recipientPubkeyHex = recipientPubkey,
-            senderPrivateKeyHex = senderPrivateKey,
-            format = format
-        )
-
-        val seal = NostrEvent(
-            pubkey = senderPublicKey,
-            createdAt = NostrCrypto.randomizeTimestampUpToPast(),
-            kind = NostrKind.SEAL,
-            tags = emptyList(),
-            content = encrypted
-        )
-
-        // NIP-59 requires the seal to be signed by the sender identity key.
-        return seal.sign(senderPrivateKey)
-    }
-
-    private fun createGiftWrap(
-        seal: NostrEvent,
-        recipientPubkey: String,
-        format: EnvelopeFormat
-    ): NostrEvent {
-        val sealJson = compactGson.toJson(seal)
-
-        // Create new ephemeral key for gift wrap
-        val (wrapPrivateKey, wrapPublicKey) = NostrCrypto.generateKeyPair()
-
-        val encrypted = encryptLayer(
-            plaintext = sealJson,
-            recipientPubkeyHex = recipientPubkey,
-            senderPrivateKeyHex = wrapPrivateKey,
-            format = format
-        )
-
-        val giftWrap = NostrEvent(
-            pubkey = wrapPublicKey,
-            createdAt = NostrCrypto.randomizeTimestampUpToPast(),
-            kind = NostrKind.GIFT_WRAP,
-            tags = listOf(listOf("p", recipientPubkey)),
-            content = encrypted
-        )
-
-        return giftWrap.sign(wrapPrivateKey)
-    }
-
-    private fun encryptLayer(
-        plaintext: String,
-        recipientPubkeyHex: String,
-        senderPrivateKeyHex: String,
-        format: EnvelopeFormat
-    ): String {
-        return when (format) {
-            EnvelopeFormat.LEGACY_V2 -> NostrCrypto.encryptLegacyBitChatEnvelope(
-                plaintext = plaintext,
-                recipientPublicKeyHex = recipientPubkeyHex,
-                senderPrivateKeyHex = senderPrivateKeyHex
-            )
-            EnvelopeFormat.NIP44_V2 -> {
-                val convKey = Nip44v2.conversationKey(senderPrivateKeyHex, recipientPubkeyHex)
-                try {
-                    Nip44v2.encrypt(plaintext = plaintext, conversationKey = convKey)
-                } finally {
-                    convKey.fill(0)
-                }
-            }
-        }
-    }
-
-    private fun decryptLayer(
-        ciphertext: String,
-        senderPubkeyHex: String,
-        recipientPrivateKeyHex: String,
-        format: EnvelopeFormat
-    ): String? {
-        if (ciphertext.toByteArray(Charsets.UTF_8).size > maximumCiphertextBytes(format)) {
-            return null
-        }
-        return when (format) {
-            EnvelopeFormat.LEGACY_V2 -> NostrCrypto.decryptLegacyBitChatEnvelope(
-                ciphertext = ciphertext,
-                senderPublicKeyHex = senderPubkeyHex,
-                recipientPrivateKeyHex = recipientPrivateKeyHex
-            )
-            EnvelopeFormat.NIP44_V2 -> {
-                if (!Nip44v2.isLikelyNip44v2Payload(ciphertext)) return null
-                val convKey = Nip44v2.conversationKey(recipientPrivateKeyHex, senderPubkeyHex)
-                try {
-                    Nip44v2.decrypt(payload = ciphertext, conversationKey = convKey)
-                } finally {
-                    convKey.fill(0)
-                }
-            }
-        }
-    }
-
-    private fun unwrapGiftWrap(
-        giftWrap: NostrEvent,
-        recipientPrivateKey: String,
-        format: EnvelopeFormat
-    ): NostrEvent? {
-        return try {
-            val decrypted = decryptLayer(
-                ciphertext = giftWrap.content,
-                senderPubkeyHex = giftWrap.pubkey,
-                recipientPrivateKeyHex = recipientPrivateKey,
-                format = format
-            ) ?: return null
-            parseInnerEventJson(decrypted, maximumCiphertextBytes(format))
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to unwrap gift wrap: ${e.message}")
-            null
-        }
-    }
-
-    private fun openSeal(
-        seal: NostrEvent,
-        recipientPrivateKey: String,
-        format: EnvelopeFormat
-    ): NostrEvent? {
-        return try {
-            val decrypted = decryptLayer(
-                ciphertext = seal.content,
-                senderPubkeyHex = seal.pubkey,
-                recipientPrivateKeyHex = recipientPrivateKey,
-                format = format
-            ) ?: return null
-            parseInnerEventJson(decrypted, maximumCiphertextBytes(format))
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to open seal: ${e.message}")
-            null
-        }
-    }
-
-    private fun parseInnerEventJson(decryptedJson: String, maximumBytes: Int): NostrEvent? {
-        if (decryptedJson.toByteArray(Charsets.UTF_8).size > maximumBytes) {
-            return null
-        }
-        val jsonElement = JsonParser.parseString(decryptedJson)
-        if (!jsonElement.isJsonObject) return null
-
-        val jsonObject = jsonElement.asJsonObject
-        val pubkey = jsonObject.get("pubkey")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
-        val createdAt = NostrTimestampPolicy.exactJsonInt(jsonObject.get("created_at")) ?: return null
-        val kind = jsonObject.get("kind")?.takeIf { it.isJsonPrimitive }?.asInt ?: return null
-        val content = jsonObject.get("content")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
-        val tagsElement = jsonObject.get("tags") ?: return null
-        if (!tagsElement.isJsonArray) return null
-        val tags = parseTagsFromJson(tagsElement.asJsonArray) ?: return null
-        val id = jsonObject.get("id")?.takeIf { !it.isJsonNull }?.let {
-            if (it.isJsonPrimitive) it.asString else return null
-        } ?: ""
-        val sig = jsonObject.get("sig")?.takeIf { !it.isJsonNull }?.let {
-            if (it.isJsonPrimitive) it.asString else return null
-        }
-
-        return NostrEvent(
-            id = id,
-            pubkey = pubkey,
-            createdAt = createdAt,
-            kind = kind,
-            tags = tags,
-            content = content,
-            sig = sig
-        )
-    }
-
-    private fun parseTagsFromJson(tagsArray: JsonArray): List<List<String>>? {
-        if (tagsArray.size() > MAX_INNER_TAGS) return null
-        return try {
-            val result = ArrayList<List<String>>(tagsArray.size())
-            for (tagElement in tagsArray) {
-                if (!tagElement.isJsonArray) return null
-                val tagArray = tagElement.asJsonArray
-                if (tagArray.size() > MAX_INNER_TAG_ELEMENTS) return null
-                val elements = ArrayList<String>(tagArray.size())
-                for (el in tagArray) {
-                    if (!el.isJsonPrimitive || !el.asJsonPrimitive.isString) return null
-                    val str = el.asString
-                    if (str.length > MAX_INNER_TAG_ELEMENT_CHARS) return null
-                    elements.add(str)
-                }
-                result.add(elements)
-            }
-            result
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse tags: ${e.message}")
-            null
-        }
     }
 }

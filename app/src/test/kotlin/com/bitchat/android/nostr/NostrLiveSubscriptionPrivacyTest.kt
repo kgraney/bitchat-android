@@ -34,4 +34,14 @@ class NostrLiveSubscriptionPrivacyTest {
             ),
         )
     }
+
+    @Test
+    fun `revocation plan separates shared relays from live-only relays via bitchat-core`() {
+        val plan = NostrLiveSubscriptionPrivacy.planRevocation(
+            relaysForLiveSubs = listOf("wss://shared.example", "wss://live-only.example"),
+            relaysUsedByNonLiveSubs = listOf("wss://shared.example", "wss://dm.example"),
+        )
+        assertEquals(listOf("wss://shared.example"), plan.closeOnSharedRelays)
+        assertEquals(listOf("wss://live-only.example"), plan.disconnectLiveOnlyRelays)
+    }
 }

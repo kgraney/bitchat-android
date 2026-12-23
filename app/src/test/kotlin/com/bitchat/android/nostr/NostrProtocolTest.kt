@@ -332,6 +332,54 @@ class NostrProtocolTest {
         }
     }
 
+    @Test
+    fun geoDmConversationKeyAndFallbackIdAndSelfCopyWireHint_delegateToCore() {
+        val alice = NostrIdentity.generate()
+        val bob = NostrIdentity.generate()
+
+        // GeoDM key is domain-separated by geohash and never collides across geohashes or with account DMs.
+        val keyA = NostrProtocol.geoDmConversationKey(bob.publicKeyHex, "u4pru")
+        val keyB = NostrProtocol.geoDmConversationKey(bob.publicKeyHex, "9q8yy")
+        assertTrue(keyA.startsWith("nostr_"))
+        assertEquals(22, keyA.length)
+        assertEquals(keyA, NostrProtocol.geoDmConversationKey(bob.publicKeyHex.uppercase(), " U4PRU "))
+        assertNotEquals(keyA, keyB)
+        assertNotEquals("nostr_${bob.publicKeyHex.take(16)}", keyA)
+
+        // Fallback ID is deterministic 64-char hex.
+        val fallback = NostrProtocol.nip17FallbackMessageId(alice.publicKeyHex, 1_700_000_000, "hello")
+        assertEquals(64, fallback.length)
+        assertEquals(fallback, NostrProtocol.nip17FallbackMessageId(alice.publicKeyHex.uppercase(), 1_700_000_000, "hello"))
+
+        // Single-rumor paired self-copy shares canonical rumorId.
+        val pair = NostrProtocol.createNip17PrivateMessageWithSelfCopy(
+            content = "paired message",
+            recipientPubkey = bob.publicKeyHex,
+            senderIdentity = alice,
+            rumorCreatedAt = 1_700_000_555
+        )
+        val decryptedRecipient = requireNotNull(NostrProtocol.decryptPrivateMessageDetailed(pair.toRecipient, bob))
+        val decryptedSelf = requireNotNull(NostrProtocol.decryptPrivateMessageDetailed(pair.selfCopy, alice))
+        assertEquals(pair.rumorId, decryptedRecipient.rumorId)
+        assertEquals(pair.rumorId, decryptedSelf.rumorId)
+
+        // iOS linked-device self-copy tags (`bitchat-mid` & `bitchat-wire`) are surfaced cleanly.
+        val iosSelfCopy = NostrProtocol.createNip17PrivateMessage(
+            content = "hello from ios",
+            recipientPubkey = bob.publicKeyHex,
+            senderIdentity = alice,
+            extraRumorTags = listOf(
+                listOf("bitchat-mid", "orig-msg-42"),
+                listOf("bitchat-wire", "bitchatNIP44v2")
+            ),
+            wrapRecipientPubkey = alice.publicKeyHex,
+            rumorCreatedAt = 1_700_000_666
+        )
+        val decodedSelf = requireNotNull(NostrProtocol.decryptPrivateMessageDetailed(iosSelfCopy, alice))
+        assertEquals("orig-msg-42", decodedSelf.originalMessageId)
+        assertEquals("bitchatNIP44v2", decodedSelf.wireModeHint)
+    }
+
     private fun unsignedRumor(
         sender: NostrIdentity,
         recipient: NostrIdentity,

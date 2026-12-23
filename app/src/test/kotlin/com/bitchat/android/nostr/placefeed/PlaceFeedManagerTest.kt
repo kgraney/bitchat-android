@@ -975,25 +975,27 @@ class PlaceFeedManagerTest {
         assertNull(manager.target.value)
         assertTrue(harness.subscribedFilters.isEmpty())
 
-        // Passive sampling policy must never include BUILDING precision
+        // Passive sampling policy caps live cells at CITY (5) — never NEIGHBORHOOD (6), BLOCK (7), or BUILDING (8).
         val channels = listOf(
             GeohashChannel(GeohashChannelLevel.BUILDING, "u4pruydq"),
             GeohashChannel(GeohashChannelLevel.BLOCK, "u4pruyd"),
-            GeohashChannel(GeohashChannelLevel.NEIGHBORHOOD, "u4pruy")
+            GeohashChannel(GeohashChannelLevel.NEIGHBORHOOD, "u4pruy"),
+            GeohashChannel(GeohashChannelLevel.CITY, "u4pru"),
         )
         val targets = GeohashNostrPrivacyPolicy.geohashesForSampling(
             availableChannels = channels,
             bookmarks = listOf("u4pruydq") // explicit bookmark is intentional
         )
-        assertTrue("u4pruyd" in targets)
-        assertTrue("u4pruy" in targets)
+        assertTrue("u4pru" in targets)
+        assertFalse("u4pruy" in targets)
+        assertFalse("u4pruyd" in targets)
         assertTrue("u4pruydq" in targets) // only because explicitly bookmarked
 
         val withoutBookmarks = GeohashNostrPrivacyPolicy.geohashesForSampling(
             availableChannels = channels,
             bookmarks = emptyList()
         )
-        assertFalse("u4pruydq" in withoutBookmarks)
+        assertEquals(listOf("u4pru"), withoutBookmarks)
     }
 
     @Test
