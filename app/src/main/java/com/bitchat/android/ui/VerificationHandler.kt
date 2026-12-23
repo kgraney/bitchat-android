@@ -14,14 +14,17 @@ import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.services.VerificationService
 import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.BeginVerificationAction
+import com.bitchat.core.QrVerificationSession
+import com.bitchat.core.ReceiveChallengeOutcome
+import com.bitchat.core.ReceiveResponseOutcome
+import com.bitchat.core.publicKeyFingerprintHex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.security.MessageDigest
 import java.util.Date
-import java.util.concurrent.ConcurrentHashMap
 import com.bitchat.android.service.notifications.NotificationManager
 
 /**
@@ -37,8 +40,13 @@ class VerificationHandler(
     private val messageManager: MessageManager,
     private val findNoiseKeyByNostrPubkey: (String) -> ByteArray? = {
         FavoritesPersistenceService.shared.findNoiseKey(it)
-    }
+    },
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
+    companion object {
+        private const val PENDING_VERIFICATION_TIMEOUT_MS = 20_000L
+    }
+
     // Helper to get current mesh service (may change after panic clear)
     private val meshService: MeshService
         get() = getMeshService()
@@ -46,15 +54,31 @@ class VerificationHandler(
     private val _verifiedFingerprints = MutableStateFlow<Set<String>>(emptySet())
     val verifiedFingerprints: StateFlow<Set<String>> = _verifiedFingerprints.asStateFlow()
 
-    private val pendingQRVerifications = ConcurrentHashMap<String, PendingVerification>()
+    // Shared Rust QR verification state machine: enforces 20 s pending timeout, disconnect cleanup,
+    // nonce replay dedup, strict active-session fingerprint binding, and 60 s mutual toast cooldown.
+    private val verificationSession = QrVerificationSession(PENDING_VERIFICATION_TIMEOUT_MS.toULong())
     private val _hasUnsentPendingVerifications = MutableStateFlow(false)
     val hasUnsentPendingVerifications: StateFlow<Boolean> = _hasUnsentPendingVerifications.asStateFlow()
-    private val lastVerifyNonceByPeer = ConcurrentHashMap<String, ByteArray>()
-    private val lastInboundVerifyChallengeAt = ConcurrentHashMap<String, Long>()
-    private val lastMutualToastAt = ConcurrentHashMap<String, Long>()
+
+    private fun nowMsU64(): ULong = clockMs().coerceAtLeast(0L).toULong()
 
     private fun refreshUnsentPendingState() {
-        _hasUnsentPendingVerifications.value = pendingQRVerifications.values.any { !it.sent }
+        _hasUnsentPendingVerifications.value = verificationSession.hasUnsentPending(nowMsU64())
+    }
+
+    fun pruneExpiredVerifications() {
+        verificationSession.pruneExpired(nowMsU64())
+        refreshUnsentPendingState()
+    }
+
+    fun onPeerDisconnected(peerID: String) {
+        verificationSession.onPeerDisconnected(peerID)
+        refreshUnsentPendingState()
+    }
+
+    fun onHandshakeRequired(peerID: String) {
+        verificationSession.onHandshakeRequired(peerID, nowMsU64())
+        refreshUnsentPendingState()
     }
 
     fun loadVerifiedFingerprints() {
@@ -87,17 +111,27 @@ class VerificationHandler(
             noiseKeyHex == targetNoise
         } ?: return false
 
-        if (pendingQRVerifications.containsKey(peerID)) return true
-        val nonce = ByteArray(16)
-        java.security.SecureRandom().nextBytes(nonce)
-        val pending = PendingVerification(qr.noiseKeyHex, qr.signKeyHex, nonce, System.currentTimeMillis(), false)
-        pendingQRVerifications[peerID] = pending
+        val hasSession = meshService.getSessionState(peerID) is NoiseSession.NoiseSessionState.Established
+        val action = try {
+            verificationSession.beginVerification(
+                peerId = peerID,
+                qrNoiseKeyHex = qr.noiseKeyHex,
+                qrSignKeyHex = qr.signKeyHex,
+                hasEstablishedSession = hasSession,
+                nowMs = nowMsU64()
+            )
+        } catch (_: Exception) {
+            return false
+        }
 
-        if (meshService.getSessionState(peerID) is NoiseSession.NoiseSessionState.Established) {
-            meshService.sendVerifyChallenge(peerID, qr.noiseKeyHex, nonce)
-            pendingQRVerifications[peerID] = pending.copy(sent = true)
-        } else {
-            meshService.initiateNoiseHandshake(peerID)
+        when (action) {
+            is BeginVerificationAction.SendChallenge -> {
+                meshService.sendVerifyChallenge(peerID, action.noiseKeyHex, action.nonceA)
+            }
+            BeginVerificationAction.InitiateHandshake -> {
+                meshService.initiateNoiseHandshake(peerID)
+            }
+            BeginVerificationAction.AlreadyPendingHandshake -> Unit
         }
         refreshUnsentPendingState()
         fingerprintFromNoiseHex(qr.noiseKeyHex)?.let { fp ->
@@ -109,87 +143,83 @@ class VerificationHandler(
     }
 
     fun sendPendingVerificationIfNeeded(peerID: String) {
-        val pending = pendingQRVerifications[peerID] ?: return
-        if (pending.sent) return
-        meshService.sendVerifyChallenge(peerID, pending.noiseKeyHex, pending.nonceA)
-        pendingQRVerifications[peerID] = pending.copy(sent = true)
+        val challenge = verificationSession.onPeerAuthenticated(peerID, nowMsU64())
+        if (challenge != null) {
+            meshService.sendVerifyChallenge(peerID, challenge.noiseKeyHex, challenge.nonceA)
+        }
         refreshUnsentPendingState()
     }
 
     fun didReceiveVerifyChallenge(peerID: String, payload: ByteArray) {
         scope.launch {
-            val parsed = VerificationService.parseVerifyChallenge(payload) ?: return@launch
-            val myNoiseHex = meshService.getStaticNoisePublicKey()?.hexEncodedString()?.lowercase() ?: return@launch
-            if (parsed.first.lowercase() != myNoiseHex) return@launch
-
-            val lastNonce = lastVerifyNonceByPeer[peerID]
-            if (lastNonce != null && lastNonce.contentEquals(parsed.second)) return@launch
-            lastVerifyNonceByPeer[peerID] = parsed.second
-
+            val myNoiseHex = meshService.getStaticNoisePublicKey()?.hexEncodedString() ?: return@launch
             val fp = meshService.getPeerFingerprint(peerID)
-            if (fp != null) {
-                lastInboundVerifyChallengeAt[fp] = System.currentTimeMillis()
-                if (_verifiedFingerprints.value.contains(fp)) {
-                    val lastToast = lastMutualToastAt[fp] ?: 0L
-                    if (System.currentTimeMillis() - lastToast > 60_000L) {
-                        lastMutualToastAt[fp] = System.currentTimeMillis()
+            val peerIsAlreadyVerified = fp != null && _verifiedFingerprints.value.contains(fp)
+            when (
+                val outcome = verificationSession.onReceiveChallenge(
+                    peerId = peerID,
+                    payload = payload,
+                    myNoiseKeyHex = myNoiseHex,
+                    peerFingerprint = fp,
+                    peerIsAlreadyVerified = peerIsAlreadyVerified,
+                    nowMs = nowMsU64()
+                )
+            ) {
+                ReceiveChallengeOutcome.Ignored -> return@launch
+                is ReceiveChallengeOutcome.Respond -> {
+                    if (outcome.notifyMutual) {
                         val name = resolvePeerDisplayNameForFingerprint(peerID)
                         val body = context.getString(R.string.verify_mutual_match_body, name)
                         addVerificationSystemMessage(peerID, context.getString(R.string.verify_mutual_system_message, name))
                         sendVerificationNotification(context.getString(R.string.verify_mutual_match_title), body, peerID)
                     }
+                    meshService.sendVerifyResponse(peerID, outcome.noiseKeyHex, outcome.nonceA)
                 }
             }
-
-            meshService.sendVerifyResponse(peerID, parsed.first, parsed.second)
         }
     }
 
     fun didReceiveVerifyResponse(peerID: String, payload: ByteArray) {
         scope.launch {
-            val resp = VerificationService.parseVerifyResponse(payload) ?: return@launch
-            val pending = pendingQRVerifications[peerID] ?: return@launch
-            if (!resp.noiseKeyHex.equals(pending.noiseKeyHex, ignoreCase = true)) return@launch
-            if (!resp.nonceA.contentEquals(pending.nonceA)) return@launch
+            val activeFp = meshService.getPeerFingerprint(peerID)
+            when (
+                val outcome = verificationSession.onReceiveResponse(
+                    peerId = peerID,
+                    payload = payload,
+                    activeSessionFingerprint = activeFp,
+                    nowMs = nowMsU64()
+                )
+            ) {
+                ReceiveResponseOutcome.Ignored,
+                ReceiveResponseOutcome.RejectedSessionFingerprintMismatch -> {
+                    refreshUnsentPendingState()
+                    return@launch
+                }
+                is ReceiveResponseOutcome.Verified -> {
+                    refreshUnsentPendingState()
+                    val fp = outcome.fingerprint
+                    identityManager.setVerifiedFingerprint(fp, true)
+                    val current = _verifiedFingerprints.value.toMutableSet()
+                    current.add(fp)
+                    _verifiedFingerprints.value = current
 
-            val ok = VerificationService.verifyResponseSignature(
-                noiseKeyHex = resp.noiseKeyHex,
-                nonceA = resp.nonceA,
-                signature = resp.signature,
-                signerPublicKeyHex = pending.signKeyHex
-            )
-            if (!ok) return@launch
+                    val name = resolvePeerDisplayNameForFingerprint(peerID)
+                    knownPeerName(peerID)?.let { identityManager.cacheFingerprintNickname(fp, it) }
+                    val noiseKeyHex = try {
+                        meshService.getPeerInfo(peerID)?.noisePublicKey?.hexEncodedString()
+                    } catch (_: Exception) {
+                        null
+                    } ?: outcome.noiseKeyHex
+                    identityManager.cachePeerNoiseKey(peerID, noiseKeyHex)
+                    identityManager.cacheNoiseFingerprint(noiseKeyHex, fp)
+                    addVerificationSystemMessage(peerID, context.getString(R.string.verify_success_system_message, name))
+                    sendVerificationNotification(context.getString(R.string.verify_success_title), context.getString(R.string.verify_success_body, name), peerID)
 
-            pendingQRVerifications.remove(peerID)
-            refreshUnsentPendingState()
-            val fp = meshService.getPeerFingerprint(peerID) ?: return@launch
-            identityManager.setVerifiedFingerprint(fp, true)
-            val current = _verifiedFingerprints.value.toMutableSet()
-            current.add(fp)
-            _verifiedFingerprints.value = current
-
-            val name = resolvePeerDisplayNameForFingerprint(peerID)
-            knownPeerName(peerID)?.let { identityManager.cacheFingerprintNickname(fp, it) }
-            val noiseKeyHex = try {
-                meshService.getPeerInfo(peerID)?.noisePublicKey?.hexEncodedString()
-            } catch (_: Exception) {
-                null
-            }
-            if (noiseKeyHex != null) {
-                identityManager.cachePeerNoiseKey(peerID, noiseKeyHex)
-                identityManager.cacheNoiseFingerprint(noiseKeyHex, fp)
-            }
-            addVerificationSystemMessage(peerID, context.getString(R.string.verify_success_system_message, name))
-            sendVerificationNotification(context.getString(R.string.verify_success_title), context.getString(R.string.verify_success_body, name), peerID)
-
-            val lastChallenge = lastInboundVerifyChallengeAt[fp] ?: 0L
-            if (System.currentTimeMillis() - lastChallenge < 600_000L) {
-                val lastToast = lastMutualToastAt[fp] ?: 0L
-                if (System.currentTimeMillis() - lastToast > 60_000L) {
-                    lastMutualToastAt[fp] = System.currentTimeMillis()
-                    val body = context.getString(R.string.verify_mutual_match_body, name)
-                    addVerificationSystemMessage(peerID, context.getString(R.string.verify_mutual_system_message, name))
-                    sendVerificationNotification(context.getString(R.string.verify_mutual_match_title), body, peerID)
+                    if (outcome.notifyMutual) {
+                        val body = context.getString(R.string.verify_mutual_match_body, name)
+                        addVerificationSystemMessage(peerID, context.getString(R.string.verify_mutual_system_message, name))
+                        sendVerificationNotification(context.getString(R.string.verify_mutual_match_title), body, peerID)
+                    }
                 }
             }
         }
@@ -372,40 +402,6 @@ class VerificationHandler(
         return fingerprintFromNoiseBytes(bytes)
     }
 
-    fun fingerprintFromNoiseBytes(bytes: ByteArray): String {
-        val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
-        return hash.hexEncodedString()
-    }
-
-    private data class PendingVerification(
-        val noiseKeyHex: String,
-        val signKeyHex: String,
-        val nonceA: ByteArray,
-        val startedAtMs: Long,
-        val sent: Boolean
-    ) {
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (javaClass != other?.javaClass) return false
-
-            other as PendingVerification
-
-            if (startedAtMs != other.startedAtMs) return false
-            if (sent != other.sent) return false
-            if (noiseKeyHex != other.noiseKeyHex) return false
-            if (signKeyHex != other.signKeyHex) return false
-            if (!nonceA.contentEquals(other.nonceA)) return false
-
-            return true
-        }
-
-        override fun hashCode(): Int {
-            var result = startedAtMs.hashCode()
-            result = 31 * result + sent.hashCode()
-            result = 31 * result + noiseKeyHex.hashCode()
-            result = 31 * result + signKeyHex.hashCode()
-            result = 31 * result + nonceA.contentHashCode()
-            return result
-        }
-    }
+    fun fingerprintFromNoiseBytes(bytes: ByteArray): String =
+        publicKeyFingerprintHex(bytes)
 }

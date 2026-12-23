@@ -297,6 +297,14 @@ class ChatSessionStartup @Inject constructor(
             state.setPeerDirect(directMap)
         } catch (_: Exception) { }
 
+        val currentPeerSet = currentPeers.toSet()
+        prevStates.keys.forEach { prevPeerID ->
+            if (prevPeerID !in currentPeerSet) {
+                verificationHandler.onPeerDisconnected(prevPeerID)
+            }
+        }
+        verificationHandler.pruneExpiredVerifications()
+
         currentPeers.forEach { peerID ->
             if (sessionStateForPeer(peerID) is NoiseSession.NoiseSessionState.Established) {
                 verificationHandler.sendPendingVerificationIfNeeded(peerID)
