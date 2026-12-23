@@ -546,11 +546,16 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             MeshBridgeTraffic.handler?.onVerifiedAnnouncement(peerID, announcement)
         } catch (_: Exception) { }
 
-        // Update mesh graph from gossip neighbors (only if TLV present)
+        // Update mesh graph from verified announcement (TLV 0x04 directNeighbors + TLV 0x05 v2 capability)
         try {
-            val neighborsOrNull = com.bitchat.android.services.meshgraph.GossipTLV.decodeNeighborsFromAnnouncementPayload(packet.payload)
             com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
-                .updateFromAnnouncement(peerID, nickname, neighborsOrNull, packet.timestamp)
+                .updateFromAnnouncement(
+                    originPeerID = peerID,
+                    originNickname = nickname,
+                    neighborsOrNull = announcement.directNeighbors,
+                    timestamp = packet.timestamp,
+                    hasCapabilitiesTlv = announcement.capabilities != null
+                )
         } catch (_: Exception) { }
 
         Log.d(TAG, "Verified announce from $peerID ($nickname)")

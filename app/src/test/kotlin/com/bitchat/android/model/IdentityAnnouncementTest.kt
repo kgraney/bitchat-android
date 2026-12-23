@@ -103,4 +103,52 @@ class IdentityAnnouncementTest {
             PeerCapabilities.LOCAL_SUPPORTED.rawValue
         )
     }
+
+    @Test
+    fun `directNeighbors TLV 0x04 round-trips, deduplicates case-insensitively, and caps at 10`() {
+        val rawNeighbors = listOf(
+            "0123456789abcdef",
+            "AABBCCDDEEFF0011",
+            "aabbccddeeff0011", // case-insensitive duplicate
+            "0011223344556677",
+            "1111111111111111",
+            "2222222222222222",
+            "3333333333333333",
+            "4444444444444444",
+            "5555555555555555",
+            "6666666666666666",
+            "7777777777777777",
+            "8888888888888888",
+            "9999999999999999"
+        )
+        val encoded = IdentityAnnouncement.forLocalPeer(
+            nickname = nickname,
+            noisePublicKey = noiseKey,
+            signingPublicKey = signingKey,
+            directNeighbors = rawNeighbors
+        ).encode()!!
+
+        val decoded = IdentityAnnouncement.decode(encoded)!!
+        assertEquals(
+            listOf(
+                "0123456789abcdef",
+                "aabbccddeeff0011",
+                "0011223344556677",
+                "1111111111111111",
+                "2222222222222222",
+                "3333333333333333",
+                "4444444444444444",
+                "5555555555555555",
+                "6666666666666666",
+                "7777777777777777"
+            ),
+            decoded.directNeighbors
+        )
+        assertTrue(decoded.unknownTLVs.isEmpty())
+
+        val withoutNeighbors = IdentityAnnouncement.decode(
+            IdentityAnnouncement(nickname, noiseKey, signingKey).encode()!!
+        )!!
+        assertNull(withoutNeighbors.directNeighbors)
+    }
 }

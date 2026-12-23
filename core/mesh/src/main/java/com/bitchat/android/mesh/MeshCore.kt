@@ -1120,14 +1120,12 @@ class MeshCore(
     }
 
     private fun buildAnnouncementPayload(announcement: IdentityAnnouncement, nickname: String): ByteArray? {
-        var tlvPayload = announcement.encode() ?: return null
         val directPeersForGossip = getDirectPeerIDsForGossip()
+        val withNeighbors = announcement.copy(directNeighbors = directPeersForGossip.ifEmpty { null })
+        val tlvPayload = withNeighbors.encode() ?: return null
         try {
-            if (directPeersForGossip.isNotEmpty()) {
-                tlvPayload += com.bitchat.android.services.meshgraph.GossipTLV.encodeNeighbors(directPeersForGossip)
-            }
             com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
-                .updateFromAnnouncement(myPeerID, nickname, directPeersForGossip, System.currentTimeMillis().toULong())
+                .updateLocalNeighbors(myPeerID, nickname, directPeersForGossip)
         } catch (_: Exception) { }
         return tlvPayload
     }
@@ -1302,17 +1300,13 @@ class MeshCore(
         return try {
             val recipient = packet.recipientID
             if (recipient != null && !recipient.contentEquals(SpecialRecipients.BROADCAST)) {
-                val destination = recipient.toHexString()
-                val path = com.bitchat.android.services.meshgraph.RoutePlanner.shortestPath(
-                    myPeerID,
-                    destination
+                val hops = com.bitchat.android.services.meshgraph.RoutePlanner.planSourceRouteForPacket(
+                    packet = packet,
+                    localPeerID = myPeerID,
+                    directlyConnectedPeers = getDirectPeerIDsForGossip()
                 )
-                if (path != null && path.size >= 3) {
-                    val intermediates = path.subList(1, path.size - 1)
-                    packet.copy(
-                        route = intermediates.map { MeshPacketUtils.hexStringToByteArray(it) },
-                        version = 2u
-                    )
+                if (!hops.isNullOrEmpty()) {
+                    packet.copy(route = hops, version = 2u)
                 } else {
                     packet.copy(route = null)
                 }

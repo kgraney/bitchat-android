@@ -208,6 +208,12 @@ class PacketProcessor(
             // so it must never prove mesh peer liveness.
             if (messageType != MessageType.NOSTR_CARRIER) {
                 delegate?.updatePeerLastSeen(peerID)
+                if (packet.version >= 2u.toUByte()) {
+                    try {
+                        com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
+                            .markV2Capable(peerID)
+                    } catch (_: Exception) { }
+                }
             }
             
             // CENTRALIZED RELAY LOGIC: Handle relay decisions for all packets not addressed to us

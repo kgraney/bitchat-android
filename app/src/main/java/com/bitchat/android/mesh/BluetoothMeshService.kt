@@ -1598,32 +1598,26 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 return@launch
             }
             
-            // Create iOS-compatible IdentityAnnouncement with TLV encoding
+            val directPeers = try { getDirectPeerIDsForGossip() } catch (_: Exception) { emptyList() }
+            // Create iOS-compatible IdentityAnnouncement with TLV encoding (including TLV 0x04 directNeighbors)
             val announcement = IdentityAnnouncement.forLocalPeer(
                 nickname = nickname,
                 noisePublicKey = staticKey,
                 signingPublicKey = signingKey,
                 capabilities = MeshBridgeTraffic.effectiveCapabilities(PeerCapabilities.LOCAL_SUPPORTED),
-                bridgeGeohash = MeshBridgeTraffic.handler?.advertisedBridgeCell()
+                bridgeGeohash = MeshBridgeTraffic.handler?.advertisedBridgeCell(),
+                directNeighbors = directPeers.ifEmpty { null }
             )
-            var tlvPayload = announcement.encode()
+            val tlvPayload = announcement.encode()
             if (tlvPayload == null) {
                 Log.e(TAG, "Failed to encode announcement as TLV")
                 return@launch
             }
 
-            // Append gossip TLV containing up to 10 direct neighbors (compact IDs)
+            // Always update our own node in the mesh graph with the neighbor list we used
             try {
-                val directPeers = getDirectPeerIDsForGossip()
-                if (directPeers.isNotEmpty()) {
-                    val gossip = com.bitchat.android.services.meshgraph.GossipTLV.encodeNeighbors(directPeers)
-                    tlvPayload = tlvPayload + gossip
-                }
-                // Always update our own node in the mesh graph with the neighbor list we used
-                try {
-                    com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
-                        .updateFromAnnouncement(myPeerID, nickname, directPeers, System.currentTimeMillis().toULong())
-                } catch (_: Exception) { }
+                com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
+                    .updateLocalNeighbors(myPeerID, nickname, directPeers)
             } catch (_: Exception) { }
             
             val announcePacket = BitchatPacket(
@@ -1666,32 +1660,26 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             return
         }
         
-        // Create iOS-compatible IdentityAnnouncement with TLV encoding
+        val directPeers = try { getDirectPeerIDsForGossip() } catch (_: Exception) { emptyList() }
+        // Create iOS-compatible IdentityAnnouncement with TLV encoding (including TLV 0x04 directNeighbors)
         val announcement = IdentityAnnouncement.forLocalPeer(
             nickname = nickname,
             noisePublicKey = staticKey,
             signingPublicKey = signingKey,
             capabilities = MeshBridgeTraffic.effectiveCapabilities(PeerCapabilities.LOCAL_SUPPORTED),
-            bridgeGeohash = MeshBridgeTraffic.handler?.advertisedBridgeCell()
+            bridgeGeohash = MeshBridgeTraffic.handler?.advertisedBridgeCell(),
+            directNeighbors = directPeers.ifEmpty { null }
         )
-        var tlvPayload = announcement.encode()
+        val tlvPayload = announcement.encode()
         if (tlvPayload == null) {
             Log.e(TAG, "Failed to encode peer announcement as TLV")
             return
         }
 
-        // Append gossip TLV containing up to 10 direct neighbors (compact IDs)
+        // Always update our own node in the mesh graph with the neighbor list we used
         try {
-            val directPeers = getDirectPeerIDsForGossip()
-            if (directPeers.isNotEmpty()) {
-                val gossip = com.bitchat.android.services.meshgraph.GossipTLV.encodeNeighbors(directPeers)
-                tlvPayload = tlvPayload + gossip
-            }
-            // Always update our own node in the mesh graph with the neighbor list we used
-            try {
-                com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
-                    .updateFromAnnouncement(myPeerID, nickname, directPeers, System.currentTimeMillis().toULong())
-            } catch (_: Exception) { }
+            com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
+                .updateLocalNeighbors(myPeerID, nickname, directPeers)
         } catch (_: Exception) { }
         
         val packet = BitchatPacket(
@@ -1907,17 +1895,13 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         return try {
             val recipient = packet.recipientID
             if (recipient != null && !recipient.contentEquals(SpecialRecipients.BROADCAST)) {
-                val destination = recipient.toHexString()
-                val path = com.bitchat.android.services.meshgraph.RoutePlanner.shortestPath(
-                    myPeerID,
-                    destination
+                val hops = com.bitchat.android.services.meshgraph.RoutePlanner.planSourceRouteForPacket(
+                    packet = packet,
+                    localPeerID = myPeerID,
+                    directlyConnectedPeers = getDirectPeerIDsForGossip()
                 )
-                if (path != null && path.size >= 3) {
-                    val intermediates = path.subList(1, path.size - 1)
-                    packet.copy(
-                        route = intermediates.map(::hexStringToByteArray),
-                        version = 2u
-                    )
+                if (!hops.isNullOrEmpty()) {
+                    packet.copy(route = hops, version = 2u)
                 } else {
                     packet.copy(route = null)
                 }

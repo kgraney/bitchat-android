@@ -1,5 +1,7 @@
 package com.bitchat.android.services.meshgraph
 
+import com.bitchat.android.protocol.BinaryProtocol
+import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.util.toHexString
 import com.bitchat.core.MeshTopologyGraph
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,18 +11,19 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Maintains an internal graph of the mesh based on gossip, backed by shared Rust
  * `bitchat-core` (`MeshTopologyGraph`, formally verified with TLA+/TLC and Kani).
- * Nodes are peers (peerID), edges are direct connections.
+ *
+ * Uses `MeshTopologyGraph.withDefaults()` (60 s entry TTL, 30 s route-failure cooldown,
+ * v2-capability tracking, and 4-hop source-route origination gates per `SOURCE_ROUTING.md` §8).
  */
 class MeshGraphService private constructor() {
     data class GraphNode(val peerID: String, val nickname: String?)
     data class GraphEdge(val a: String, val b: String, val isConfirmed: Boolean, val confirmedBy: String? = null)
     data class GraphSnapshot(val nodes: List<GraphNode>, val edges: List<GraphEdge>)
 
-    // Unbounded TTL inside MeshTopologyGraph because Android drives peer expiry explicitly via removePeer().
-    private val coreGraph = MeshTopologyGraph(
-        entryTtlMs = ULong.MAX_VALUE / 2uL,
-        failureCooldownMs = 30_000uL
-    )
+    private val coreGraph = MeshTopologyGraph.withDefaults()
+
+    // Injectable wall clock for deterministic TTL and failure-cooldown unit tests.
+    internal var clockMs: () -> Long = { System.currentTimeMillis() }
 
     // Bidirectional mapping so both canonical 16-char lowercase hex peer IDs and synthetic test IDs
     // (e.g. "PeerA", "a") round-trip losslessly through the 8-byte Rust peer ID representation.
@@ -39,7 +42,8 @@ class MeshGraphService private constructor() {
         originPeerID: String,
         originNickname: String?,
         neighborsOrNull: List<String>?,
-        timestamp: ULong
+        timestamp: ULong,
+        hasCapabilitiesTlv: Boolean = false
     ) {
         synchronized(this) {
             val originBytes = internPeerId(originPeerID)
@@ -52,7 +56,7 @@ class MeshGraphService private constructor() {
                 origin = originBytes,
                 nickname = originNickname,
                 neighbors = neighborBytes,
-                hasCapabilitiesTlv = true,
+                hasCapabilitiesTlv = hasCapabilitiesTlv,
                 packetTimestampMs = timestamp,
                 nowMs = nowMsU64()
             )
@@ -60,6 +64,73 @@ class MeshGraphService private constructor() {
                 publishSnapshot()
             }
         }
+    }
+
+    /**
+     * Update our local node's direct neighbor list using `MeshTopologyGraph.updateLocalNeighbors`,
+     * protecting the local root from eviction under remote announcement floods and recording
+     * local v2 capability.
+     */
+    fun updateLocalNeighbors(
+        localPeerID: String,
+        localNickname: String?,
+        neighbors: List<String>
+    ) {
+        synchronized(this) {
+            val now = nowMsU64()
+            val localBytes = internPeerId(localPeerID)
+            val neighborBytes = neighbors.map { internPeerId(it) }
+            val nickChanged = if (localNickname != null) {
+                coreGraph.updateFromAnnouncement(
+                    origin = localBytes,
+                    nickname = localNickname,
+                    neighbors = null,
+                    hasCapabilitiesTlv = true,
+                    packetTimestampMs = now,
+                    nowMs = now
+                )
+            } else {
+                false
+            }
+            coreGraph.markV2Capable(localBytes, now)
+            val neighborsChanged = coreGraph.updateLocalNeighbors(
+                localPeerId = localBytes,
+                neighbors = neighborBytes,
+                nowMs = now
+            )
+            if (nickChanged || neighborsChanged) {
+                publishSnapshot()
+            }
+        }
+    }
+
+    /** Record that [peerID] authenticated a v2 packet or capabilities TLV. */
+    fun markV2Capable(peerID: String) {
+        synchronized(this) {
+            coreGraph.markV2Capable(internPeerId(peerID), nowMsU64())
+        }
+    }
+
+    fun isV2Capable(peerID: String): Boolean = synchronized(this) {
+        val bytes = lookupPeerId(peerID) ?: return false
+        coreGraph.isV2Capable(bytes, nowMsU64())
+    }
+
+    /** Record a route failure so source-route origination backs off to flooding for 30 s. */
+    fun recordRouteFailure(fromPeerID: String, toPeerID: String) {
+        synchronized(this) {
+            coreGraph.recordRouteFailure(
+                fromPeer = internPeerId(fromPeerID),
+                toPeer = internPeerId(toPeerID),
+                nowMs = nowMsU64()
+            )
+        }
+    }
+
+    fun hasRecentRouteFailure(fromPeerID: String, toPeerID: String): Boolean = synchronized(this) {
+        val fromBytes = lookupPeerId(fromPeerID) ?: return false
+        val toBytes = lookupPeerId(toPeerID) ?: return false
+        coreGraph.hasRecentRouteFailure(fromBytes, toBytes, nowMsU64())
     }
 
     fun updateNickname(peerID: String, nickname: String?) {
@@ -96,7 +167,11 @@ class MeshGraphService private constructor() {
     /**
      * Compute shortest confirmed bidirectional path `[src, ..., dst]` via `bitchat-core`.
      */
-    internal fun shortestPath(src: String, dst: String): List<String>? {
+    internal fun shortestPath(
+        src: String,
+        dst: String,
+        requireV2Capable: Boolean = false
+    ): List<String>? {
         if (src == dst) return listOf(src)
         synchronized(this) {
             val srcBytes = lookupPeerId(src) ?: return null
@@ -108,8 +183,8 @@ class MeshGraphService private constructor() {
             val intermediateHops = coreGraph.findSourceRoute(
                 fromPeer = srcBytes,
                 toPeer = dstBytes,
-                maxIntermediateHops = 64u,
-                requireV2Capable = false,
+                maxIntermediateHops = MAX_SOURCE_ROUTE_INTERMEDIATE_HOPS,
+                requireV2Capable = requireV2Capable,
                 nowMs = now
             ) ?: return null
             val path = ArrayList<String>(intermediateHops.size + 2)
@@ -120,6 +195,30 @@ class MeshGraphService private constructor() {
             path.add(dst)
             return path
         }
+    }
+
+    /**
+     * Evaluate all source-route origination gates (Gates 0–6 of `SOURCE_ROUTING.md` §8) via
+     * `bitchat-core`'s `MeshTopologyGraph.planSourceRouteForPacket`:
+     * - locally authored, unicast, `ttl > 1`, not already routed, not raw `FRAGMENT`
+     * - recipient not directly connected
+     * - confirmed bidirectional path of `<= 4` intermediate hops where every intermediate hop
+     *   and destination is verified v2-capable
+     * - no recent 30 s route-failure cooldown
+     */
+    internal fun planSourceRouteForPacket(
+        packet: BitchatPacket,
+        localPeerID: String,
+        directlyConnectedPeers: List<String>
+    ): List<ByteArray>? = synchronized(this) {
+        val localBytes = internPeerId(localPeerID)
+        val directBytes = directlyConnectedPeers.map(::internPeerId)
+        coreGraph.planSourceRouteForPacket(
+            packet = BinaryProtocol.toCorePacket(packet),
+            localPeerId = localBytes,
+            directlyConnectedPeers = directBytes,
+            nowMs = nowMsU64()
+        )
     }
 
     private fun publishSnapshot() {
@@ -181,9 +280,11 @@ class MeshGraphService private constructor() {
         return out
     }
 
-    private fun nowMsU64(): ULong = System.currentTimeMillis().coerceAtLeast(0L).toULong()
+    private fun nowMsU64(): ULong = clockMs().coerceAtLeast(0L).toULong()
 
     companion object {
+        private const val MAX_SOURCE_ROUTE_INTERMEDIATE_HOPS = 4u
+
         @Volatile private var INSTANCE: MeshGraphService? = null
         fun getInstance(): MeshGraphService = INSTANCE ?: synchronized(this) {
             INSTANCE ?: MeshGraphService().also { INSTANCE = it }

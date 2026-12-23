@@ -119,9 +119,22 @@ class PacketRelayManager(private val myPeerID: String) {
                 } ?: false
                 if (success) {
                     Log.i(TAG, "📦 Source-route relay: ${peerID.take(8)} -> ${nextHopIdHex.take(8)} (type ${packet.type}, TTL ${relayPacket.ttl})")
-                } else if (decision.fallbackFlood && relayEnabled) {
-                    Log.w(TAG, "Source-route next hop ${nextHopIdHex.take(8)} not directly connected; falling back to broadcast")
-                    relayPacket(RoutedPacket(relayPacket, peerID, routed.relayAddress))
+                } else {
+                    try {
+                        val graph = com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
+                        graph.recordRouteFailure(myPeerID, nextHopIdHex)
+                        packet.recipientID?.let { rec ->
+                            if (!rec.contentEquals(SpecialRecipients.BROADCAST)) {
+                                val recHex = rec.toHexString()
+                                graph.recordRouteFailure(myPeerID, recHex)
+                                graph.recordRouteFailure(packet.senderID.toHexString(), recHex)
+                            }
+                        }
+                    } catch (_: Exception) { }
+                    if (decision.fallbackFlood && relayEnabled) {
+                        Log.w(TAG, "Source-route next hop ${nextHopIdHex.take(8)} not directly connected; falling back to broadcast")
+                        relayPacket(RoutedPacket(relayPacket, peerID, routed.relayAddress))
+                    }
                 }
             }
 
