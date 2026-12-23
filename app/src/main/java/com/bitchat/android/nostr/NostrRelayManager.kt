@@ -7,6 +7,9 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import com.bitchat.android.geohash.LiveLocationPrivacyGate
 import com.bitchat.android.net.ArtiTorManager
+import com.bitchat.core.RelayEventAdmissionFfi
+import com.bitchat.core.RelayInboundAdmissionGate
+import com.bitchat.core.nostrClosedShouldKeepSubscription
 import com.bitchat.core.nostrDefaultDmRelays
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,7 +17,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import com.google.gson.JsonParser
 import kotlinx.coroutines.*
 import okhttp3.*
 import java.util.UUID
@@ -179,8 +181,8 @@ class NostrRelayManager internal constructor(
         val onEose: (() -> Unit)? = null
     )
     
-    // Event deduplication system
-    private val eventDeduplicator = NostrEventDeduplicator.getInstance()
+    // Verify-before-dedup inbound admission gate & per-relay forged-signature quarantine (bitchat-core).
+    private val admissionGate = RelayInboundAdmissionGate.withDefaults()
     
     // Bounded per-relay delivery queue for reconnect reliability.
     private val messageQueue = NostrPendingEventQueue(MAX_QUEUED_EVENTS, monotonicClockMs)
@@ -297,8 +299,6 @@ class NostrRelayManager internal constructor(
     // WebSocket factory, resolved per connection (via provider to honor Tor)
     private val httpClient: WebSocket.Factory
         get() = webSocketFactory()
-
-    private val gson by lazy { NostrRequest.createGson() }
     
     private data class OwnerRelayLease(
         val relayUrls: Set<String>,
@@ -855,7 +855,7 @@ class NostrRelayManager internal constructor(
             val webSocket = connections[relayUrl] ?: return@forEach
             for (subscriptionId in relaySubscriptionIds) {
                 val request = NostrRequest.Close(subscriptionId)
-                val message = gson.toJson(request, NostrRequest::class.java)
+                val message = NostrRequest.toJson(request)
                 val closeQueued = runCatching { sendOnCurrentRoute(relayUrl, webSocket, message) }
                     .getOrDefault(false)
                 if (!closeQueued) {
@@ -1391,7 +1391,7 @@ class NostrRelayManager internal constructor(
         if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) return
         if (!activeSubscriptions.containsKey(subscriptionInfo.id)) return
         val request = NostrRequest.Subscribe(subscriptionInfo.id, listOf(subscriptionInfo.filter))
-        val message = gson.toJson(request, NostrRequest::class.java)
+        val message = NostrRequest.toJson(request)
 
         scope.launch {
             if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) return@launch
@@ -1433,9 +1433,8 @@ class NostrRelayManager internal constructor(
                                     }
                                     if (removed) {
                                         runCatching {
-                                            val closeMessage = gson.toJson(
-                                                NostrRequest.Close(subscriptionInfo.id),
-                                                NostrRequest::class.java
+                                            val closeMessage = NostrRequest.toJson(
+                                                NostrRequest.Close(subscriptionInfo.id)
                                             )
                                             webSocket.send(closeMessage)
                                         }
@@ -1480,7 +1479,7 @@ class NostrRelayManager internal constructor(
         }
 
         val request = NostrRequest.Close(id)
-        val message = gson.toJson(request, NostrRequest::class.java)
+        val message = NostrRequest.toJson(request)
         
         scope.launch {
             if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) {
@@ -1665,7 +1664,7 @@ class NostrRelayManager internal constructor(
             try {
                 val wantedConnected = desiredConnected.get() || panicReconnectWithheld.get()
                 clearAllSubscriptions()
-                clearDeduplicationCache()
+                admissionGate.clearAll()
                 clearPendingGiftWraps()
                 disconnect()
                 forgetSessionRelays()
@@ -1714,15 +1713,26 @@ class NostrRelayManager internal constructor(
      * Get event deduplication statistics
      */
     fun getDeduplicationStats(): DeduplicationStats {
-        return eventDeduplicator.getStats()
+        val stats = admissionGate.dedupStats()
+        return DeduplicationStats(
+            capacity = stats.capacity.toInt(),
+            currentSize = stats.currentSize.toInt(),
+            totalChecks = stats.totalChecks.toLong(),
+            duplicateCount = stats.duplicateCount.toLong(),
+            evictionCount = stats.evictionCount.toLong(),
+            hitRate = stats.hitRate
+        )
     }
     
     /**
      * Clear the event deduplication cache (useful for testing or debugging)
      */
     fun clearDeduplicationCache() {
-        eventDeduplicator.clear()
+        admissionGate.clearDedup()
     }
+
+    internal fun isRelayQuarantined(relayUrl: String): Boolean =
+        admissionGate.isQuarantined(relayUrl, monotonicClockMs().coerceAtLeast(0L).toULong())
     
     /**
      * Get the count of active subscriptions
@@ -1858,6 +1868,11 @@ class NostrRelayManager internal constructor(
         if (connections.containsKey(urlString)) {
             return
         }
+        val nowMonoMs = monotonicClockMs().coerceAtLeast(0L).toULong()
+        if (admissionGate.isQuarantined(urlString, nowMonoMs)) {
+            Log.w(TAG, "Skipping connection to quarantined relay")
+            return
+        }
 
         // When Tor mode is enabled but Arti is still bootstrapping, wait for the SOCKS route
         // instead of hammering an unbound localhost port and triggering failing reconnect storms.
@@ -1925,7 +1940,7 @@ class NostrRelayManager internal constructor(
         if (deliveryGuard?.invoke() == false) return false
         return try {
             val request = NostrRequest.Event(event)
-            val message = gson.toJson(request, NostrRequest::class.java)
+            val message = NostrRequest.toJson(request)
 
             var success = false
             runNetworkAction(liveLocationToken) {
@@ -1954,13 +1969,7 @@ class NostrRelayManager internal constructor(
 
     private fun handleMessage(message: String, relayUrl: String) {
         try {
-            val jsonElement = JsonParser.parseString(message)
-            if (!jsonElement.isJsonArray) {
-                Log.w(TAG, "Received non-array message from relay")
-                return
-            }
-            
-            val response = NostrResponse.fromJsonArray(jsonElement.asJsonArray)
+            val response = NostrResponse.fromRawJson(message)
             
             when (response) {
                 is NostrResponse.Event -> {
@@ -1971,38 +1980,49 @@ class NostrRelayManager internal constructor(
                         }
                     }
                     
-                    // CLIENT-SIDE FILTER ENFORCEMENT: Ensure this event matches the subscription's filter
                     val subscriptionInfo = activeSubscriptions[response.subscriptionId]
                         ?: return
                     if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) return
-                    subscriptionInfo.let { subInfo ->
-                        val matches = try { subInfo.filter.matches(response.event) } catch (e: Exception) { true }
-                        if (!matches) {
-                            // Do NOT call deduplicator here to allow the correct subscription to process it later
-                            return
-                        }
-                    }
 
-                    if (subscriptionInfo.observeOnly) {
-                        messageHandlers[response.subscriptionId]?.invoke(response.event)
-                        return
-                    }
-
-                    // DEDUPLICATION: Check if we've already processed this event
-                    eventDeduplicator.processEvent(response.event) { event ->
-                        // Call handler for new events only
-                        val handler = messageHandlers[response.subscriptionId]
-                        if (handler != null) {
-                            scope.launch(Dispatchers.Main) {
-                                if (isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) {
-                                    handler(event)
-                                }
+                    val nowMonoMs = monotonicClockMs().coerceAtLeast(0L).toULong()
+                    val decision = admissionGate.admitEvent(
+                        relayKey = relayUrl,
+                        event = response.event.toCoreEvent(),
+                        filter = subscriptionInfo.filter.toCore(),
+                        allowedRelays = subscriptionInfo.targetRelayUrls?.toList(),
+                        observeOnly = subscriptionInfo.observeOnly,
+                        nowMs = nowMonoMs
+                    )
+                    when (decision) {
+                        is RelayEventAdmissionFfi.Admit -> {
+                            if (subscriptionInfo.observeOnly) {
+                                messageHandlers[response.subscriptionId]?.invoke(response.event)
+                                return
                             }
-                        } else {
-                            Log.w(TAG, "⚠️ No handler for Nostr subscription")
+                            val handler = messageHandlers[response.subscriptionId]
+                            if (handler != null) {
+                                scope.launch(Dispatchers.Main) {
+                                    if (isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) {
+                                        handler(response.event)
+                                    }
+                                }
+                            } else {
+                                Log.w(TAG, "⚠️ No handler for Nostr subscription")
+                            }
                         }
+                        is RelayEventAdmissionFfi.InvalidSignature -> {
+                            Log.w(
+                                TAG,
+                                "Dropped forged Nostr event before dedup (strikes=${decision.strikeCount}, quarantined=${decision.quarantined})"
+                            )
+                            if (decision.quarantined) {
+                                quarantineRelaySocket(relayUrl, decision.cooldownMs.toLong())
+                            }
+                        }
+                        RelayEventAdmissionFfi.Duplicate,
+                        RelayEventAdmissionFfi.RejectFilterMismatch,
+                        RelayEventAdmissionFfi.RejectScopeMismatch -> Unit
                     }
-
                 }
 
                 is NostrResponse.EndOfStoredEvents -> {
@@ -2031,10 +2051,7 @@ class NostrRelayManager internal constructor(
                 }
 
                 is NostrResponse.Closed -> {
-                    val isTerminalRejection =
-                        response.message.startsWith("auth-required:", ignoreCase = true) ||
-                            response.message.startsWith("restricted:", ignoreCase = true)
-                    if (!isTerminalRejection) {
+                    if (!nostrClosedShouldKeepSubscription(response.message)) {
                         subscriptions.computeIfPresent(relayUrl) { _, set -> set - response.subscriptionId }
                     }
                     Log.w(TAG, "Relay closed subscription: ${response.message.ifBlank { "no reason" }}")
@@ -2051,6 +2068,23 @@ class NostrRelayManager internal constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse relay message")
         }
+    }
+
+    private fun quarantineRelaySocket(relayUrl: String, cooldownMs: Long) {
+        val liveToken = liveLocationRelayTokens[relayUrl]
+        reconnectJobs.remove(relayUrl)?.cancel()
+        val socket = connections.remove(relayUrl)
+        if (socket != null) {
+            socketRoutes.remove(socket)
+            socket.close(1008, "Quarantined: forged event signatures")
+        }
+        subscriptions.remove(relayUrl)
+        publishConfirmations.onRelayGone(relayUrl)
+        handleCurrentDisconnection(
+            relayUrl = relayUrl,
+            error = IllegalStateException("Relay quarantined for forged signatures (${cooldownMs}ms)"),
+            liveLocationToken = liveToken
+        )
     }
     
     private fun handleDisconnection(
@@ -2083,6 +2117,7 @@ class NostrRelayManager internal constructor(
     ) {
         val nowWall = System.currentTimeMillis()
         val nowMono = monotonicClockMs()
+        admissionGate.onDisconnected(relayUrl, nowMono.coerceAtLeast(0L).toULong())
         // Only treat a connection as stable if it was ACTUALLY open right before this disconnect
         // AND stayed open for at least STABLE_CONNECTION_RESET_MS on a monotonic clock. A relay
         // that never opened (or closed quickly) must continue backing off instead of resetting.
@@ -2121,6 +2156,12 @@ class NostrRelayManager internal constructor(
             val previousAttempts = if (wasStable) 0 else relay.reconnectAttempts
             relay.reconnectAttempts = RelayReconnectPolicy.nextAttempt(previousAttempts)
             var delayMs = RelayReconnectPolicy.backoffMs(relay.reconnectAttempts)
+            val quarantineCooldownMs = admissionGate
+                .remainingCooldownMs(relayUrl, nowMono.coerceAtLeast(0L).toULong())
+                .toLong()
+            if (quarantineCooldownMs > delayMs) {
+                delayMs = quarantineCooldownMs
+            }
             val isBackground = isAppBackgrounded()
             var extendedBackgroundThrottle = false
             if (isBackground &&
@@ -2289,7 +2330,7 @@ class NostrRelayManager internal constructor(
             if (!activeSubscriptions.containsKey(subscriptionInfo.id)) return@forEach
             try {
                 val request = NostrRequest.Subscribe(subscriptionInfo.id, listOf(subscriptionInfo.filter))
-                val message = gson.toJson(request, NostrRequest::class.java)
+                val message = NostrRequest.toJson(request)
 
                 var success = false
                 runNetworkAction(subscriptionInfo.liveLocationToken) {
@@ -2315,9 +2356,8 @@ class NostrRelayManager internal constructor(
                             }
                             if (removed) {
                                 runCatching {
-                                    val closeMessage = gson.toJson(
-                                        NostrRequest.Close(subscriptionInfo.id),
-                                        NostrRequest::class.java
+                                    val closeMessage = NostrRequest.toJson(
+                                        NostrRequest.Close(subscriptionInfo.id)
                                     )
                                     webSocket.send(closeMessage)
                                 }
@@ -2357,6 +2397,7 @@ class NostrRelayManager internal constructor(
                 return
             }
             reconnectJobs.remove(relayUrl)?.cancel()
+            admissionGate.onConnected(relayUrl, monotonicClockMs().coerceAtLeast(0L).toULong())
             updateRelayStatus(relayUrl, true)
             
             // Restore all active subscriptions for this relay

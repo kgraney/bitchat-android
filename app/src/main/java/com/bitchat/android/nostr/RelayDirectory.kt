@@ -4,10 +4,14 @@ import android.app.Application
 import android.content.SharedPreferences
 import android.util.Log
 import com.bitchat.core.GeoRelayEntry as CoreGeoRelayEntry
+import com.bitchat.core.RelayDirectoryErrorFfi
 import com.bitchat.core.nostrCanonicalDirectoryRelayUrl
-import com.bitchat.core.nostrParseRelayDirectoryCsv
+import com.bitchat.core.nostrRelayDirectoryLivePolicy
+import com.bitchat.core.nostrRelayDirectoryLocalPolicy
 import com.bitchat.core.nostrSelectClosestRelays
 import com.bitchat.core.nostrSelectClosestRelaysForGeohash
+import com.bitchat.core.nostrValidateRelayDirectoryCsv
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -33,6 +37,7 @@ object RelayDirectory {
     private const val DOWNLOADED_FILE = "nostr_relays_latest.csv"
     private const val PREFS_NAME = "relay_directory_prefs"
     private const val KEY_LAST_UPDATE_MS = "last_update_ms"
+    internal const val MAX_CSV_BYTES = 512 * 1024
     private val ONE_DAY_MS = TimeUnit.DAYS.toMillis(1)
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -191,18 +196,33 @@ object RelayDirectory {
                 return false
             }
 
-            val parsed = parseCsv(FileInputStream(tmpFile))
-            if (parsed.isEmpty()) {
-                Log.w(TAG, "Downloaded relay CSV parsed to 0 entries; ignoring")
+            val csvBytes = FileInputStream(tmpFile).use { readBoundedBytes(it, MAX_CSV_BYTES) }
+            if (csvBytes == null) {
+                Log.w(TAG, "Downloaded relay CSV exceeded $MAX_CSV_BYTES byte ceiling; ignoring")
+                tmpFile.delete()
+                return false
+            }
+            val baseline = synchronized(relaysLock) { relays.toList() }
+            val parsed = validateRemoteCsv(csvBytes, baseline)
+            if (parsed.isNullOrEmpty()) {
+                Log.w(TAG, "Downloaded relay CSV failed strict anti-eclipse validation; keeping current list")
                 tmpFile.delete()
                 return false
             }
 
             val dest = getDownloadedFile(application)
-            tmpFile.inputStream().use { input ->
-                FileOutputStream(dest, false).use { output ->
-                    input.copyTo(output)
+            val stagedDest = File(dest.parentFile, "$DOWNLOADED_FILE.tmp")
+            FileOutputStream(stagedDest, false).use { output ->
+                output.write(csvBytes)
+                output.fd.sync()
+            }
+            if (!stagedDest.renameTo(dest)) {
+                stagedDest.inputStream().use { input ->
+                    FileOutputStream(dest, false).use { output ->
+                        input.copyTo(output)
+                    }
                 }
+                stagedDest.delete()
             }
             tmpFile.delete()
 
@@ -233,10 +253,26 @@ object RelayDirectory {
                     Log.w(TAG, "HTTP ${'$'}{resp.code} when fetching $url")
                     return false
                 }
-                val body = resp.body ?: return false
+                val body = resp.body
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_CSV_BYTES) {
+                    Log.w(TAG, "Relay directory response Content-Length=$contentLength exceeds $MAX_CSV_BYTES bytes")
+                    return false
+                }
                 FileOutputStream(dest).use { out ->
                     body.byteStream().use { input ->
-                        input.copyTo(out)
+                        val buffer = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_CSV_BYTES) {
+                                Log.w(TAG, "Relay directory download exceeded $MAX_CSV_BYTES bytes; aborting")
+                                return false
+                            }
+                            out.write(buffer, 0, read)
+                        }
                     }
                 }
                 true
@@ -291,10 +327,57 @@ object RelayDirectory {
     }
 
     internal fun parseCsv(input: InputStream): List<RelayInfo> {
-        val csv = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        return nostrParseRelayDirectoryCsv(csv).map {
-            RelayInfo(url = it.url, latitude = it.latitude, longitude = it.longitude)
+        val bytes = input.use { readBoundedBytes(it, MAX_CSV_BYTES) } ?: run {
+            Log.w(TAG, "Relay directory CSV exceeded $MAX_CSV_BYTES byte ceiling")
+            return emptyList()
         }
+        return try {
+            nostrValidateRelayDirectoryCsv(
+                csvBytes = bytes,
+                policy = nostrRelayDirectoryLocalPolicy(),
+                baseline = null
+            ).map {
+                RelayInfo(url = it.url, latitude = it.latitude, longitude = it.longitude)
+            }
+        } catch (e: RelayDirectoryErrorFfi) {
+            Log.w(TAG, "Rejected local relay directory CSV: $e")
+            emptyList()
+        }
+    }
+
+    internal fun validateRemoteCsv(
+        csvBytes: ByteArray,
+        baseline: List<RelayInfo>
+    ): List<RelayInfo>? {
+        val baselineCore = baseline
+            .takeIf { it.isNotEmpty() }
+            ?.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) }
+        return try {
+            nostrValidateRelayDirectoryCsv(
+                csvBytes = csvBytes,
+                policy = nostrRelayDirectoryLivePolicy(),
+                baseline = baselineCore
+            ).map {
+                RelayInfo(url = it.url, latitude = it.latitude, longitude = it.longitude)
+            }
+        } catch (e: RelayDirectoryErrorFfi) {
+            Log.w(TAG, "Rejected remote relay directory CSV: $e")
+            null
+        }
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun fileSha256Hex(file: File): String = try {

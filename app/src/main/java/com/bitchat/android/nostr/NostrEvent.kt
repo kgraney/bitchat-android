@@ -160,6 +160,16 @@ data class NostrEvent(
     }
 }
 
+internal fun com.bitchat.core.NostrEvent.toAndroidEvent(): NostrEvent = NostrEvent(
+    id = id,
+    pubkey = pubkey,
+    createdAt = createdAt.toInt(),
+    kind = kind.toInt(),
+    tags = tags,
+    content = content,
+    sig = sig
+)
+
 /**
  * Nostr event kinds
  */

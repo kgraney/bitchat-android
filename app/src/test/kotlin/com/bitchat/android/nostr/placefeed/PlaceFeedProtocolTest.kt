@@ -226,7 +226,7 @@ class PlaceFeedProtocolTest {
     }
 
     @Test
-    fun reactionTargetIsTheLastValidEventReference() {
+    fun reactionTargetIsTheFirstValidEventReference() {
         fun reaction(vararg eTags: String) = NostrEvent(
             pubkey = "c".repeat(64),
             createdAt = 1_799_990_000,
@@ -234,10 +234,9 @@ class PlaceFeedProtocolTest {
             tags = listOf(listOf("g", syntheticGeohash)) + eTags.map { listOf("e", it) },
             content = "🔥"
         )
-        // NIP-25: root first, reacted-to reply last.
-        assertEquals(sampleIdB, NostrProtocol.parseReactionTarget(reaction(sampleIdA, sampleIdB))?.targetEventID)
-        // A malformed last reference falls back to the last valid one.
-        assertEquals(sampleIdA, NostrProtocol.parseReactionTarget(reaction(sampleIdA, "not-hex"))?.targetEventID)
+        // Aligned with bitchat-core / iOS: first valid `e` tag wins, skipping malformed entries.
+        assertEquals(sampleIdA, NostrProtocol.parseReactionTarget(reaction(sampleIdA, sampleIdB))?.targetEventID)
+        assertEquals(sampleIdA, NostrProtocol.parseReactionTarget(reaction("not-hex", sampleIdA, sampleIdB))?.targetEventID)
         assertEquals(sampleIdA, NostrProtocol.parseReactionTarget(reaction(sampleIdA))?.targetEventID)
         assertNull(NostrProtocol.parseReactionTarget(reaction()))
     }
@@ -267,11 +266,13 @@ class PlaceFeedProtocolTest {
     }
 
     @Test
-    fun parseExpirationRejectsInvalidValues() {
+    fun parseExpirationHonorsFiniteTimestampsAndRejectsNonFinite() {
         assertEquals(1_800_000_000L, NostrProtocol.parseExpirationEpochSeconds("1800000000"))
-        assertNull(NostrProtocol.parseExpirationEpochSeconds("0"))
-        assertNull(NostrProtocol.parseExpirationEpochSeconds("-5"))
+        // Zero and negative values are valid past timestamps (immediately expired), not "never expires".
+        assertEquals(0L, NostrProtocol.parseExpirationEpochSeconds("0"))
+        assertEquals(-5L, NostrProtocol.parseExpirationEpochSeconds("-5"))
         assertNull(NostrProtocol.parseExpirationEpochSeconds("NaN"))
         assertNull(NostrProtocol.parseExpirationEpochSeconds("Infinity"))
+        assertNull(NostrProtocol.parseExpirationEpochSeconds(""))
     }
 }

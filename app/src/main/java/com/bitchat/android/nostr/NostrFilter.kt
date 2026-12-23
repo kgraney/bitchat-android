@@ -1,5 +1,8 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.NostrFilterRecord
+import com.bitchat.core.NostrFilterTagEntry
+import com.bitchat.core.nostrFilterMatches
 import com.google.gson.*
 import com.google.gson.annotations.SerializedName
 import java.lang.reflect.Type
@@ -232,50 +235,24 @@ data class NostrFilter(
         }
     }
     
-    /**
-     * Check if this filter matches an event
-     */
-    fun matches(event: NostrEvent): Boolean {
-        // Check IDs
-        if (ids != null && !ids.contains(event.id)) {
-            return false
-        }
-        
-        // Check authors
-        if (authors != null && !authors.contains(event.pubkey)) {
-            return false
-        }
-        
-        // Check kinds
-        if (kinds != null && !kinds.contains(event.kind)) {
-            return false
-        }
-        
-        // Check time bounds
-        if (since != null && event.createdAt < since) {
-            return false
-        }
-        
-        if (until != null && event.createdAt > until) {
-            return false
-        }
-        
-        // Nearby-note geohashes tolerate case for cross-client compatibility.
-        // Other Nostr tags retain exact names and values (for example p/P and
-        // case-sensitive address identifiers are not interchangeable).
-        if (tagFilters != null) {
-            for ((tagName, requiredValues) in tagFilters) {
-                val geohashTag = tagName.equals("g", ignoreCase = true)
-                val hasMatch = event.tags.any { tag ->
-                    tag.size > 1 && tag[0].equals(tagName, ignoreCase = geohashTag) &&
-                        requiredValues.any { it.equals(tag[1], ignoreCase = geohashTag) }
-                }
-                if (!hasMatch) return false
-            }
-        }
+    internal fun toCore(): NostrFilterRecord = NostrFilterRecord(
+        ids = ids,
+        authors = authors,
+        kinds = kinds?.map { it.toUInt() },
+        since = since?.toLong(),
+        until = until?.toLong(),
+        limit = limit?.toUInt(),
+        tagFilters = tagFilters?.entries
+            ?.sortedBy { it.key }
+            ?.map { (tag, values) -> NostrFilterTagEntry(tag = tag, values = values) }
+            ?: emptyList()
+    )
 
-        return true
-    }
+    /**
+     * Check if this filter matches an event via `bitchat-core`.
+     */
+    fun matches(event: NostrEvent): Boolean =
+        nostrFilterMatches(toCore(), event.toCoreEvent())
     
     /**
      * Get debug description

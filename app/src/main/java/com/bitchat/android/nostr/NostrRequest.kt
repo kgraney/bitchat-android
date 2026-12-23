@@ -1,5 +1,10 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.RelayInboundMessageFfi
+import com.bitchat.core.nostrEncodeClientClose
+import com.bitchat.core.nostrEncodeClientEvent
+import com.bitchat.core.nostrEncodeClientReq
+import com.bitchat.core.nostrParseRelayMessage
 import com.google.gson.*
 import java.lang.reflect.Type
 
@@ -71,10 +76,15 @@ sealed class NostrRequest {
         }
         
         /**
-         * Serialize request to JSON string
+         * Serialize request to JSON string via `bitchat-core`.
          */
-        fun toJson(request: NostrRequest): String {
-            return createGson().toJson(request)
+        fun toJson(request: NostrRequest): String = when (request) {
+            is Event -> nostrEncodeClientEvent(request.event.toCoreEvent())
+            is Subscribe -> nostrEncodeClientReq(
+                request.subscriptionId,
+                request.filters.map { it.toCore() }
+            )
+            is Close -> nostrEncodeClientClose(request.subscriptionId)
         }
     }
 }
@@ -140,112 +150,45 @@ sealed class NostrResponse {
     
     companion object {
         /**
-         * Parse JSON array response
+         * Maximum inbound relay JSON frame size admitted before parsing. Accommodates BitChat's
+         * maximum legacy `v2:` group envelope (`640 KiB`) plus NIP-01 JSON wrapper overhead while
+         * still bounding untrusted relay frames against memory exhaustion.
          */
-        fun fromJsonArray(jsonArray: JsonArray): NostrResponse {
-            return try {
-                when (val type = jsonArray[0].asString) {
-                    "EVENT" -> {
-                        if (jsonArray.size() >= 3) {
-                            val subscriptionId = jsonArray[1].asString
-                            val eventJson = jsonArray[2].asJsonObject
-                            val event = parseEventFromJson(eventJson)
-                            Event(subscriptionId, event)
-                        } else {
-                            Unknown(jsonArray.toString())
-                        }
-                    }
-                    
-                    "EOSE" -> {
-                        if (jsonArray.size() >= 2) {
-                            val subscriptionId = jsonArray[1].asString
-                            EndOfStoredEvents(subscriptionId)
-                        } else {
-                            Unknown(jsonArray.toString())
-                        }
-                    }
-                    
-                    "OK" -> {
-                        if (jsonArray.size() >= 3) {
-                            val eventId = jsonArray[1].asString
-                            val accepted = jsonArray[2].asBoolean
-                            val message = if (jsonArray.size() >= 4) {
-                                jsonArray[3].asString
-                            } else null
-                            Ok(eventId, accepted, message)
-                        } else {
-                            Unknown(jsonArray.toString())
-                        }
-                    }
-                    
-                    "NOTICE" -> {
-                        if (jsonArray.size() >= 2) {
-                            val message = jsonArray[1].asString
-                            Notice(message)
-                        } else {
-                            Unknown(jsonArray.toString())
-                        }
-                    }
+        const val DEFAULT_MAX_INBOUND_FRAME_BYTES: Int =
+            NostrProtocol.MAXIMUM_LEGACY_ENVELOPE_CIPHERTEXT_BYTES + 4_096
 
-                    "CLOSED" -> {
-                        val subscriptionId = jsonArray.stringAt(1)
-                        val message = jsonArray.stringAt(2)
-                        if (subscriptionId != null && message != null) {
-                            Closed(subscriptionId, message)
-                        } else {
-                            Unknown(jsonArray.toString())
-                        }
-                    }
-
-                    "AUTH" -> {
-                        if (jsonArray.size() >= 2) {
-                            Auth(jsonArray[1].asString)
-                        } else {
-                            Unknown(jsonArray.toString())
-                        }
-                    }
-                    
-                    else -> Unknown(jsonArray.toString())
-                }
-            } catch (e: Exception) {
-                Unknown(jsonArray.toString())
+        /**
+         * Parse a raw NIP-01 relay-to-client JSON frame via `bitchat-core` with strict byte, tag,
+         * and field bounds.
+         */
+        fun fromRawJson(
+            rawJson: String,
+            maxBytes: Int = DEFAULT_MAX_INBOUND_FRAME_BYTES
+        ): NostrResponse = try {
+            when (val parsed = nostrParseRelayMessage(rawJson, maxBytes.coerceAtLeast(0).toUInt())) {
+                is RelayInboundMessageFfi.Event ->
+                    Event(parsed.subscriptionId, parsed.event.toAndroidEvent())
+                is RelayInboundMessageFfi.Eose ->
+                    EndOfStoredEvents(parsed.subscriptionId)
+                is RelayInboundMessageFfi.Ok ->
+                    Ok(parsed.eventId, parsed.accepted, parsed.message.ifEmpty { null })
+                is RelayInboundMessageFfi.Notice ->
+                    Notice(parsed.message)
+                is RelayInboundMessageFfi.Closed ->
+                    Closed(parsed.subscriptionId, parsed.message)
+                is RelayInboundMessageFfi.Auth ->
+                    Auth(parsed.challenge)
+                is RelayInboundMessageFfi.Unknown ->
+                    Unknown(parsed.messageType)
             }
-        }
-        
-        private fun parseEventFromJson(jsonObject: JsonObject): NostrEvent {
-            return NostrEvent(
-                id = jsonObject.get("id")?.asString ?: "",
-                pubkey = jsonObject.get("pubkey")?.asString ?: "",
-                createdAt = jsonObject.get("created_at")?.asInt ?: 0,
-                kind = jsonObject.get("kind")?.asInt ?: 0,
-                tags = parseTagsFromJson(jsonObject.get("tags")?.asJsonArray),
-                content = jsonObject.get("content")?.asString ?: "",
-                sig = jsonObject.get("sig")?.asString
-            )
-        }
-        
-        private fun JsonArray.stringAt(index: Int): String? {
-            if (index !in 0 until size()) return null
-            val element = get(index) ?: return null
-            val primitive = element.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return null
-            return primitive.takeIf { it.isString }?.asString
+        } catch (_: Exception) {
+            Unknown(rawJson)
         }
 
-        private fun parseTagsFromJson(tagsArray: JsonArray?): List<List<String>> {
-            if (tagsArray == null) return emptyList()
-            
-            return try {
-                tagsArray.map { tagElement ->
-                    if (tagElement.isJsonArray) {
-                        val tagArray = tagElement.asJsonArray
-                        tagArray.map { it.asString }
-                    } else {
-                        emptyList()
-                    }
-                }
-            } catch (e: Exception) {
-                emptyList()
-            }
-        }
+        /**
+         * Parse JSON array response via `bitchat-core`.
+         */
+        fun fromJsonArray(jsonArray: JsonArray): NostrResponse =
+            fromRawJson(jsonArray.toString())
     }
 }

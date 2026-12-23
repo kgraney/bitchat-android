@@ -592,15 +592,23 @@ class NostrRelayBackgroundRecoveryRobolectricTest {
         )
         dispatcher.scheduler.runCurrent()
 
-        // 2. Verify observeOnly = true prevents a malicious relay from poisoning NostrEventDeduplicator
-        //    with a forged event reusing a genuine event's ID.
+        // 2. Verify inbound admission verifies Schnorr signatures BEFORE deduplication:
+        //    a forged event reusing a genuine event's ID is dropped and never blocks the genuine event.
+        val sender = NostrIdentity.generate()
+        val genuineEvent = NostrEvent(
+            pubkey = sender.publicKeyHex,
+            createdAt = 1_700_000_000,
+            kind = 20_000,
+            tags = listOf(listOf("r", "u4pruy")),
+            content = "genuine"
+        ).sign(sender.privateKeyHex)
         val forgedFrame =
-            """["EVENT","$firstSubId",{"id":"dup-id-1","pubkey":"${"aa".repeat(32)}","created_at":1700000000,"kind":20000,"tags":[["r","u4pruy"]],"content":"forged","sig":"${"00".repeat(64)}"}]"""
+            """["EVENT","$firstSubId",{"id":"${genuineEvent.id}","pubkey":"${genuineEvent.pubkey}","created_at":${genuineEvent.createdAt},"kind":20000,"tags":[["r","u4pruy"]],"content":"forged","sig":"${"00".repeat(64)}"}]"""
         val genuineFrame =
-            """["EVENT","$firstSubId",{"id":"dup-id-1","pubkey":"${"bb".repeat(32)}","created_at":1700000000,"kind":20000,"tags":[["r","u4pruy"]],"content":"genuine","sig":"${"11".repeat(64)}"}]"""
+            """["EVENT","$firstSubId",{"id":"${genuineEvent.id}","pubkey":"${genuineEvent.pubkey}","created_at":${genuineEvent.createdAt},"kind":20000,"tags":[["r","u4pruy"]],"content":"genuine","sig":"${genuineEvent.sig}"}]"""
         sharedListener.onMessage(sharedWs, forgedFrame)
         sharedListener.onMessage(sharedWs, genuineFrame)
-        assertEquals(listOf("forged", "genuine"), receivedEvents.map { it.content })
+        assertEquals(listOf("genuine"), receivedEvents.map { it.content })
 
         // 3. Directory refresh drops droppedRelay and introduces replacementRelay.
         //    Closing the previous rendezvous subscription BEFORE replacing the lease ensures
@@ -833,6 +841,65 @@ class NostrRelayBackgroundRecoveryRobolectricTest {
 
         manager.clearAllOnPanic(reconnect = false)
         assertEquals(0, NostrRelayManager.pendingGiftWrapCount())
+    }
+
+    @Test
+    fun `forged events never poison dedup and eight strikes quarantine the offending relay`() {
+        val manager = newManager()
+        manager.connect()
+        dispatcher.scheduler.runCurrent()
+
+        val targetRelay = NostrRelayManager.defaultRelays()[0]
+        val (ws, listener) = openRelay(targetRelay)
+
+        val delivered = mutableListOf<NostrEvent>()
+        val subId = "sub-quarantine-test"
+        manager.subscribe(
+            filter = NostrFilter(kinds = listOf(NostrKind.EPHEMERAL_EVENT)),
+            id = subId,
+            handler = { delivered += it },
+            targetRelayUrls = listOf(targetRelay)
+        )
+        dispatcher.scheduler.runCurrent()
+
+        val sender = NostrIdentity.generate()
+        val genuine = NostrEvent(
+            pubkey = sender.publicKeyHex,
+            createdAt = 1_700_000_123,
+            kind = NostrKind.EPHEMERAL_EVENT,
+            tags = listOf(listOf("g", "u4pru")),
+            content = "authentic-message"
+        ).sign(sender.privateKeyHex)
+
+        // Forged copy carrying the genuine event ID must be dropped BEFORE dedup.
+        val forgedSameId =
+            """["EVENT","$subId",{"id":"${genuine.id}","pubkey":"${genuine.pubkey}","created_at":${genuine.createdAt},"kind":${genuine.kind},"tags":[["g","u4pru"]],"content":"forged","sig":"${"00".repeat(64)}"}]"""
+        val genuineFrame =
+            """["EVENT","$subId",{"id":"${genuine.id}","pubkey":"${genuine.pubkey}","created_at":${genuine.createdAt},"kind":${genuine.kind},"tags":[["g","u4pru"]],"content":"authentic-message","sig":"${genuine.sig}"}]"""
+
+        listener.onMessage(ws, forgedSameId)
+        dispatcher.scheduler.runCurrent()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(delivered.isEmpty())
+
+        // Genuine event with the same ID must still be admitted once, then deduplicated on replay.
+        listener.onMessage(ws, genuineFrame)
+        listener.onMessage(ws, genuineFrame)
+        dispatcher.scheduler.runCurrent()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(listOf("authentic-message"), delivered.map { it.content })
+        assertFalse(manager.isRelayQuarantined(targetRelay))
+
+        // Seven more forged events (total 8 within 60s window) must quarantine & close the relay.
+        repeat(7) { idx ->
+            val bad =
+                """["EVENT","$subId",{"id":"${(idx + 10).toString(16).padStart(64, 'a')}","pubkey":"${sender.publicKeyHex}","created_at":${1_700_000_200 + idx},"kind":${NostrKind.EPHEMERAL_EVENT},"tags":[],"content":"bad-$idx","sig":"${"00".repeat(64)}"}]"""
+            listener.onMessage(ws, bad)
+        }
+        dispatcher.scheduler.runCurrent()
+
+        assertTrue("8th forged signature strike must quarantine relay", manager.isRelayQuarantined(targetRelay))
+        assertTrue("Quarantined relay socket must be closed immediately", ws.closed)
     }
 
     private fun newManager(
