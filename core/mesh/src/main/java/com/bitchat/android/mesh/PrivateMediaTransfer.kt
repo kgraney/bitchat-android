@@ -2,17 +2,36 @@ package com.bitchat.android.mesh
 
 import com.bitchat.android.model.BitchatFilePacket
 import com.bitchat.android.model.NoisePayload
-import com.bitchat.android.model.PrivateMediaMessageIdentity
-import com.bitchat.android.util.toHexString
 import com.bitchat.android.model.NoisePayloadType
 import com.bitchat.android.noise.AuthenticatedNoiseSession
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessageType
+import com.bitchat.android.util.toHexString
+import com.bitchat.core.PrivateMediaSendDecision
+import com.bitchat.core.PrivateMediaTransferPlan
+import com.bitchat.core.PrivateMediaWireMode as CorePrivateMediaWireMode
+import com.bitchat.core.protocolPlanPrivateMediaTransfer
+import com.bitchat.core.protocolPrivateMediaFragmentsWithinLimit
+import com.bitchat.core.protocolPrivateMediaMessageIdForMode
+import com.bitchat.core.protocolPrivateMediaPacketType
+import com.bitchat.core.protocolPrivateMediaPacketVersion
+import com.bitchat.core.protocolPrivateMediaPayloadUpperBound
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class PrivateMediaWireMode {
     ENCRYPTED_NOISE_0X20,
-    SIGNED_DIRECTED_RAW_0X22
+    SIGNED_DIRECTED_RAW_0X22;
+
+    internal fun toCore(): CorePrivateMediaWireMode = when (this) {
+        ENCRYPTED_NOISE_0X20 -> CorePrivateMediaWireMode.ENCRYPTED_NOISE0X20
+        SIGNED_DIRECTED_RAW_0X22 -> CorePrivateMediaWireMode.SIGNED_DIRECTED_RAW0X22
+    }
+
+    companion object {
+        internal fun fromCore(mode: CorePrivateMediaWireMode): PrivateMediaWireMode = when (mode) {
+            CorePrivateMediaWireMode.ENCRYPTED_NOISE0X20 -> ENCRYPTED_NOISE_0X20
+            CorePrivateMediaWireMode.SIGNED_DIRECTED_RAW0X22 -> SIGNED_DIRECTED_RAW_0X22
+        }
+    }
 }
 
 class PreparedPrivateMediaTransfer constructor(
@@ -49,20 +68,20 @@ data class BuiltPrivateMediaTransfer(
 /**
  * The message ID both ends give a private file, or null when each end must invent its own.
  *
- * The single place that decides it, for sending and receiving alike. Only Noise-encrypted photos
- * and voice notes have one, as on iOS: raw directed files are not authenticated as the
- * recipient's, so they keep per-device IDs.
+ * Delegated to shared `bitchat-core`: only Noise-encrypted `0x20` photos and voice notes carry
+ * a shared stable ID; raw directed `0x22` transfers return null.
  */
 internal fun privateMediaMessageID(
     wireMode: PrivateMediaWireMode,
     senderPeerID: String,
     recipientPeerID: String,
     fileName: String
-): String? = when (wireMode) {
-    PrivateMediaWireMode.ENCRYPTED_NOISE_0X20 ->
-        PrivateMediaMessageIdentity.stableID(senderPeerID, recipientPeerID, fileName)
-    PrivateMediaWireMode.SIGNED_DIRECTED_RAW_0X22 -> null
-}
+): String? = protocolPrivateMediaMessageIdForMode(
+    wireMode.toCore(),
+    senderPeerID,
+    recipientPeerID,
+    fileName
+)
 
 sealed interface PrivateMediaBuildOutcome {
     data class Ready(val built: BuiltPrivateMediaTransfer) : PrivateMediaBuildOutcome
@@ -78,7 +97,12 @@ sealed interface PrivateMediaEncryptionResult {
     data object Failed : PrivateMediaEncryptionResult
 }
 
-/** Builds, routes, signs, and fragments exactly once before UI local echo. */
+/**
+ * Builds, routes, signs, and fragments exactly once before UI local echo.
+ *
+ * Payload size upper bounds, HSTS/legacy-consent wire mode planning, outer packet version/type,
+ * shared stable IDs, and fragment count bounds delegate to `bitchat-core`.
+ */
 class PrivateMediaTransferPreparer(
     private val senderID: ByteArray,
     private val ttl: UByte,
@@ -114,43 +138,70 @@ class PrivateMediaTransferPreparer(
     ): PrivateMediaBuildOutcome {
         val maxPrivateFragments =
             com.bitchat.android.util.AppConstants.Fragmentation.MAX_FRAGMENTS_PER_ID
-        val absolutePayloadUpperBound =
-            maxPrivateFragments.toLong() *
-                com.bitchat.android.util.AppConstants.Fragmentation.MAX_FRAGMENT_SIZE.toLong()
-        // The file content alone cannot exceed the total bytes carried by every
-        // possible fragment. Reject before TLV encoding, encryption, signing,
-        // and packet serialization make additional full-size copies.
-        if (file.content.size.toLong() > absolutePayloadUpperBound) {
+        val maxFragmentSize =
+            com.bitchat.android.util.AppConstants.Fragmentation.MAX_FRAGMENT_SIZE
+        val absolutePayloadUpperBound = protocolPrivateMediaPayloadUpperBound(
+            maxPrivateFragments.toUInt(),
+            maxFragmentSize.toUInt()
+        )
+        // Reject impossible content sizes before invoking policyProvider, TLV encoding,
+        // encryption, signing, or packet serialization.
+        if (file.content.size.toULong() > absolutePayloadUpperBound) {
             return PrivateMediaBuildOutcome.Rejected(
                 "File exceeds the private-media v1 limit of 256 final mesh fragments"
             )
         }
 
         val policy = policyProvider(recipientPeerID)
-        val mode = when (policy) {
-            is PrivateMediaPolicyDecision.Encrypted -> PrivateMediaWireMode.ENCRYPTED_NOISE_0X20
-            PrivateMediaPolicyDecision.RequiresLegacyConsent -> {
-                if (!allowLegacyFallback) {
-                    return PrivateMediaBuildOutcome.RequiresLegacyConsent(
-                        "This older client cannot receive encrypted private media. " +
-                            "Sending this one file will expose its contents to mesh relays, " +
-                            "although the directed packet will still be signed."
-                    )
-                }
-                PrivateMediaWireMode.SIGNED_DIRECTED_RAW_0X22
-            }
+        val coreDecision = when (policy) {
+            is PrivateMediaPolicyDecision.Encrypted -> PrivateMediaSendDecision.ENCRYPTED
+            PrivateMediaPolicyDecision.RequiresLegacyConsent ->
+                PrivateMediaSendDecision.REQUIRES_LEGACY_CONSENT
             PrivateMediaPolicyDecision.NeedsHandshake ->
-                return PrivateMediaBuildOutcome.NeedsHandshake
+                PrivateMediaSendDecision.NEEDS_HANDSHAKE
             PrivateMediaPolicyDecision.AwaitingPeerState ->
-                return PrivateMediaBuildOutcome.AwaitingPeerState
+                PrivateMediaSendDecision.AWAITING_PEER_STATE
             is PrivateMediaPolicyDecision.Blocked ->
-                return PrivateMediaBuildOutcome.Rejected(policy.reason)
+                PrivateMediaSendDecision.BLOCKED_PINNED_UNSUPPORTED
         }
+
+        val coreMode = when (
+            val plan = protocolPlanPrivateMediaTransfer(
+                contentLen = file.content.size.toULong(),
+                maxFragments = maxPrivateFragments.toUInt(),
+                maxFragmentSize = maxFragmentSize.toUInt(),
+                policy = coreDecision,
+                allowLegacyFallback = allowLegacyFallback
+            )
+        ) {
+            is PrivateMediaTransferPlan.UseWireMode -> plan.mode
+            PrivateMediaTransferPlan.RequiresLegacyConsent ->
+                return PrivateMediaBuildOutcome.RequiresLegacyConsent(
+                    "This older client cannot receive encrypted private media. " +
+                        "Sending this one file will expose its contents to mesh relays, " +
+                        "although the directed packet will still be signed."
+                )
+            PrivateMediaTransferPlan.NeedsHandshake ->
+                return PrivateMediaBuildOutcome.NeedsHandshake
+            PrivateMediaTransferPlan.AwaitingPeerState ->
+                return PrivateMediaBuildOutcome.AwaitingPeerState
+            PrivateMediaTransferPlan.RejectedPayloadTooLarge ->
+                return PrivateMediaBuildOutcome.Rejected(
+                    "File exceeds the private-media v1 limit of 256 final mesh fragments"
+                )
+            PrivateMediaTransferPlan.RejectedBlockedPinnedUnsupported,
+            PrivateMediaTransferPlan.RejectedBlockedPinnedTimedOut ->
+                return PrivateMediaBuildOutcome.Rejected(
+                    (policy as? PrivateMediaPolicyDecision.Blocked)?.reason
+                        ?: "Encrypted private media is pinned for this peer; send blocked"
+                )
+        }
+        val mode = PrivateMediaWireMode.fromCore(coreMode)
 
         val filePayload = file.encode()
             ?: return PrivateMediaBuildOutcome.Rejected("Failed to encode private media")
 
-        val packet = when (mode) {
+        val outerPayload = when (mode) {
             PrivateMediaWireMode.ENCRYPTED_NOISE_0X20 -> {
                 val plaintext = NoisePayload(NoisePayloadType.FILE_TRANSFER, filePayload).encode()
                 val encryption = try {
@@ -162,7 +213,7 @@ class PrivateMediaTransferPreparer(
                 } catch (_: Exception) {
                     PrivateMediaEncryptionResult.Failed
                 }
-                val ciphertext = when (encryption) {
+                when (encryption) {
                     is PrivateMediaEncryptionResult.Success -> encryption.ciphertext
                     PrivateMediaEncryptionResult.GenerationChanged -> {
                         if (generationRetriesRemaining > 0) {
@@ -181,29 +232,20 @@ class PrivateMediaTransferPreparer(
                             "The authenticated Noise session could not encrypt this file"
                         )
                 }
-                BitchatPacket(
-                    version = if (ciphertext.size > 0xFFFF) 2u else 1u,
-                    type = MessageType.NOISE_ENCRYPTED.value,
-                    senderID = senderID.copyOf(),
-                    recipientID = recipientID.copyOf(),
-                    timestamp = now(),
-                    payload = ciphertext,
-                    signature = null,
-                    ttl = ttl
-                )
             }
-
-            PrivateMediaWireMode.SIGNED_DIRECTED_RAW_0X22 -> BitchatPacket(
-                version = 2u,
-                type = MessageType.FILE_TRANSFER.value,
-                senderID = senderID.copyOf(),
-                recipientID = recipientID.copyOf(),
-                timestamp = now(),
-                payload = filePayload,
-                signature = null,
-                ttl = ttl
-            )
+            PrivateMediaWireMode.SIGNED_DIRECTED_RAW_0X22 -> filePayload
         }
+
+        val packet = BitchatPacket(
+            version = protocolPrivateMediaPacketVersion(coreMode, outerPayload.size.toULong()),
+            type = protocolPrivateMediaPacketType(coreMode),
+            senderID = senderID.copyOf(),
+            recipientID = recipientID.copyOf(),
+            timestamp = now(),
+            payload = outerPayload,
+            signature = null,
+            ttl = ttl
+        )
 
         val finalized = finalizeRoutedAndSigned(packet)
             ?: return PrivateMediaBuildOutcome.Rejected(
@@ -220,12 +262,11 @@ class PrivateMediaTransferPreparer(
         }
 
         val fragments = fragment(finalized, maxPrivateFragments)
-        if (fragments.isEmpty()) {
-            return PrivateMediaBuildOutcome.Rejected(
-                "File exceeds the private-media v1 limit of 256 final mesh fragments"
+        if (!protocolPrivateMediaFragmentsWithinLimit(
+                fragments.size.toUInt(),
+                maxPrivateFragments.toUInt()
             )
-        }
-        if (fragments.size > maxPrivateFragments) {
+        ) {
             return PrivateMediaBuildOutcome.Rejected(
                 "File exceeds the private-media v1 limit of 256 final mesh fragments"
             )
