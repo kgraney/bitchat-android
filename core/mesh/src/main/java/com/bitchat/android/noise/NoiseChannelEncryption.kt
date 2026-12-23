@@ -1,277 +1,163 @@
 package com.bitchat.android.noise
 
 import android.util.Log
-import com.bitchat.android.util.toHexString
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
-import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
-import javax.crypto.spec.SecretKeySpec
+import com.bitchat.core.ChannelEncryptionException
+import com.bitchat.core.ChannelEncryptionStore
+import com.bitchat.core.cryptoCreateChannelKeyPacket
+import com.bitchat.core.cryptoProcessChannelKeyPacket
 
 /**
- * Channel encryption for password-protected channels - 100% compatible with iOS implementation
- * 
- * Uses PBKDF2 key derivation with channel name as salt and AES-256-GCM for encryption.
- * This is separate from Noise sessions and used for group channels with shared passwords.
+ * Channel encryption for password-protected channels backed by `bitchat-core`.
+ *
+ * Uses PBKDF2-HMAC-SHA256 (100,000 iterations, channel name UTF-8 salt, 256-bit key),
+ * AES-256-GCM (`12-byte IV || ciphertext || 16-byte tag`), constant-time SHA-256 key
+ * commitments, and zeroized key/password storage for exact iOS/Android compatibility.
  */
 class NoiseChannelEncryption {
-    
+
     companion object {
         private const val TAG = "NoiseChannelEncryption"
-        
-        // PBKDF2 parameters (same as iOS)
-        private const val PBKDF2_ITERATIONS = 100000
-        private const val KEY_LENGTH = 256 // 256-bit AES key
     }
-    
-    // Channel keys storage (channelName -> AES key)
-    private val channelKeys = ConcurrentHashMap<String, SecretKeySpec>()
-    
-    // Channel passwords (for rekey operations)
-    private val channelPasswords = ConcurrentHashMap<String, String>()
-    
+
+    private val core = ChannelEncryptionStore()
+
     // MARK: - Channel Password Management
-    
+
     /**
-     * Set password for a channel and derive encryption key
+     * Set password for a channel and derive encryption key.
      */
     fun setChannelPassword(password: String, channel: String) {
         try {
-            if (password.isEmpty()) {
+            if (!core.setChannelPassword(password, channel)) {
                 Log.w(TAG, "Empty password provided for channel $channel")
                 return
             }
-            
-            // Derive key from password using PBKDF2 (same as iOS)
-            val key = deriveChannelKey(password, channel)
-            
-            // Store key and password
-            channelKeys[channel] = key
-            channelPasswords[channel] = password
-            
             Log.d(TAG, "Set password for channel $channel")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set password for channel $channel: ${e.message}")
         }
     }
-    
+
     /**
-     * Remove password for a channel
+     * Remove password for a channel (zeroizes stored key & password in `bitchat-core`).
      */
     fun removeChannelPassword(channel: String) {
-        channelKeys.remove(channel)
-        channelPasswords.remove(channel)
+        core.removeChannelPassword(channel)
         Log.d(TAG, "Removed password for channel $channel")
     }
-    
+
     /**
-     * Check if we have a key for a channel
+     * Check if we have a key for a channel.
      */
-    fun hasChannelKey(channel: String): Boolean {
-        return channelKeys.containsKey(channel)
-    }
-    
+    fun hasChannelKey(channel: String): Boolean = core.hasChannelKey(channel)
+
     /**
-     * Get channel password (if available)
+     * Get channel password (if available).
      */
-    fun getChannelPassword(channel: String): String? {
-        return channelPasswords[channel]
-    }
-    
+    fun getChannelPassword(channel: String): String? = core.getChannelPassword(channel)
+
     // MARK: - Encryption/Decryption
-    
+
     /**
-     * Encrypt a message for a channel
-     * Returns encrypted data including IV
+     * Encrypt a message for a channel.
+     * Returns encrypted data including 12-byte IV prefix and 16-byte GCM tag.
      */
     fun encryptChannelMessage(message: String, channel: String): ByteArray {
-        val key = channelKeys[channel]
-            ?: throw IllegalStateException("No key available for channel $channel")
-        
-        val messageBytes = message.toByteArray(Charsets.UTF_8)
-        
         return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-            
-            val iv = cipher.iv
-            val encryptedData = cipher.doFinal(messageBytes)
-            
-            // Combine IV and encrypted data (same format as iOS)
-            val result = ByteArray(iv.size + encryptedData.size)
-            System.arraycopy(iv, 0, result, 0, iv.size)
-            System.arraycopy(encryptedData, 0, result, iv.size, encryptedData.size)
-            
-            result
+            core.encryptMessage(message, channel)
+        } catch (e: ChannelEncryptionException.MissingChannelKey) {
+            throw IllegalStateException("No key available for channel $channel", e)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to encrypt channel message: ${e.message}")
             throw e
         }
     }
-    
+
     /**
-     * Decrypt a message for a channel
-     * Expects data format: IV + encrypted_data + auth_tag
+     * Decrypt a message for a channel.
+     * Expects data format: IV (12 bytes) + encrypted_data + auth_tag (16 bytes).
      */
     fun decryptChannelMessage(encryptedData: ByteArray, channel: String): String {
-        val key = channelKeys[channel]
-            ?: throw IllegalStateException("No key available for channel $channel")
-        
-        if (encryptedData.size < 16) { // 12 bytes IV + minimum ciphertext
-            throw IllegalArgumentException("Encrypted data too short")
-        }
-        
         return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            
-            // Extract IV (first 12 bytes for GCM) and ciphertext
-            val iv = encryptedData.sliceArray(0..11)
-            val ciphertext = encryptedData.sliceArray(12 until encryptedData.size)
-            
-            val gcmSpec = GCMParameterSpec(128, iv) // 128-bit authentication tag
-            cipher.init(Cipher.DECRYPT_MODE, key, gcmSpec)
-            
-            val decryptedBytes = cipher.doFinal(ciphertext)
-            String(decryptedBytes, Charsets.UTF_8)
+            core.decryptMessage(encryptedData, channel)
+        } catch (e: ChannelEncryptionException.MissingChannelKey) {
+            throw IllegalStateException("No key available for channel $channel", e)
+        } catch (e: ChannelEncryptionException.CiphertextTooShort) {
+            throw IllegalArgumentException("Encrypted data too short", e)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to decrypt channel message: ${e.message}")
             throw e
         }
     }
-    
-    // MARK: - Key Derivation
-    
-    /**
-     * Derive AES key from password using PBKDF2 (same parameters as iOS)
-     */
-    private fun deriveChannelKey(password: String, channel: String): SecretKeySpec {
-        try {
-            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            
-            // Use channel name as salt (UTF-8 bytes)
-            val salt = channel.toByteArray(Charsets.UTF_8)
-            
-            val spec = PBEKeySpec(
-                password.toCharArray(),
-                salt,
-                PBKDF2_ITERATIONS,
-                KEY_LENGTH
-            )
-            
-            val secretKey = factory.generateSecret(spec)
-            return SecretKeySpec(secretKey.encoded, "AES")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to derive channel key: ${e.message}")
-            throw e
-        }
-    }
-    
+
     // MARK: - Key Verification
-    
+
     /**
-     * Calculate key commitment (SHA-256 hash) for verification
-     * This allows peers to verify they have the same key without revealing it
+     * Calculate key commitment (SHA-256 hex) for verification.
      */
-    fun calculateKeyCommitment(channel: String): String? {
-        val key = channelKeys[channel] ?: return null
-        
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val hash = digest.digest(key.encoded)
-            hash.toHexString()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to calculate key commitment: ${e.message}")
-            null
-        }
-    }
-    
+    fun calculateKeyCommitment(channel: String): String? =
+        core.calculateKeyCommitment(channel)
+
     /**
-     * Verify key commitment matches our derived key
+     * Verify key commitment matches our derived key (constant-time in `bitchat-core`).
      */
-    fun verifyKeyCommitment(channel: String, commitment: String): Boolean {
-        val ourCommitment = calculateKeyCommitment(channel)
-        return ourCommitment?.lowercase() == commitment.lowercase()
-    }
-    
+    fun verifyKeyCommitment(channel: String, commitment: String): Boolean =
+        core.verifyKeyCommitment(channel, commitment)
+
     // MARK: - Channel Key Sharing
-    
+
     /**
-     * Create channel key packet for sharing via Noise session
-     * Returns encrypted packet that can be sent to other peers
+     * Create channel key packet for sharing via Noise session.
      */
     fun createChannelKeyPacket(password: String, channel: String): ByteArray? {
         return try {
-            // Create key packet with channel and password
-            val packet = mapOf(
-                "channel" to channel,
-                "password" to password,
-                "timestamp" to System.currentTimeMillis()
-            )
-            
-            // Simple JSON encoding for now (could be replaced with more efficient format)
-            val json = com.google.gson.Gson().toJson(packet)
-            json.toByteArray(Charsets.UTF_8)
+            cryptoCreateChannelKeyPacket(password, channel, System.currentTimeMillis())
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create channel key packet: ${e.message}")
             null
         }
     }
-    
+
     /**
-     * Process received channel key packet
-     * Returns (channel, password) if successful
+     * Process received channel key packet.
+     * Returns (channel, password) if successful.
      */
     fun processChannelKeyPacket(data: ByteArray): Pair<String, String>? {
         return try {
-            val json = String(data, Charsets.UTF_8)
-            val packet = com.google.gson.Gson().fromJson(json, Map::class.java) as Map<String, Any>
-            
-            val channel = packet["channel"] as? String
-            val password = packet["password"] as? String
-            
-            if (channel != null && password != null) {
-                Pair(channel, password)
-            } else {
-                Log.w(TAG, "Invalid channel key packet format")
-                null
-            }
+            cryptoProcessChannelKeyPacket(data)?.let { Pair(it.channel, it.password) }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to process channel key packet: ${e.message}")
             null
         }
     }
-    
+
     // MARK: - Debug and Management
-    
+
     /**
-     * Get debug information
+     * Get debug information.
      */
     fun getDebugInfo(): String = buildString {
+        val channels = core.activeChannels()
         appendLine("=== Channel Encryption Debug ===")
-        appendLine("Active channels: ${channelKeys.size}")
-        
-        channelKeys.keys.forEach { channel ->
-            val hasPassword = channelPasswords.containsKey(channel)
-            val commitment = calculateKeyCommitment(channel)?.take(16)
+        appendLine("Active channels: ${channels.size}")
+
+        channels.forEach { channel ->
+            val hasPassword = core.getChannelPassword(channel) != null
+            val commitment = core.calculateKeyCommitment(channel)?.take(16)
             appendLine("  $channel: hasPassword=$hasPassword, commitment=${commitment}...")
         }
     }
-    
+
     /**
-     * Get list of channels with keys
+     * Get list of channels with keys.
      */
-    fun getActiveChannels(): Set<String> {
-        return channelKeys.keys.toSet()
-    }
-    
+    fun getActiveChannels(): Set<String> = core.activeChannels().toSet()
+
     /**
-     * Clear all channel data
+     * Clear all channel data (zeroizes keys & passwords in `bitchat-core`).
      */
     fun clear() {
-        channelKeys.clear()
-        channelPasswords.clear()
+        core.clear()
         Log.d(TAG, "Cleared all channel encryption data")
     }
 }
