@@ -1,10 +1,14 @@
 package com.bitchat.android.nostr.placefeed
 
-import com.bitchat.android.nostr.NostrProtocol
+import com.bitchat.core.PlaceFeedFilter as CorePlaceFeedFilter
+import com.bitchat.core.PlaceFeedPostSummary as CorePlaceFeedPostSummary
+import com.bitchat.core.PlaceFeedSort as CorePlaceFeedSort
+import com.bitchat.core.placeFeedEngagementScore
+import com.bitchat.core.placeFeedOrganizePosts
 
 /**
- * Pure deterministic sorting, filtering, and search organizer for Place Feed posts.
- * Direct port of iOS `PlaceFeedOrganizer`.
+ * Pure deterministic sorting, filtering, and search organizer for Place Feed posts,
+ * backed by shared Rust `bitchat-core`.
  */
 object PlaceFeedOrganizer {
 
@@ -16,10 +20,11 @@ object PlaceFeedOrganizer {
         post: PlaceFeedPost,
         replyCount: Int,
         reactionCount: Int
-    ): Int {
-        val powBonus = if (post.powDifficulty >= NostrProtocol.VERIFIED_POW_THRESHOLD_BITS) 2 else 0
-        return reactionCount * 2 + replyCount * 3 + powBonus
-    }
+    ): Int = placeFeedEngagementScore(
+        powDifficulty = post.powDifficulty.coerceAtLeast(0).toUInt(),
+        replyCount = replyCount.coerceAtLeast(0).toUInt(),
+        reactionCount = reactionCount.coerceAtLeast(0).toUInt()
+    ).toInt()
 
     fun organize(
         posts: List<PlaceFeedPost>,
@@ -31,73 +36,40 @@ object PlaceFeedOrganizer {
         reactionCount: (String) -> Int = { 0 },
         isTrusted: (PlaceFeedPost) -> Boolean = { false }
     ): List<PlaceFeedPost> {
-        val trimmedQuery = query.trim()
-        val normalizedBlocked = if (blockedPubkeys.isEmpty()) {
-            emptySet()
-        } else {
-            blockedPubkeys.mapTo(HashSet(blockedPubkeys.size)) { it.lowercase() }
-        }
-
-        val filtered = posts.filter { post ->
-            if (normalizedBlocked.isNotEmpty() && post.pubkey.lowercase() in normalizedBlocked) {
-                return@filter false
-            }
-
-            when (filter) {
-                PlaceFeedFilter.ALL -> Unit
-                PlaceFeedFilter.LOCAL_ONLY -> if (post.isTeleported) return@filter false
-                PlaceFeedFilter.VERIFIED_POW -> if (!post.hasVerifiedPoW) return@filter false
-                PlaceFeedFilter.TRUSTED -> if (!isTrusted(post)) return@filter false
-            }
-
-            if (trimmedQuery.isNotEmpty()) {
-                val matchesContent = post.content.contains(trimmedQuery, ignoreCase = true)
-                val matchesAuthor = post.shortAuthorName.contains(trimmedQuery, ignoreCase = true) ||
-                    post.displayName.contains(trimmedQuery, ignoreCase = true)
-                if (!matchesContent && !matchesAuthor) return@filter false
-            }
-
-            true
-        }
-
-        return when (sort) {
-            PlaceFeedSort.LATEST -> filtered.sortedWith(
-                Comparator { lhs, rhs ->
-                    if (lhs.isUrgent != rhs.isUrgent) {
-                        return@Comparator if (lhs.isUrgent) -1 else 1
-                    }
-                    if (lhs.createdAtSeconds != rhs.createdAtSeconds) {
-                        return@Comparator rhs.createdAtSeconds.compareTo(lhs.createdAtSeconds)
-                    }
-                    lhs.id.compareTo(rhs.id)
-                }
+        if (posts.isEmpty()) return emptyList()
+        val postById = LinkedHashMap<String, PlaceFeedPost>(posts.size)
+        val summaries = posts.map { post ->
+            postById.putIfAbsent(post.id, post)
+            CorePlaceFeedPostSummary(
+                id = post.id,
+                pubkey = post.pubkey,
+                content = post.content,
+                createdAtSecs = post.createdAtSeconds,
+                nickname = post.nickname,
+                isUrgent = post.isUrgent,
+                powDifficulty = post.powDifficulty.coerceAtLeast(0).toUInt(),
+                isTeleported = post.isTeleported,
+                replyCount = if (sort == PlaceFeedSort.TOP) replyCount(post.id).coerceAtLeast(0).toUInt() else 0u,
+                reactionCount = if (sort == PlaceFeedSort.TOP) reactionCount(post.id).coerceAtLeast(0).toUInt() else 0u,
+                isTrusted = if (filter == PlaceFeedFilter.TRUSTED) isTrusted(post) else false
             )
-            PlaceFeedSort.TOP -> {
-                val scoresById = HashMap<String, Int>(filtered.size)
-                for (post in filtered) {
-                    scoresById[post.id] = engagementScore(
-                        post = post,
-                        replyCount = replyCount(post.id),
-                        reactionCount = reactionCount(post.id)
-                    )
-                }
-                filtered.sortedWith(
-                    Comparator { lhs, rhs ->
-                        if (lhs.isUrgent != rhs.isUrgent) {
-                            return@Comparator if (lhs.isUrgent) -1 else 1
-                        }
-                        val lhsScore = scoresById[lhs.id] ?: 0
-                        val rhsScore = scoresById[rhs.id] ?: 0
-                        if (lhsScore != rhsScore) {
-                            return@Comparator rhsScore.compareTo(lhsScore)
-                        }
-                        if (lhs.createdAtSeconds != rhs.createdAtSeconds) {
-                            return@Comparator rhs.createdAtSeconds.compareTo(lhs.createdAtSeconds)
-                        }
-                        lhs.id.compareTo(rhs.id)
-                    }
-                )
-            }
         }
+        val coreSort = when (sort) {
+            PlaceFeedSort.LATEST -> CorePlaceFeedSort.LATEST
+            PlaceFeedSort.TOP -> CorePlaceFeedSort.TOP
+        }
+        val coreFilter = when (filter) {
+            PlaceFeedFilter.ALL -> CorePlaceFeedFilter.ALL
+            PlaceFeedFilter.LOCAL_ONLY -> CorePlaceFeedFilter.LOCAL_ONLY
+            PlaceFeedFilter.VERIFIED_POW -> CorePlaceFeedFilter.VERIFIED_POW
+            PlaceFeedFilter.TRUSTED -> CorePlaceFeedFilter.TRUSTED
+        }
+        return placeFeedOrganizePosts(
+            posts = summaries,
+            sort = coreSort,
+            filter = coreFilter,
+            query = query,
+            blockedPubkeys = blockedPubkeys.toList()
+        ).mapNotNull { postById[it] }
     }
 }

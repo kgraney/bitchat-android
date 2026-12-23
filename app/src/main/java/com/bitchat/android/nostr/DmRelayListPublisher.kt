@@ -3,7 +3,8 @@ package com.bitchat.android.nostr
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
-import java.security.MessageDigest
+import com.bitchat.core.nostrBuildDmRelayListUpdate
+import com.bitchat.core.nostrDmRelayListDigest
 
 /**
  * Publishes this account's NIP-17 DM relay list (kind 10050).
@@ -34,16 +35,13 @@ class DmRelayListPublisher internal constructor(
             }
         }
 
-        internal fun computeDigest(pubkeyHex: String, normalizedRelays: List<String>): String {
-            val payload = "${pubkeyHex.lowercase()}|${normalizedRelays.joinToString(",")}"
-            return MessageDigest.getInstance("SHA-256")
-                .digest(payload.toByteArray(Charsets.UTF_8))
-                .toHexString()
-        }
+        internal fun computeDigest(pubkeyHex: String, normalizedRelays: List<String>): String =
+            nostrDmRelayListDigest(pubkeyHex, normalizedRelays)
 
         /**
-         * Builds the kind-10050 event and its digest, or returns `null` if publishing is
-         * disallowed, no valid public `wss://` relays exist, or [lastDigest] already matches.
+         * Builds the kind-10050 event and its digest via `bitchat-core`, or returns `null` if
+         * publishing is disallowed, no valid public `wss://` relays exist, or [lastDigest] already
+         * matches.
          */
         fun buildUpdate(
             identity: NostrIdentity,
@@ -51,20 +49,26 @@ class DmRelayListPublisher internal constructor(
             allowPublish: Boolean,
             lastDigest: String?
         ): Pair<NostrEvent, String>? {
-            if (!allowPublish) return null
-            val normalizedRelays = relays
-                .mapNotNull(NostrProtocol::normalizeRelayUrl)
-                .distinct()
-                .take(NostrProtocol.MAX_DM_RELAYS)
-            if (normalizedRelays.isEmpty()) return null
-
-            val digest = computeDigest(identity.publicKeyHex, normalizedRelays)
-            if (digest == lastDigest) return null
-
-            val event = runCatching {
-                NostrProtocol.createDmRelayListEvent(normalizedRelays, identity)
+            val update = runCatching {
+                nostrBuildDmRelayListUpdate(
+                    senderPrivateKeyHex = identity.privateKeyHex,
+                    relays = relays,
+                    allowPublish = allowPublish,
+                    lastDigest = lastDigest,
+                    nowUnixSecs = System.currentTimeMillis() / 1000L
+                )
             }.getOrNull() ?: return null
-            return event to digest
+            val coreEvent = update.event
+            val event = NostrEvent(
+                id = coreEvent.id,
+                pubkey = coreEvent.pubkey,
+                createdAt = coreEvent.createdAt.toInt(),
+                kind = coreEvent.kind.toInt(),
+                tags = coreEvent.tags,
+                content = coreEvent.content,
+                sig = coreEvent.sig
+            )
+            return event to update.digest
         }
     }
 

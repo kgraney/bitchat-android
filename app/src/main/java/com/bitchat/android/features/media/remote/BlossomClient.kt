@@ -4,11 +4,10 @@ import com.bitchat.android.features.media.remote.RemoteMediaException.Reason
 import com.bitchat.android.net.ArtiTorManager
 import com.bitchat.android.net.OkHttpProvider
 import com.bitchat.android.net.PublicInternet
-import com.bitchat.android.nostr.NostrEvent
-import com.bitchat.android.nostr.NostrIdentity
-import com.bitchat.android.nostr.NostrKind
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
+import com.bitchat.core.NostrException
+import com.bitchat.core.blossomBuildUploadAuthHeader
+import com.bitchat.core.blossomDefaultServers
+import com.bitchat.core.blossomParseUploadResponse
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -21,7 +20,6 @@ import okhttp3.RequestBody
 import okhttp3.Response
 import okio.BufferedSink
 import java.io.IOException
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
@@ -120,39 +118,26 @@ internal class BlossomClient(
             .build()
         return http.execute(request) { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val json = response.readAtMost(MAX_UPLOAD_RESPONSE_BYTES)?.let(::parseJsonObject)
+            val bodyBytes = response.readAtMost(MAX_UPLOAD_RESPONSE_BYTES)
                 ?: throw IOException("Oversized server response")
-            val storedHash = json.string("sha256")
-            if (storedHash != null && !storedHash.equals(sha256, ignoreCase = true)) {
-                throw IOException("Server stored different bytes")
+            val url = try {
+                blossomParseUploadResponse(bodyBytes, sha256)
+            } catch (error: NostrException) {
+                throw IOException(error.message ?: "Invalid server response", error)
             }
-            json.string("url")?.takeIf { validateUrl(it) != null }
+            url.takeIf { validateUrl(it) != null }
                 ?: throw IOException("Server returned no usable URL")
         }
     }
 
     /**
-     * Signed with a key used for this one request. Servers require a signature, but must not learn
-     * the user's Nostr identity or be able to link two uploads.
+     * Signed with a single-use ephemeral key via `bitchat-core`. Servers require a signature,
+     * but must not learn the user's Nostr identity or be able to link two uploads.
      */
-    private fun uploadAuthorization(sha256: String): String {
-        val identity = NostrIdentity.generate()
-        val now = System.currentTimeMillis() / 1000
-        val event = identity.signEvent(
-            NostrEvent(
-                pubkey = identity.publicKeyHex,
-                createdAt = now.toInt(),
-                kind = NostrKind.BLOSSOM_AUTH,
-                tags = listOf(
-                    listOf("t", "upload"),
-                    listOf("x", sha256),
-                    listOf("expiration", (now + AUTHORIZATION_LIFETIME_SECONDS).toString())
-                ),
-                content = "Upload blob"
-            )
-        )
-        val json = event.toJsonString().toByteArray(Charsets.UTF_8)
-        return "Nostr " + Base64.getEncoder().encodeToString(json)
+    private fun uploadAuthorization(sha256: String): String = try {
+        blossomBuildUploadAuthHeader(sha256, System.currentTimeMillis() / 1000L)
+    } catch (error: NostrException) {
+        throw IOException("Failed to build Blossom authorization", error)
     }
 
     private suspend fun httpClient(): OkHttpClient {
@@ -188,31 +173,16 @@ internal class BlossomClient(
 
     companion object {
         /** Public servers known to accept `application/octet-stream`. Same list and order as iOS. */
-        val DEFAULT_SERVERS = listOf(
-            "https://nostr.download",
-            "https://blossom.ditto.pub",
-            "https://blossom.yakihonne.com",
-            "https://blossom.data.haus"
-        )
+        val DEFAULT_SERVERS: List<String> by lazy { blossomDefaultServers() }
         private val OCTET_STREAM = "application/octet-stream".toMediaType()
         private const val MAX_REDIRECTS = 3
         private const val MAX_UPLOAD_RESPONSE_BYTES = 64 * 1024
         private const val UPLOAD_CHUNK_BYTES = 16 * 1024
-        private const val AUTHORIZATION_LIFETIME_SECONDS = 5 * 60L
         private const val ROUTE_TIMEOUT_MS = 45_000L
         private const val IDLE_TIMEOUT_SECONDS = 45L
         private const val CALL_TIMEOUT_SECONDS = 5 * 60L
     }
 }
-
-private fun parseJsonObject(bytes: ByteArray): JsonObject = try {
-    JsonParser.parseString(String(bytes, Charsets.UTF_8)).asJsonObject
-} catch (error: RuntimeException) {
-    throw IOException("Malformed server response", error)
-}
-
-private fun JsonObject.string(name: String): String? =
-    get(name)?.takeIf { it.isJsonPrimitive }?.asString
 
 /** Reads the whole body, or returns null if it is longer than [maxBytes]. */
 private fun Response.readAtMost(maxBytes: Int): ByteArray? {

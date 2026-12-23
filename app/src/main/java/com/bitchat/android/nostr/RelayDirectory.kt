@@ -3,15 +3,17 @@ package com.bitchat.android.nostr
 import android.app.Application
 import android.content.SharedPreferences
 import android.util.Log
-import java.io.BufferedReader
+import com.bitchat.core.GeoRelayEntry as CoreGeoRelayEntry
+import com.bitchat.core.nostrCanonicalDirectoryRelayUrl
+import com.bitchat.core.nostrParseRelayDirectoryCsv
+import com.bitchat.core.nostrSelectClosestRelays
+import com.bitchat.core.nostrSelectClosestRelaysForGeohash
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.io.InputStreamReader
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import kotlin.math.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -93,26 +95,22 @@ object RelayDirectory {
     }
 
     /**
-     * Return up to nRelays closest relay URLs to the geohash center.
+     * Return up to nRelays closest relay URLs to the geohash center via `bitchat-core`.
      */
     fun closestRelaysForGeohash(geohash: String, nRelays: Int): List<String> {
         val snapshot = synchronized(relaysLock) { relays.toList() }
-        if (snapshot.isEmpty()) return emptyList()
-        // An empty or malformed geohash decodes to (0, 0), which would pick the
-        // relays closest to the Gulf of Guinea rather than declining to choose.
-        val center = com.bitchat.android.geohash.Geohash.decodeToCenterOrNull(geohash)
-        if (center == null) {
+        if (snapshot.isEmpty() || nRelays <= 0) return emptyList()
+        val coreEntries = snapshot.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) }
+        val result = nostrSelectClosestRelaysForGeohash(coreEntries, geohash, nRelays.toUInt())
+        if (result.isEmpty() && com.bitchat.android.geohash.Geohash.decodeToCenterOrNull(geohash) == null) {
             Log.e(TAG, "Failed to decode geohash")
-            return emptyList()
         }
-
-        val (lat, lon) = center
-        return selectClosest(snapshot, lat, lon, nRelays)
+        return result
     }
 
     /**
      * Same distance order as iOS, with the host as the tie-break, after
-     * `host` and `host:443` have been collapsed to one URL.
+     * `host` and `host:443` have been collapsed to one URL, computed in `bitchat-core`.
      */
     internal fun selectClosest(
         entries: List<RelayInfo>,
@@ -121,57 +119,13 @@ object RelayDirectory {
         count: Int
     ): List<String> {
         if (entries.isEmpty() || count <= 0) return emptyList()
-        val seen = LinkedHashSet<String>()
-        entries
-            .sortedWith(
-                compareBy<RelayInfo> { haversineMeters(lat, lon, it.latitude, it.longitude) }
-                    .thenBy { relaySortKey(it.url) }
-            )
-            .forEach { entry ->
-                if (entry.url.isNotEmpty()) seen.add(entry.url)
-            }
-        return seen.take(count).toList()
-    }
-
-    private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val R = 6371000.0 // meters
-        val dLat = Math.toRadians(lat2 - lat1)
-        val dLon = Math.toRadians(lon2 - lon1)
-        val a = sin(dLat / 2).pow(2.0) + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2.0)
-        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        return R * c
+        val coreEntries = entries.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) }
+        return nostrSelectClosestRelays(coreEntries, lat, lon, count.toUInt())
     }
 
     internal fun canonicalRelayUrl(raw: String): String = normalizeRelayUrl(raw)
 
-    internal fun normalizeRelayUrl(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return trimmed
-        val withScheme = if ("://" in trimmed) trimmed else "wss://$trimmed"
-        return try {
-            val uri = java.net.URI(withScheme)
-            val scheme = (uri.scheme ?: "wss").lowercase(java.util.Locale.ROOT)
-            val rawPath = uri.rawPath ?: ""
-            val pathPart = if (rawPath == "/") "" else rawPath
-            val queryPart = uri.rawQuery?.let { "?$it" } ?: ""
-            val host = uri.host?.lowercase(java.util.Locale.ROOT)
-            if (host == null) {
-                val authority = uri.rawAuthority?.lowercase(java.util.Locale.ROOT)
-                    ?: return withScheme
-                return "$scheme://$authority$pathPart$queryPart"
-            }
-            val port = uri.port
-            val includePort = port != -1 &&
-                !((scheme == "wss" && port == 443) || (scheme == "ws" && port == 80))
-            val portPart = if (includePort) ":$port" else ""
-            "$scheme://$host$portPart$pathPart$queryPart"
-        } catch (_: Exception) {
-            withScheme
-        }
-    }
-
-    private fun relaySortKey(url: String): String =
-        url.substringAfter("://", url).substringBefore('/')
+    internal fun normalizeRelayUrl(raw: String): String = nostrCanonicalDirectoryRelayUrl(raw)
 
     // ===== Implementation details =====
 
@@ -337,28 +291,10 @@ object RelayDirectory {
     }
 
     internal fun parseCsv(input: InputStream): List<RelayInfo> {
-        val result = mutableListOf<RelayInfo>()
-        val seen = mutableSetOf<String>()
-        BufferedReader(InputStreamReader(input)).use { reader ->
-            var line: String?
-            while (true) {
-                line = reader.readLine()
-                if (line == null) break
-                val trimmed = line!!.trim()
-                if (trimmed.isEmpty()) continue
-                if (trimmed.lowercase().startsWith("relay url")) continue
-                val parts = trimmed.split(",")
-                if (parts.size < 3) continue
-                val url = normalizeRelayUrl(parts[0].trim())
-                val lat = parts[1].trim().toDoubleOrNull()
-                val lon = parts[2].trim().toDoubleOrNull()
-                if (url.isEmpty() || lat == null || lon == null) continue
-                if (seen.add(url)) {
-                    result.add(RelayInfo(url = url, latitude = lat, longitude = lon))
-                }
-            }
+        val csv = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return nostrParseRelayDirectoryCsv(csv).map {
+            RelayInfo(url = it.url, latitude = it.latitude, longitude = it.longitude)
         }
-        return result
     }
 
     private fun fileSha256Hex(file: File): String = try {

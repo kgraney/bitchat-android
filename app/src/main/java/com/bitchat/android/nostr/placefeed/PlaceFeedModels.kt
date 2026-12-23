@@ -1,6 +1,7 @@
 package com.bitchat.android.nostr.placefeed
 
 import com.bitchat.android.nostr.NostrProtocol
+import com.bitchat.core.placeFeedSanitizeNickname
 
 /**
  * Sort order for the Place Feed timeline. Matches iOS `PlaceFeedSort`.
@@ -157,33 +158,7 @@ object PlaceFeedValidation {
     fun isValidGeohash(raw: String): Boolean =
         com.bitchat.android.geohash.Geohash.canonicalize(raw) != null
 
-    /** Strips control chars/newlines and caps nickname to [MAX_NICKNAME_UTF8_BYTES] UTF-8 bytes. */
-    fun sanitizeNickname(raw: String?): String? {
-        if (raw == null) return null
-        val cleaned = buildString(raw.length) {
-            for (ch in raw) {
-                if (!Character.isISOControl(ch) && ch != '\n' && ch != '\r') {
-                    append(ch)
-                }
-            }
-        }.trim()
-        if (cleaned.isEmpty()) return null
-        val bytes = cleaned.toByteArray(Charsets.UTF_8)
-        if (bytes.size <= MAX_NICKNAME_UTF8_BYTES) return cleaned
-        // Truncate safely on code-point boundary
-        val sb = StringBuilder()
-        var usedBytes = 0
-        var i = 0
-        while (i < cleaned.length) {
-            val cp = cleaned.codePointAt(i)
-            val charCount = Character.charCount(cp)
-            val chunk = cleaned.substring(i, i + charCount)
-            val chunkBytes = chunk.toByteArray(Charsets.UTF_8).size
-            if (usedBytes + chunkBytes > MAX_NICKNAME_UTF8_BYTES) break
-            sb.append(chunk)
-            usedBytes += chunkBytes
-            i += charCount
-        }
-        return sb.toString().trim().takeIf { it.isNotEmpty() }
-    }
+    /** Strips control chars/newlines and caps nickname to [MAX_NICKNAME_UTF8_BYTES] UTF-8 bytes via `bitchat-core`. */
+    fun sanitizeNickname(raw: String?): String? =
+        raw?.let { placeFeedSanitizeNickname(it) }
 }

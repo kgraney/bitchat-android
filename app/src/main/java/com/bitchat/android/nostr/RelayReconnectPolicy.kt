@@ -1,11 +1,12 @@
 package com.bitchat.android.nostr
 
 import com.bitchat.android.util.AppConstants
-import kotlin.math.min
-import kotlin.math.pow
+import com.bitchat.core.nostrRelayReconnectBackoffMs
+import com.bitchat.core.nostrRelayReconnectNextAttempt
 
 /**
- * Reconnect schedule for a Nostr relay socket.
+ * Reconnect schedule for a Nostr relay socket, backed by shared Rust `bitchat-core`
+ * (formally verified with Kani).
  *
  * A phone loses its data connection constantly — airplane mode, a tunnel, a
  * Wi-Fi to cellular handover, a dead zone — and every relay fails at once when
@@ -33,13 +34,9 @@ internal object RelayReconnectPolicy {
 
     /** Attempt number to record after a failure at [previousAttempts]. */
     fun nextAttempt(previousAttempts: Int): Int =
-        (previousAttempts.coerceAtLeast(0) + 1).coerceAtMost(SATURATION_ATTEMPTS)
+        nostrRelayReconnectNextAttempt(previousAttempts).toInt()
 
     /** Delay before the reconnect for a given attempt number (1-based). */
-    fun backoffMs(attempt: Int): Long {
-        val step = attempt.coerceAtLeast(1)
-        val exponential = AppConstants.Nostr.INITIAL_BACKOFF_INTERVAL_MS *
-            AppConstants.Nostr.BACKOFF_MULTIPLIER.pow(step - 1.0)
-        return min(exponential, AppConstants.Nostr.MAX_BACKOFF_INTERVAL_MS.toDouble()).toLong()
-    }
+    fun backoffMs(attempt: Int): Long =
+        nostrRelayReconnectBackoffMs(attempt).toLong()
 }
