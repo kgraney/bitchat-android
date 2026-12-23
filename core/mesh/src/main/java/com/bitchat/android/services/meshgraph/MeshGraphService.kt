@@ -43,7 +43,11 @@ class MeshGraphService private constructor() {
     ) {
         synchronized(this) {
             val originBytes = internPeerId(originPeerID)
-            val neighborBytes = neighborsOrNull?.map { internPeerId(it) }
+            // On Android, an omitted direct-neighbors TLV (`neighborsOrNull == null`) from a
+            // newer announcement signals that the peer currently has zero direct neighbors;
+            // pass an explicit empty list to `bitchat-core` (`Some(&[])`) so stale edges are
+            // cleared, while `updateNickname` passes `null` (`None`) to preserve claims.
+            val neighborBytes = neighborsOrNull?.map { internPeerId(it) } ?: emptyList()
             val changed = coreGraph.updateFromAnnouncement(
                 origin = originBytes,
                 nickname = originNickname,

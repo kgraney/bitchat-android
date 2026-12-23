@@ -511,19 +511,34 @@ class FragmentManagerTest {
         )
 
         val idRejected = ByteArray(8) { 0x12 }
+        val overLimitTotal = com.bitchat.android.util.AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS + 1
+        // Outbound encoding via bitchat-core now rejects total > 10_000 up front as InvalidFragment.
+        assertThrows(com.bitchat.core.WireException.InvalidFragment::class.java) {
+            FragmentPayload(
+                fragmentID = idRejected,
+                index = 0,
+                total = overLimitTotal,
+                originalType = MessageType.FILE_TRANSFER.value,
+                data = byteArrayOf(0x01)
+            ).encode()
+        }
+        // Craft a raw inbound wire frame claiming total = 10_001 to verify inbound rejection too.
+        val rawRejectedPayload = ByteArray(FragmentPayload.HEADER_SIZE + 1).apply {
+            idRejected.copyInto(this, destinationOffset = 0)
+            this[8] = 0
+            this[9] = 0
+            this[10] = ((overLimitTotal ushr 8) and 0xFF).toByte()
+            this[11] = (overLimitTotal and 0xFF).toByte()
+            this[12] = MessageType.FILE_TRANSFER.value.toByte()
+            this[13] = 0x01
+        }
         val rejected = BitchatPacket(
             version = 1u,
             type = MessageType.FRAGMENT.value,
             senderID = hexStringToByteArray(senderID),
             recipientID = null,
             timestamp = 1u,
-            payload = FragmentPayload(
-                fragmentID = idRejected,
-                index = 0,
-                total = com.bitchat.android.util.AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS + 1,
-                originalType = MessageType.FILE_TRANSFER.value,
-                data = byteArrayOf(0x01)
-            ).encode(),
+            payload = rawRejectedPayload,
             ttl = 7u
         )
         assertNull(fragmentManager.handleFragment(rejected))
