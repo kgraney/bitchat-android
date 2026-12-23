@@ -14,6 +14,9 @@ import com.bitchat.android.util.toHexString
 import com.bitchat.android.features.voice.LiveVoiceManager
 import com.bitchat.android.features.voice.LiveVoiceScope
 import com.bitchat.android.features.voice.VoiceBurstPacket
+import com.bitchat.core.IncomingFileValidationResult
+import com.bitchat.core.protocolIsFileTransferSelfEcho
+import com.bitchat.core.protocolPlanIncomingFileDelivery
 import kotlinx.coroutines.*
 import java.util.*
 
@@ -140,6 +143,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                     // derives too (as on iOS); anything else a unique one.
                     val file = com.bitchat.android.model.BitchatFilePacket.decode(noisePayload.data)
                     if (file != null) {
+                        val validation = com.bitchat.android.features.file.FileUtils.validateIncomingFile(file)
+                        if (validation !is IncomingFileValidationResult.Accepted) {
+                            Log.w(TAG, "Dropping invalid encrypted file transfer from ${peerID.take(8)}: $validation")
+                            return true
+                        }
                         Log.d(TAG, "Encrypted file from $peerID: ${file.fileSize} bytes")
                         val sharedId = privateMediaMessageID(
                             wireMode = PrivateMediaWireMode.ENCRYPTED_NOISE_0X20,
@@ -537,6 +545,30 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val packet = routed.packet
         val peerID = routed.peerID ?: "unknown"
         if (peerID == myPeerID) return false
+        val isFileTransfer = MessageType.fromValue(packet.type) == MessageType.FILE_TRANSFER
+        if (isFileTransfer) {
+            val localIdBytes = hexStringToByteArray(myPeerID)
+            if (protocolIsFileTransferSelfEcho(packet.senderID, localIdBytes, isRsr = false, ttl = packet.ttl)) {
+                return false
+            }
+            val deliveryPlan = protocolPlanIncomingFileDelivery(
+                recipientId = packet.recipientID,
+                localPeerId = localIdBytes,
+                isRsr = false
+            ) ?: return true
+            val activePeer = delegate?.getPeerInfo(peerID)
+            val senderNickname = activePeer?.nickname ?: delegate?.getPeerNickname(peerID)
+            if (activePeer != null && senderNickname != null) {
+                Log.d(TAG, "Received file transfer from $senderNickname")
+                delegate?.updatePeerNickname(peerID, senderNickname)
+            }
+            return if (deliveryPlan.isPrivateMessage) {
+                handlePrivateMessage(packet, peerID)
+                true
+            } else {
+                handleBroadcastMessage(routed)
+            }
+        }
         val activePeer = delegate?.getPeerInfo(peerID)
         val senderNickname = activePeer?.nickname ?: delegate?.getPeerNickname(peerID)
         if (activePeer != null && senderNickname != null) {
@@ -635,7 +667,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             val isFileTransfer = com.bitchat.android.protocol.MessageType.fromValue(packet.type) == com.bitchat.android.protocol.MessageType.FILE_TRANSFER
             val file = com.bitchat.android.model.BitchatFilePacket.decode(packet.payload)
             if (file != null) {
-
+                val validation = com.bitchat.android.features.file.FileUtils.validateIncomingFile(file)
+                if (validation !is IncomingFileValidationResult.Accepted) {
+                    Log.w(TAG, "Dropping invalid broadcast file transfer from ${peerID.take(8)}: $validation")
+                    return false
+                }
                 val savedPath = com.bitchat.android.features.file.FileUtils.saveIncomingFile(appContext, file)
                 val message = BitchatMessage(
                     id = PacketIdUtil.computeIdHex(packet).uppercase(),
@@ -706,7 +742,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             // Try file packet first (voice, image, etc.) and log outcome for FILE_TRANSFER
             val file = com.bitchat.android.model.BitchatFilePacket.decode(packet.payload)
             if (file != null) {
-
+                val validation = com.bitchat.android.features.file.FileUtils.validateIncomingFile(file)
+                if (validation !is IncomingFileValidationResult.Accepted) {
+                    Log.w(TAG, "Dropping invalid private file transfer from ${peerID.take(8)}: $validation")
+                    return
+                }
                 val savedPath = com.bitchat.android.features.file.FileUtils.saveIncomingFile(appContext, file)
                 val message = BitchatMessage(
                     id = java.util.UUID.randomUUID().toString().uppercase(),

@@ -578,6 +578,11 @@ class NostrDirectMessageHandler(
             NoisePayloadType.FILE_TRANSFER -> {
                 val file = BitchatFilePacket.decode(payload.data)
                 if (file != null) {
+                    val validation = FileUtils.validateIncomingFile(file)
+                    if (validation !is com.bitchat.core.IncomingFileValidationResult.Accepted) {
+                        Log.w(TAG, "Dropping invalid Nostr file transfer from $conversationID: $validation")
+                        return
+                    }
                     val uniqueMsgId = java.util.UUID.randomUUID().toString().uppercase()
                     val savedPath = FileUtils.saveIncomingFile(application, file)
                     val message = BitchatMessage(

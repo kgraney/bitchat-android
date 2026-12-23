@@ -212,11 +212,12 @@ class MessageHandlerTest {
             whenever(delegate.getBroadcastRecipient()).thenReturn(SpecialRecipients.BROADCAST)
             whenever(delegate.getPeerNickname(peerID)).thenReturn(nickname)
             whenever(delegate.verifySignature(any(), eq(peerID))).thenReturn(true)
+            val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
             val file = BitchatFilePacket(
                 fileName = "legacy-valid.jpg",
-                fileSize = 3,
+                fileSize = jpegBytes.size.toLong(),
                 mimeType = "image/jpeg",
-                content = byteArrayOf(1, 2, 3)
+                content = jpegBytes
             )
             val packet = BitchatPacket(
                 version = 2u,
@@ -239,11 +240,12 @@ class MessageHandlerTest {
     @Test
     fun `encrypted prerelease iOS Noise 0x09 private media is delivered`() {
         runBlocking {
+            val pdfBytes = "%PDF-1.4\n".toByteArray(Charsets.US_ASCII)
             val file = BitchatFilePacket(
                 fileName = "prerelease-ios.pdf",
-                fileSize = 4,
+                fileSize = pdfBytes.size.toLong(),
                 mimeType = "application/pdf",
-                content = byteArrayOf(1, 2, 3, 4)
+                content = pdfBytes
             )
             val prereleasePlaintext = byteArrayOf(0x09) + file.encode()!!
             val ciphertext = byteArrayOf(0x41, 0x42, 0x43)
@@ -295,15 +297,74 @@ class MessageHandlerTest {
         }
     }
 
+    @Test
+    fun `spoofed magic bytes and disallowed MIME types are rejected before writing to disk`() = runBlocking {
+        val spoofedJpeg = BitchatFilePacket(
+            fileName = "../../evil.jpg",
+            fileSize = 18,
+            mimeType = "image/jpeg",
+            content = "<script>x</script>".toByteArray()
+        )
+        val htmlMime = BitchatFilePacket(
+            fileName = "index.html",
+            fileSize = 13,
+            mimeType = "text/html",
+            content = "<html></html>".toByteArray()
+        )
+        whenever(delegate.getPeerNickname(peerID)).thenReturn(nickname)
+        whenever(delegate.getMyNickname()).thenReturn("me")
+        whenever(delegate.getBroadcastRecipient()).thenReturn(SpecialRecipients.BROADCAST)
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
+
+        for (badFile in listOf(spoofedJpeg, htmlMime)) {
+            val ct = byteArrayOf(0x71)
+            whenever(delegate.decryptFromPeer(eq(ct), eq(peerID))).thenReturn(
+                NoiseDecryptionResult(
+                    NoisePayload(NoisePayloadType.FILE_TRANSFER, badFile.encode()!!).encode(),
+                    authenticatedSession
+                )
+            )
+            handler.handleNoiseEncrypted(
+                RoutedPacket(
+                    BitchatPacket(
+                        version = 2u,
+                        type = MessageType.NOISE_ENCRYPTED.value,
+                        senderID = peerID.hexToBytes(),
+                        recipientID = myPeerID.hexToBytes(),
+                        timestamp = System.currentTimeMillis().toULong(),
+                        payload = ct,
+                        signature = signature,
+                        ttl = 7u
+                    ),
+                    peerID,
+                    "direct-link"
+                )
+            )
+            val broadcastPkt = BitchatPacket(
+                version = 2u,
+                type = MessageType.FILE_TRANSFER.value,
+                senderID = peerID.hexToBytes(),
+                recipientID = SpecialRecipients.BROADCAST,
+                timestamp = System.currentTimeMillis().toULong(),
+                payload = badFile.encode()!!,
+                signature = signature,
+                ttl = 7u
+            )
+            assertFalse(handler.handleMessage(RoutedPacket(broadcastPkt, peerID, "direct-link")))
+        }
+        verify(delegate, never()).onMessageReceived(any())
+    }
+
     private suspend fun receiveEncryptedPhoto(alreadyHere: Boolean): String {
         val fileName = "img_20260101_000000_11111111-2222-3333-4444-555555555555.jpg"
         val sharedID = com.bitchat.android.model.PrivateMediaMessageIdentity
             .stableID(peerID, myPeerID, fileName)!!
+        val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
         val file = BitchatFilePacket(
             fileName = fileName,
-            fileSize = 4,
+            fileSize = jpegBytes.size.toLong(),
             mimeType = "image/jpeg",
-            content = byteArrayOf(1, 2, 3, 4)
+            content = jpegBytes
         )
         val ciphertext = byteArrayOf(0x41, 0x42, 0x43)
         whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(

@@ -4,15 +4,11 @@ package com.bitchat.android.features.voice
 import android.content.Context
 import android.media.MediaRecorder
 import android.util.Log
-import kotlinx.coroutines.Dispatchers
+import com.bitchat.core.mediaOutgoingVoiceFilename
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Simple MediaRecorder wrapper that records to M4A (AAC) for wide compatibility.
@@ -52,7 +48,7 @@ class VoiceRecorder(
     private fun startClassic(): File? {
         return try {
             val dir = File(context.filesDir, "voicenotes/outgoing").apply { mkdirs() }
-            val name = "voice_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".m4a"
+            val name = mediaOutgoingVoiceFilename(System.currentTimeMillis() / 1000L, null)
             val file = File(dir, name)
             val rec = MediaRecorder()
             rec.setAudioSource(MediaRecorder.AudioSource.MIC)

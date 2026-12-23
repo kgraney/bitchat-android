@@ -7,6 +7,14 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.BitchatMessageType
+import com.bitchat.core.FilePacket as CoreFilePacket
+import com.bitchat.core.IncomingFileValidationResult
+import com.bitchat.core.MediaCategory
+import com.bitchat.core.mediaIsSafeFilename
+import com.bitchat.core.mediaMimeCategory
+import com.bitchat.core.mediaParseAllowedMime
+import com.bitchat.core.mediaSanitizeIncomingFilename
+import com.bitchat.core.mediaValidateIncomingFilePacket
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -190,36 +198,52 @@ object FileUtils {
     }
 
     /**
+     * Validate an incoming file packet (size bounds, MIME allowlist, and magic-byte header match)
+     * via shared Rust `bitchat-core`.
+     */
+    fun validateIncomingFile(
+        file: com.bitchat.android.model.BitchatFilePacket
+    ): IncomingFileValidationResult = mediaValidateIncomingFilePacket(
+        CoreFilePacket(
+            fileName = file.fileName.takeIf { it.isNotBlank() },
+            fileSize = file.fileSize.takeIf { it >= 0L }?.toULong(),
+            mimeType = file.mimeType.takeIf { it.isNotBlank() },
+            content = file.content
+        )
+    )
+
+    /**
      * Save an incoming file packet to app storage and return absolute path.
-     * Mirrors existing behavior used in MessageHandler (preserves names and folders).
+     * Sanitizes untrusted wire filenames via `bitchat-core` so traversal segments, path separators,
+     * control characters, and dotfiles can never escape the incoming media directory.
      */
     fun saveIncomingFile(
         context: Context,
         file: com.bitchat.android.model.BitchatFilePacket
     ): String {
-        val lowerMime = file.mimeType.lowercase()
-        val isImage = lowerMime.startsWith("image/")
+        val allowedMime = mediaParseAllowedMime(file.mimeType)
+        val isImage = allowedMime?.let { mediaMimeCategory(it) == MediaCategory.IMAGE }
+            ?: file.mimeType.lowercase().startsWith("image/")
         // FIX: Use cacheDir instead of filesDir to prevent storage exhaustion attacks (Issue #592)
         // Files in cacheDir are eligible for automatic system cleanup when space is low
         val baseDir = context.cacheDir
         val subdir = if (isImage) "images/incoming" else "files/incoming"
         val dir = java.io.File(baseDir, subdir).apply { mkdirs() }
 
-        fun extFromMime(m: String): String = when (m.lowercase()) {
-            "image/jpeg", "image/jpg" -> ".jpg"
-            "image/png" -> ".png"
-            "image/webp" -> ".webp"
-            "application/pdf" -> ".pdf"
-            "text/plain" -> ".txt"
-            else -> if (isImage) ".jpg" else ".bin"
+        var safeName = if (allowedMime != null) {
+            mediaSanitizeIncomingFilename(file.fileName.takeIf { it.isNotBlank() }, allowedMime)
+        } else {
+            val fallbackExt = when (file.mimeType.lowercase()) {
+                "text/plain" -> ".txt"
+                else -> if (isImage) ".jpg" else ".bin"
+            }
+            val candidate = file.fileName.substringAfterLast('/').substringAfterLast('\\')
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trimStart('.')
+            val baseName = candidate.takeIf { it.isNotBlank() && mediaIsSafeFilename(it) }
+                ?: if (isImage) "img" else "file"
+            if (baseName.contains('.')) baseName else baseName + fallbackExt
         }
-
-        // Prefer transmitted original name; ensure uniqueness to avoid overwrites
-        val baseName = (file.fileName.takeIf { it.isNotBlank() }
-            ?: (if (isImage) "img" else "file"))
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val ext = extFromMime(lowerMime)
-        var safeName = if (baseName.contains('.')) baseName else baseName + ext
         var idx = 1
         while (java.io.File(dir, safeName).exists() && idx < 1000) {
             val dot = safeName.lastIndexOf('.')
@@ -265,9 +289,16 @@ object FileUtils {
     }
 
     /**
-     * Classify BitchatMessageType from MIME string used in file messages.
+     * Classify BitchatMessageType from MIME string used in file messages via `bitchat-core`.
      */
     fun messageTypeForMime(mime: String): com.bitchat.android.model.BitchatMessageType {
+        mediaParseAllowedMime(mime)?.let { allowed ->
+            return when (mediaMimeCategory(allowed)) {
+                MediaCategory.IMAGE -> com.bitchat.android.model.BitchatMessageType.Image
+                MediaCategory.AUDIO -> com.bitchat.android.model.BitchatMessageType.Audio
+                MediaCategory.FILE -> com.bitchat.android.model.BitchatMessageType.File
+            }
+        }
         val lower = mime.lowercase()
         return when {
             lower.startsWith("image/") -> com.bitchat.android.model.BitchatMessageType.Image
