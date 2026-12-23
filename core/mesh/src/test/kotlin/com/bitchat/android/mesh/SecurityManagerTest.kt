@@ -10,7 +10,6 @@ import com.bitchat.android.noise.NoiseSessionError
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
 import kotlinx.coroutines.runBlocking
-import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -105,69 +104,85 @@ class SecurityManagerTest {
 
     @Test
     fun `cleanup serializes timestamp traversal with concurrent packet tracking`() {
-        assertCleanupSerializesWrites("messageTimestamps")
+        val baseNow = 1_700_000_000_000L
+        securityManager.clockMs = { baseNow }
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
+        val writer = executor.submit {
+            check(start.await(5, TimeUnit.SECONDS))
+            repeat(200) { idx ->
+                val pkt = BitchatPacket(
+                    version = 1u,
+                    type = MessageType.NOISE_ENCRYPTED.value,
+                    senderID = otherPeerID.hexToByteArrayForTest(),
+                    recipientID = myPeerID.hexToByteArrayForTest(),
+                    timestamp = baseNow.toULong(),
+                    payload = byteArrayOf((idx ushr 8).toByte(), idx.toByte(), 0x55),
+                    ttl = 7u
+                )
+                assertTrue(securityManager.validatePacket(pkt, otherPeerID))
+            }
+        }
+        val cleaner = executor.submit {
+            check(start.await(5, TimeUnit.SECONDS))
+            repeat(200) { idx ->
+                securityManager.cleanupOldData(baseNow + idx)
+            }
+        }
+        try {
+            start.countDown()
+            writer.get(10, TimeUnit.SECONDS)
+            cleaner.get(10, TimeUnit.SECONDS)
+            // Fresh entries remain deduplicated after concurrent cleanup within TTL.
+            val replay = BitchatPacket(
+                version = 1u,
+                type = MessageType.NOISE_ENCRYPTED.value,
+                senderID = otherPeerID.hexToByteArrayForTest(),
+                recipientID = myPeerID.hexToByteArrayForTest(),
+                timestamp = baseNow.toULong(),
+                payload = byteArrayOf(0, 0, 0x55),
+                ttl = 7u
+            )
+            assertFalse(securityManager.validatePacket(replay, otherPeerID))
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     @Test
     fun `cleanup serializes timestamp traversal with concurrent handshake tracking`() {
-        assertCleanupSerializesWrites("keyExchangeTimestamps")
-    }
-
-    private fun assertCleanupSerializesWrites(fieldName: String) {
-        val allowWrite = CountDownLatch(1)
-        val writeFinished = CountDownLatch(1)
-        lateinit var timestamps: MutableMap<String, Long>
-        val backing = object : LinkedHashMap<String, Long>() {
-            override val entries: MutableSet<MutableMap.MutableEntry<String, Long>>
-                get() {
-                    val original = super.entries
-                    return object : AbstractMutableSet<MutableMap.MutableEntry<String, Long>>() {
-                        override val size get() = original.size
-                        override fun add(element: MutableMap.MutableEntry<String, Long>) =
-                            error("Not used")
-                        override fun iterator(): MutableIterator<MutableMap.MutableEntry<String, Long>> {
-                            val iterator = original.iterator()
-                            var first = true
-                            return object : MutableIterator<MutableMap.MutableEntry<String, Long>> {
-                                override fun hasNext() = iterator.hasNext()
-                                override fun remove() = iterator.remove()
-                                override fun next(): MutableMap.MutableEntry<String, Long> {
-                                    if (first) {
-                                        first = false
-                                        allowWrite.countDown()
-                                        // A correct synchronized traversal blocks the writer. An
-                                        // unguarded traversal deterministically exposes the CME.
-                                        if (!Thread.holdsLock(timestamps)) {
-                                            assertTrue(writeFinished.await(5, TimeUnit.SECONDS))
-                                        }
-                                    }
-                                    return iterator.next()
-                                }
-                            }
-                        }
-                    }
-                }
-        }
-        timestamps = Collections.synchronizedMap(backing)
-        timestamps["expired-a"] = 1L
-        timestamps["expired-b"] = 2L
-        SecurityManager::class.java.getDeclaredField(fieldName).apply {
-            isAccessible = true
-            set(securityManager, timestamps)
-        }
-        val now = 10_000_000L
-        val executor = Executors.newSingleThreadExecutor()
+        val baseNow = 1_700_000_000_000L
+        securityManager.clockMs = { baseNow }
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
         val writer = executor.submit {
-            check(allowWrite.await(5, TimeUnit.SECONDS))
-            timestamps["fresh"] = now
-            writeFinished.countDown()
+            check(start.await(5, TimeUnit.SECONDS))
+            runBlocking {
+                repeat(100) { idx ->
+                    val routed = handshakePacket(
+                        payload = ByteArray(20) { i -> if (i < 16) 0x42 else (idx + i).toByte() }
+                    )
+                    assertTrue(securityManager.handleNoiseHandshake(routed))
+                }
+            }
+        }
+        val cleaner = executor.submit {
+            check(start.await(5, TimeUnit.SECONDS))
+            repeat(100) { idx ->
+                securityManager.cleanupOldData(baseNow + idx)
+            }
         }
         try {
-            securityManager.cleanupOldData(now)
-            writer.get(5, TimeUnit.SECONDS)
-            assertTrue(timestamps.keys == setOf("fresh"))
+            start.countDown()
+            writer.get(10, TimeUnit.SECONDS)
+            cleaner.get(10, TimeUnit.SECONDS)
+            // Handshake payloads sharing the first 16 bytes but differing after byte 16 must NOT collide.
+            val distinctTail = handshakePacket(
+                payload = ByteArray(20) { i -> if (i < 16) 0x42 else (0xFE - i).toByte() }
+            )
+            assertTrue(runBlocking { securityManager.handleNoiseHandshake(distinctTail) })
+            assertFalse(runBlocking { securityManager.handleNoiseHandshake(distinctTail) })
         } finally {
-            allowWrite.countDown()
             executor.shutdownNow()
         }
     }

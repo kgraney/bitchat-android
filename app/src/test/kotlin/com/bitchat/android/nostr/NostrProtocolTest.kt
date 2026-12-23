@@ -1,6 +1,7 @@
 package com.bitchat.android.nostr
 
 import com.google.gson.Gson
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -273,6 +274,32 @@ class NostrProtocolTest {
             content = ""
         ).sign(alice.privateKeyHex)
         assertEquals(emptyList<String>(), NostrProtocol.parseDmRelayList(wrongKind))
+    }
+
+    @Test
+    fun geohashPresenceAndEphemeralEvents_signAndVerifyViaCore() = runBlocking {
+        val alice = NostrIdentity.generate()
+        val presence = NostrProtocol.createGeohashPresenceEvent("u4pru", alice)
+        assertEquals(NostrKind.GEOHASH_PRESENCE, presence.kind)
+        assertEquals("", presence.content)
+        assertEquals(listOf(listOf("g", "u4pru")), presence.tags)
+        assertEquals(alice.publicKeyHex, presence.pubkey)
+        assertTrue(presence.isValidSignature())
+
+        val chat = NostrProtocol.createEphemeralGeohashEvent(
+            content = "hello world",
+            geohash = "u4pru",
+            senderIdentity = alice,
+            nickname = "Alice",
+            teleported = true
+        )
+        assertEquals(NostrKind.EPHEMERAL_EVENT, chat.kind)
+        assertEquals("hello world", chat.content)
+        assertEquals(
+            listOf(listOf("g", "u4pru"), listOf("n", "Alice"), listOf("t", "teleport")),
+            chat.tags
+        )
+        assertTrue(chat.isValidSignature())
     }
 
     @Test

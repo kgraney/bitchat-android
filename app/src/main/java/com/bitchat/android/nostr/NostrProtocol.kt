@@ -3,7 +3,12 @@ package com.bitchat.android.nostr
 import android.util.Log
 import com.bitchat.core.NostrEvent as CoreNostrEvent
 import com.bitchat.core.PlaceFeedMediaAttachment
+import com.bitchat.core.nostrCreateDmRelayListEvent
+import com.bitchat.core.nostrCreateEphemeralGeohashEvent
+import com.bitchat.core.nostrCreateGeohashPresenceEvent
+import com.bitchat.core.nostrIsGiftWrapAddressedTo
 import com.bitchat.core.nostrNormalizeRelayUrl
+import com.bitchat.core.nostrParseDmRelayList
 import com.bitchat.core.placeFeedEncodeImetaTag
 import com.bitchat.core.placeFeedIsValidHexIdentifier
 import com.bitchat.core.placeFeedNormalizePubkeyHex
@@ -296,25 +301,11 @@ object NostrProtocol {
     }
 
     /**
-     * Checks whether the outer tags of [giftWrap] address [recipientPubkeyHex] and no other key.
-     * Matches iOS `NostrProtocol.isGiftWrapAddressed`.
+     * Checks whether the outer tags of [giftWrap] address [recipientPubkeyHex] and no other key,
+     * delegated to `bitchat-core` (`nostrIsGiftWrapAddressedTo`).
      */
-    fun isGiftWrapAddressed(giftWrap: NostrEvent, recipientPubkeyHex: String): Boolean {
-        val normalizedRecipient = recipientPubkeyHex.lowercase()
-        if (!HEX_64_REGEX.matches(normalizedRecipient)) return false
-
-        if (giftWrap.content.startsWith("v2:")) {
-            return giftWrap.tags.size == 1 &&
-                giftWrap.tags[0].size == 2 &&
-                giftWrap.tags[0][0] == "p" &&
-                giftWrap.tags[0][1].equals(normalizedRecipient, ignoreCase = true)
-        }
-        val pTags = giftWrap.tags.filter { it.firstOrNull() == "p" }
-        if (pTags.isEmpty()) return false
-        return pTags.all { tag ->
-            tag.size >= 2 && tag[1].equals(normalizedRecipient, ignoreCase = true)
-        }
-    }
+    fun isGiftWrapAddressed(giftWrap: NostrEvent, recipientPubkeyHex: String): Boolean =
+        nostrIsGiftWrapAddressedTo(giftWrap.toCoreEvent(), recipientPubkeyHex)
 
     /**
      * Decrypt a received private envelope (auto-detecting BitChat legacy `v2:` vs. standard NIP-44 v2)
@@ -454,7 +445,7 @@ object NostrProtocol {
     }
 
     /**
-     * Create a signed NIP-17 kind-10050 DM relay list event.
+     * Create a signed NIP-17 kind-10050 DM relay list event via `bitchat-core`.
      * Filters to valid public `wss://` relay URLs, deduplicates, and caps at [MAX_DM_RELAYS].
      */
     fun createDmRelayListEvent(
@@ -462,39 +453,22 @@ object NostrProtocol {
         senderIdentity: NostrIdentity,
         createdAt: Int = (System.currentTimeMillis() / 1000).toInt()
     ): NostrEvent {
-        val sanitized = relayUrls
-            .mapNotNull(::normalizeRelayUrl)
-            .distinct()
-            .take(MAX_DM_RELAYS)
-        val tags = sanitized.map { listOf("relay", it) }
-        val event = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex.lowercase(),
-            createdAt = createdAt,
-            kind = NostrKind.DM_RELAY_LIST,
-            tags = tags,
-            content = ""
-        )
-        return event.sign(senderIdentity.privateKeyHex)
+        // Apply Android's strict public-wss:// filter (rejecting queries, fragments, and .onion)
+        // before delegating kind-10050 construction, dedup/cap, and Schnorr signing to bitchat-core.
+        val sanitized = relayUrls.mapNotNull(::normalizeRelayUrl)
+        return nostrCreateDmRelayListEvent(
+            relayUrls = sanitized,
+            senderPrivateKeyHex = senderIdentity.privateKeyHex,
+            nowUnixSecs = createdAt.toLong()
+        ).toAndroidEvent()
     }
 
     /**
-     * Parses valid public `wss://` relay URLs from a verified NIP-17 kind-10050 event.
+     * Parses valid public `wss://` relay URLs from a verified NIP-17 kind-10050 event via `bitchat-core`.
      * Returns an empty list if kind or signature verification fails.
      */
-    fun parseDmRelayList(event: NostrEvent): List<String> {
-        if (event.kind != NostrKind.DM_RELAY_LIST || !event.isValidSignature()) {
-            return emptyList()
-        }
-        val seen = LinkedHashSet<String>()
-        for (tag in event.tags) {
-            if (tag.size >= 2 && tag[0] == "relay") {
-                val normalized = normalizeRelayUrl(tag[1]) ?: continue
-                seen.add(normalized)
-                if (seen.size >= MAX_DM_RELAYS) break
-            }
-        }
-        return seen.toList()
-    }
+    fun parseDmRelayList(event: NostrEvent): List<String> =
+        nostrParseDmRelayList(event.toCoreEvent()).mapNotNull(::normalizeRelayUrl)
 
     /**
      * Create a geohash-scoped text note (kind 1) for Place Feed, compatible with iOS
@@ -673,17 +647,7 @@ object NostrProtocol {
      * emoji via `bitchat-core`.
      */
     fun parseReactionTarget(event: NostrEvent): ReactionTarget? =
-        placeFeedParseReactionTarget(
-            CoreNostrEvent(
-                id = event.id,
-                pubkey = event.pubkey,
-                createdAt = event.createdAt.toLong(),
-                kind = event.kind.toUInt(),
-                tags = event.tags,
-                content = event.content,
-                sig = event.sig
-            )
-        )?.let {
+        placeFeedParseReactionTarget(event.toCoreEvent())?.let {
             ReactionTarget(targetEventID = it.targetEventId, emoji = it.emoji)
         }
 
@@ -730,30 +694,23 @@ object NostrProtocol {
         placeFeedIsValidHexIdentifier(value)
 
     /**
-     * Create a geohash-scoped presence event (kind 20001)
-     * Has no content and no nickname, used for participant counting
+     * Create a geohash-scoped presence event (kind 20001) via `bitchat-core`.
+     * Has no content and no nickname, used for participant counting.
      */
     suspend fun createGeohashPresenceEvent(
         geohash: String,
         senderIdentity: NostrIdentity
     ): NostrEvent = withContext(Dispatchers.Default) {
-        val tags = mutableListOf<List<String>>()
-        tags.add(listOf("g", geohash))
-
-        val event = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex,
-            createdAt = (System.currentTimeMillis() / 1000).toInt(),
-            kind = NostrKind.GEOHASH_PRESENCE,
-            tags = tags,
-            content = ""
-        )
-
-        return@withContext senderIdentity.signEvent(event)
+        nostrCreateGeohashPresenceEvent(
+            geohash = geohash,
+            senderPrivateKeyHex = senderIdentity.privateKeyHex,
+            nowUnixSecs = System.currentTimeMillis() / 1000L
+        ).toAndroidEvent()
     }
 
     /**
      * Create a geohash-scoped ephemeral public message (kind 20000).
-     * Includes Proof of Work mining if enabled in settings.
+     * Delegates directly to `bitchat-core` when PoW is disabled; mines NIP-13 PoW when enabled.
      */
     suspend fun createEphemeralGeohashEvent(
         content: String,
@@ -762,6 +719,18 @@ object NostrProtocol {
         nickname: String? = null,
         teleported: Boolean = false
     ): NostrEvent = withContext(Dispatchers.Default) {
+        val powSettings = PoWPreferenceManager.getCurrentSettings()
+        if (!powSettings.enabled || powSettings.difficulty <= 0) {
+            return@withContext nostrCreateEphemeralGeohashEvent(
+                content = content,
+                geohash = geohash,
+                senderPrivateKeyHex = senderIdentity.privateKeyHex,
+                nickname = nickname?.takeIf { it.isNotEmpty() },
+                teleported = teleported,
+                nowUnixSecs = System.currentTimeMillis() / 1000L
+            ).toAndroidEvent()
+        }
+
         val tags = mutableListOf<List<String>>()
         tags.add(listOf("g", geohash))
 
@@ -782,30 +751,25 @@ object NostrProtocol {
             content = content
         )
 
-        // Check if Proof of Work is enabled
-        val powSettings = PoWPreferenceManager.getCurrentSettings()
-        if (powSettings.enabled && powSettings.difficulty > 0) {
-            Log.d(TAG, "PoW enabled for geohash event: difficulty=${powSettings.difficulty}")
+        Log.d(TAG, "PoW enabled for geohash event: difficulty=${powSettings.difficulty}")
+        try {
+            PoWPreferenceManager.startMining()
 
-            try {
-                PoWPreferenceManager.startMining()
+            val minedEvent = NostrProofOfWork.mineEvent(
+                event = event,
+                targetDifficulty = powSettings.difficulty,
+                maxIterations = 2_000_000
+            )
 
-                val minedEvent = NostrProofOfWork.mineEvent(
-                    event = event,
-                    targetDifficulty = powSettings.difficulty,
-                    maxIterations = 2_000_000
-                )
-
-                if (minedEvent != null) {
-                    event = minedEvent
-                    val actualDifficulty = NostrProofOfWork.calculateDifficulty(event.id)
-                    Log.d(TAG, "PoW mining successful: target=${powSettings.difficulty}, actual=$actualDifficulty, nonce=${NostrProofOfWork.getNonce(event)}")
-                } else {
-                    Log.w(TAG, "PoW mining failed, proceeding without PoW")
-                }
-            } finally {
-                PoWPreferenceManager.stopMining()
+            if (minedEvent != null) {
+                event = minedEvent
+                val actualDifficulty = NostrProofOfWork.calculateDifficulty(event.id)
+                Log.d(TAG, "PoW mining successful: target=${powSettings.difficulty}, actual=$actualDifficulty, nonce=${NostrProofOfWork.getNonce(event)}")
+            } else {
+                Log.w(TAG, "PoW mining failed, proceeding without PoW")
             }
+        } finally {
+            PoWPreferenceManager.stopMining()
         }
 
         return@withContext senderIdentity.signEvent(event)
@@ -863,6 +827,16 @@ object NostrProtocol {
     }
     
     // MARK: - Private Methods
+
+    private fun CoreNostrEvent.toAndroidEvent(): NostrEvent = NostrEvent(
+        id = id,
+        pubkey = pubkey,
+        createdAt = createdAt.toInt(),
+        kind = kind.toInt(),
+        tags = tags,
+        content = content,
+        sig = sig
+    )
 
     private fun normalizeHexPubkey(pubkeyHex: String): String {
         val normalized = pubkeyHex.trim().lowercase()

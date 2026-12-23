@@ -3,6 +3,7 @@ package com.bitchat.android.geohash
 import com.bitchat.core.geohashDecodeBounds
 import com.bitchat.core.geohashDecodeCenter
 import com.bitchat.core.geohashEncode
+import com.bitchat.core.geohashIsValid
 import com.bitchat.core.geohashNeighbors
 
 /**
@@ -39,11 +40,10 @@ object Geohash {
     }
 
     /**
-     * True when every character of [geohash] is a base32 geohash digit and the
-     * string is non-empty, i.e. when it names an actual cell.
+     * True when [geohash] is 1..[MAX_LENGTH] valid base32 geohash characters (case-insensitive),
+     * delegated to `bitchat-core`.
      */
-    fun isValid(geohash: String): Boolean =
-        geohash.isNotEmpty() && geohash.lowercase().all { charToValue.containsKey(it) }
+    fun isValid(geohash: String): Boolean = geohashIsValid(geohash)
 
     /**
      * Decodes a geohash string to the center latitude/longitude of its cell.
@@ -90,25 +90,6 @@ object Geohash {
      */
     fun neighborsSamePrecision(geohash: String): Set<String> {
         if (!isValid(geohash)) return emptySet()
-        if (geohash.length <= MAX_LENGTH) {
-            return geohashNeighbors(geohash).toSet()
-        }
-        val p = geohash.length
-        val b = decodeToBounds(geohash)
-        val dLat = b.latMax - b.latMin
-        val dLon = b.lonMax - b.lonMin
-        val neighbors = mutableSetOf<String>()
-        for (dy in -1..1) {
-            for (dx in -1..1) {
-                if (dx == 0 && dy == 0) continue
-                val centerLat = (b.latMin + b.latMax) / 2 + dy * dLat
-                var centerLon = (b.lonMin + b.lonMax) / 2 + dx * dLon
-                while (centerLon > 180.0) centerLon -= 360.0
-                while (centerLon < -180.0) centerLon += 360.0
-                val enc = encode(centerLat.coerceIn(-90.0, 90.0), centerLon, p)
-                if (enc.isNotEmpty() && enc != geohash) neighbors.add(enc)
-            }
-        }
-        return neighbors
+        return geohashNeighbors(geohash).toSet()
     }
 }

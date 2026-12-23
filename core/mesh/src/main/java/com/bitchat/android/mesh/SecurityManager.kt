@@ -10,14 +10,13 @@ import com.bitchat.android.noise.AuthenticatedNoiseSession
 import com.bitchat.android.noise.NoiseDecryptionResult
 import com.bitchat.android.util.toHexString
 import com.bitchat.core.AnnounceTrustDecision
+import com.bitchat.core.PacketDeduplicator as CorePacketDeduplicator
 import com.bitchat.core.protocolEvaluateAnnounceTrust
 import com.bitchat.core.protocolIsFreshDirectAnnounceDuplicateAllowed
 import com.bitchat.core.protocolPacketRequiresSignature
 import com.bitchat.core.protocolValidatePacketTimestamp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
-import java.util.*
-import kotlin.collections.mutableSetOf
 
 /**
  * Manages security aspects of the mesh network including duplicate detection,
@@ -35,11 +34,16 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         private const val KEY_EXCHANGE_DEDUP_TIMEOUT = com.bitchat.android.util.AppConstants.Security.KEY_EXCHANGE_DEDUP_TIMEOUT_MS
     }
     
-    // Security tracking
-    private val processedMessages = Collections.synchronizedSet(mutableSetOf<String>())
-    private val processedKeyExchanges = Collections.synchronizedSet(mutableSetOf<String>())
-    private val messageTimestamps = Collections.synchronizedMap(mutableMapOf<String, Long>())
-    private val keyExchangeTimestamps = Collections.synchronizedMap(mutableMapOf<String, Long>())
+    // Security tracking backed by thread-safe Rust bitchat-core PacketDeduplicator
+    // (bounded FIFO + TTL expiry + 128-bit SHA-256 key hashing).
+    private val processedMessages = CorePacketDeduplicator(
+        capacity = MAX_PROCESSED_MESSAGES.toUInt(),
+        ttlMs = MESSAGE_TIMEOUT.toULong()
+    )
+    private val processedKeyExchanges = CorePacketDeduplicator(
+        capacity = MAX_PROCESSED_KEY_EXCHANGES.toUInt(),
+        ttlMs = KEY_EXCHANGE_DEDUP_TIMEOUT.toULong()
+    )
     
     // Delegate for callbacks
     var delegate: SecurityManagerDelegate? = null
@@ -80,10 +84,10 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             return false
         }
 
-        // Duplicate detection
-        val messageID = generateMessageID(packet, peerID)
-        
-        if (processedMessages.contains(messageID)) {
+        // Duplicate detection (SHA-256 128-bit peer-scoped packet key in bitchat-core)
+        val messageKey = generateMessageKeyBytes(packet, peerID)
+
+        if (processedMessages.containsKey(messageKey, nowForSkew)) {
             // Check for ANNOUNCE exception: allow if it looks like a direct neighbor (max TTL)
             // This ensures we observe the same peer on a new direct transport connection,
             // while still dropping looped/relayed duplicates.
@@ -106,10 +110,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         // Record only authenticated packets. Recording an attacker-controlled
         // invalid packet first would let it poison duplicate detection for a
         // later legitimate packet with the same timestamp and payload.
-        synchronized(messageTimestamps) {
-            processedMessages.add(messageID)
-            messageTimestamps[messageID] = currentTime
-        }
+        processedMessages.checkAndInsertKey(messageKey, nowForSkew)
         cleanupWakeup.trySend(Unit)
 
         return true
@@ -136,10 +137,11 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             return false
         }
 
-        // Prevent duplicate handshake processing
-        val exchangeKey = "$peerID-${packet.payload.sliceArray(0 until minOf(16, packet.payload.size)).contentHashCode()}"
+        // Prevent duplicate handshake processing using full-payload SHA-256 128-bit dedup in bitchat-core
+        val nowMs = clockMs().coerceAtLeast(0L).toULong()
+        val exchangeKey = generateHandshakeKeyBytes(peerID, packet.payload)
 
-        if (processedKeyExchanges.contains(exchangeKey)) {
+        if (processedKeyExchanges.containsKey(exchangeKey, nowMs)) {
             return false
         }
 
@@ -148,10 +150,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             // flow and reports whether this exact frame completed authentication. Never infer that
             // from ambient session state: a rejected replacement may leave the old session active.
             val result = encryptionService.processHandshakeMessageWithResult(packet.payload, peerID)
-            synchronized(keyExchangeTimestamps) {
-                processedKeyExchanges.add(exchangeKey)
-                keyExchangeTimestamps[exchangeKey] = System.currentTimeMillis()
-            }
+            processedKeyExchanges.checkAndInsertKey(exchangeKey, nowMs)
             cleanupWakeup.trySend(Unit)
             
             if (result.response != null) {
@@ -241,9 +240,25 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         }
     }
     
-    /** Deduplicates by peer and a hash of packet type, sender, timestamp, and full payload. */
-    private fun generateMessageID(packet: BitchatPacket, peerID: String): String {
-        return "$peerID-${PacketIdUtil.computeIdHex(packet)}"
+    /** Deduplicates by peer and canonical 16-byte SHA-256 packet ID. */
+    private fun generateMessageKeyBytes(packet: BitchatPacket, peerID: String): ByteArray {
+        val peerBytes = peerID.toByteArray(Charsets.UTF_8)
+        val packetIdBytes = PacketIdUtil.computeIdBytes(packet)
+        return ByteArray(peerBytes.size + 1 + packetIdBytes.size).also { out ->
+            peerBytes.copyInto(out, 0)
+            out[peerBytes.size] = 0
+            packetIdBytes.copyInto(out, peerBytes.size + 1)
+        }
+    }
+
+    /** Deduplicates Noise handshakes by peer and full handshake payload bytes (hashed via SHA-256 in bitchat-core). */
+    private fun generateHandshakeKeyBytes(peerID: String, payload: ByteArray): ByteArray {
+        val peerBytes = peerID.toByteArray(Charsets.UTF_8)
+        return ByteArray(peerBytes.size + 1 + payload.size).also { out ->
+            peerBytes.copyInto(out, 0)
+            out[peerBytes.size] = 0
+            payload.copyInto(out, peerBytes.size + 1)
+        }
     }
     
     /**
@@ -365,19 +380,8 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
     fun getDebugInfo(): String {
         return buildString {
             appendLine("=== Security Manager Debug Info ===")
-            appendLine("Processed Messages: ${processedMessages.size}")
-            appendLine("Processed Key Exchanges: ${processedKeyExchanges.size}")
-            appendLine("Message Timestamps: ${messageTimestamps.size}")
-            
-            if (processedKeyExchanges.isNotEmpty()) {
-                appendLine("Key Exchange History:")
-                processedKeyExchanges.take(10).forEach { exchange ->
-                    appendLine("  - $exchange")
-                }
-                if (processedKeyExchanges.size > 10) {
-                    appendLine("  ... and ${processedKeyExchanges.size - 10} more")
-                }
-            }
+            appendLine("Processed Messages: ${processedMessages.len()}")
+            appendLine("Processed Key Exchanges: ${processedKeyExchanges.len()}")
         }
     }
     
@@ -392,80 +396,26 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
                     continue
                 }
                 delay(CLEANUP_INTERVAL)
-                cleanupOldData()
+                cleanupOldData(clockMs())
             }
         }
     }
     
     /**
-     * Clean up old processed messages and timestamps
+     * Clean up expired processed messages and handshake dedup entries via bitchat-core.
      */
-    internal fun cleanupOldData(nowMs: Long = System.currentTimeMillis()) {
-        val cutoffTime = nowMs - MESSAGE_TIMEOUT
-
-        // Synchronized collection wrappers protect individual operations, not iteration.
-        // Keep each timestamp/set pair locked through expiry and capacity eviction so
-        // cleanup cannot remove a freshly recorded entry or traverse a mutating set.
-        synchronized(messageTimestamps) {
-            synchronized(processedMessages) {
-                val messagesToRemove = messageTimestamps.entries.filter { (_, timestamp) ->
-                    timestamp < cutoffTime
-                }.map { it.key }
-                messagesToRemove.forEach { messageId ->
-                    messageTimestamps.remove(messageId)
-                    processedMessages.remove(messageId)
-                }
-                if (processedMessages.size > MAX_PROCESSED_MESSAGES) {
-                    val excess = processedMessages.size - MAX_PROCESSED_MESSAGES
-                    val toRemove = processedMessages.take(excess)
-                    processedMessages.removeAll(toRemove.toSet())
-                    removeFromMessageTimestamps(toRemove)
-                }
-            }
-        }
-
-        synchronized(keyExchangeTimestamps) {
-            synchronized(processedKeyExchanges) {
-                // Expire delayed handshake retries as well as bounding the cache size.
-                val keyExchangeCutoff = nowMs - KEY_EXCHANGE_DEDUP_TIMEOUT
-                val keyExchangesToRemove = keyExchangeTimestamps.entries.filter { (_, timestamp) ->
-                    timestamp < keyExchangeCutoff
-                }.map { it.key }
-                keyExchangesToRemove.forEach { exchangeKey ->
-                    keyExchangeTimestamps.remove(exchangeKey)
-                    processedKeyExchanges.remove(exchangeKey)
-                }
-                if (processedKeyExchanges.size > MAX_PROCESSED_KEY_EXCHANGES) {
-                    val excess = processedKeyExchanges.size - MAX_PROCESSED_KEY_EXCHANGES
-                    val toRemove = processedKeyExchanges.take(excess)
-                    processedKeyExchanges.removeAll(toRemove.toSet())
-                    toRemove.forEach { keyExchangeTimestamps.remove(it) }
-                }
-            }
-        }
-    }
-    
-    /**
-     * Helper to remove entries from messageTimestamps
-     */
-    private fun removeFromMessageTimestamps(messageIds: List<String>) {
-        messageIds.forEach { messageId ->
-            messageTimestamps.remove(messageId)
-        }
+    internal fun cleanupOldData(nowMs: Long = clockMs()) {
+        val clamped = nowMs.coerceAtLeast(0L).toULong()
+        processedMessages.pruneExpired(clamped)
+        processedKeyExchanges.pruneExpired(clamped)
     }
     
     /**
      * Clear all security data
      */
     fun clearAllData() {
-        synchronized(messageTimestamps) {
-            processedMessages.clear()
-            messageTimestamps.clear()
-        }
-        synchronized(keyExchangeTimestamps) {
-            processedKeyExchanges.clear()
-            keyExchangeTimestamps.clear()
-        }
+        processedMessages.clear()
+        processedKeyExchanges.clear()
     }
     
     /**
