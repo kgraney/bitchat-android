@@ -214,4 +214,114 @@ class NostrTransportPanicTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun `panicGeneration aborts in-flight non-suspending sendFavoriteNotification`() {
+        val app = RuntimeEnvironment.getApplication()
+        val sender = NostrIdentity.generate()
+        val recipient = NostrIdentity.generate()
+        val executor = Executors.newFixedThreadPool(2)
+        val dispatcher = executor.asCoroutineDispatcher()
+        val outbound = CopyOnWriteArrayList<NostrEvent>()
+        val prePanicEntered = CountDownLatch(1)
+        val releasePrePanic = CountDownLatch(1)
+        val postPanicSent = CountDownLatch(1)
+        val identityCalls = AtomicInteger(0)
+        val noOpResolver = DmRelayListResolver(
+            subscribe = { _, _, _, _ -> },
+            unsubscribe = {},
+            peerInteropStore = NostrPeerInteropStore.shared,
+            relayTargetsProvider = { emptyList() }
+        )
+
+        val transport = NostrTransport(
+            context = app,
+            senderPeerID = "1122334455667788",
+            peerInteropStore = NostrPeerInteropStore.shared,
+            accountIdentityProvider = {
+                if (identityCalls.incrementAndGet() == 1) {
+                    prePanicEntered.countDown()
+                    assertTrue(releasePrePanic.await(5, TimeUnit.SECONDS))
+                }
+                sender
+            },
+            dmRelayResolverProvider = { noOpResolver },
+            accountEventSender = { event, _ ->
+                outbound += event
+                postPanicSent.countDown()
+            },
+            accountInboxEventSender = { _, _ -> },
+            dispatcher = dispatcher
+        )
+        try {
+            transport.sendFavoriteNotification(
+                to = "aaaabbbbccccdddd",
+                isFavorite = true,
+                recipientNpubOverride = recipient.npub
+            )
+            assertTrue("Expected pre-panic favorite send to enter worker", prePanicEntered.await(5, TimeUnit.SECONDS))
+
+            transport.clearForPanic()
+            transport.senderPeerID = "9988776655443322"
+            releasePrePanic.countDown()
+
+            transport.sendFavoriteNotification(
+                to = "aaaabbbbccccdddd",
+                isFavorite = false,
+                recipientNpubOverride = recipient.npub
+            )
+            assertTrue("Expected post-panic favorite send to be dispatched", postPanicSent.await(5, TimeUnit.SECONDS))
+
+            executor.shutdown()
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
+            assertEquals("Only post-panic favorite notification must be emitted", 1, outbound.size)
+        } finally {
+            transport.cleanup()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `sendFavoriteNotification drops stale notification when expectedSenderPubkeyHex mismatches`() {
+        val app = RuntimeEnvironment.getApplication()
+        val sender = NostrIdentity.generate()
+        val staleSender = NostrIdentity.generate()
+        val recipient = NostrIdentity.generate()
+        val outbound = mutableListOf<NostrEvent>()
+        val noOpResolver = DmRelayListResolver(
+            subscribe = { _, _, _, _ -> },
+            unsubscribe = {},
+            peerInteropStore = NostrPeerInteropStore.shared,
+            relayTargetsProvider = { emptyList() }
+        )
+
+        val transport = NostrTransport(
+            context = app,
+            senderPeerID = "1122334455667788",
+            peerInteropStore = NostrPeerInteropStore.shared,
+            accountIdentityProvider = { sender },
+            dmRelayResolverProvider = { noOpResolver },
+            accountEventSender = { event, _ -> outbound += event },
+            accountInboxEventSender = { _, _ -> },
+            dispatcher = Dispatchers.Unconfined
+        )
+
+        // Mismatched expectedSenderPubkeyHex must be silently dropped.
+        transport.sendFavoriteNotification(
+            to = "aaaabbbbccccdddd",
+            isFavorite = true,
+            recipientNpubOverride = recipient.npub,
+            expectedSenderPubkeyHex = staleSender.publicKeyHex
+        )
+        assertTrue("Stale sender-bound favorite notification must not be emitted", outbound.isEmpty())
+
+        // Matching expectedSenderPubkeyHex dispatches normally.
+        transport.sendFavoriteNotification(
+            to = "aaaabbbbccccdddd",
+            isFavorite = true,
+            recipientNpubOverride = recipient.npub,
+            expectedSenderPubkeyHex = sender.publicKeyHex
+        )
+        assertEquals(1, outbound.size)
+    }
 }

@@ -153,6 +153,23 @@ class MessageRouter private constructor(
             val messageID: String,
             override val guard: DispatchGuard
         ) : RouterSideEffect
+
+        data class SendFavoriteMesh(
+            val service: MeshService,
+            val content: String,
+            val target: String,
+            val nickname: String,
+            override val guard: DispatchGuard
+        ) : RouterSideEffect
+
+        data class SendFavoriteNostr(
+            val target: String,
+            val isFavorite: Boolean,
+            val recipientNpubOverride: String?,
+            val expectedSenderPubkeyHex: String?,
+            val customFavoritePayload: String?,
+            override val guard: DispatchGuard
+        ) : RouterSideEffect
     }
 
     private sealed interface PersistenceOp {
@@ -332,6 +349,9 @@ class MessageRouter private constructor(
     // Per-conversation handshake retry state for queued messages
     private val retryState = ConcurrentHashMap<String, ConversationRetry>()
 
+    // Coalescing deferred queue for [FAVORITED]/[UNFAVORITED] notifications backed by bitchat-core.
+    private val favoriteQueue = com.bitchat.core.FavoriteNotificationQueue()
+
     private val schedulerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var schedulerJob: kotlinx.coroutines.Job? = null
     private var relayObserverJob: kotlinx.coroutines.Job? = null
@@ -384,6 +404,7 @@ class MessageRouter private constructor(
             pendingPreLoadCancelledScopes.clear()
             outbox.clear()
             retryState.clear()
+            favoriteQueue.clear()
         }
         persistenceOps.trySend(PersistenceOp.Wipe(deferred))
         Log.d(TAG, "Cleared all MessageRouter outbox messages and retry state")
@@ -407,6 +428,7 @@ class MessageRouter private constructor(
             pendingPreLoadCancelledScopes.clear()
             outbox.clear()
             retryState.clear()
+            favoriteQueue.clear()
         }
         nostr.clearForPanic()
         if (!persistenceOps.trySend(PersistenceOp.Wipe(deferred)).isSuccess) {
@@ -452,6 +474,14 @@ class MessageRouter private constructor(
         override fun onFavoriteChanged(noiseKeyHex: String) {
             flushOutboxFor(noiseKeyHex)
             ContactIdentityResolver.peerIdForNoiseKeyHex(noiseKeyHex)?.let { flushOutboxFor(it) }
+            val effects = mutableListOf<RouterSideEffect>()
+            synchronized(this@MessageRouter) {
+                flushPendingFavoritesLocked(noiseKeyHex, effects)
+                ContactIdentityResolver.peerIdForNoiseKeyHex(noiseKeyHex)?.let {
+                    flushPendingFavoritesLocked(it, effects)
+                }
+            }
+            executeSideEffects(effects)
         }
 
         override fun onAllCleared() {
@@ -637,6 +667,8 @@ class MessageRouter private constructor(
                 retryState.remove(retryKey)
             }
         }
+        scopes.forEach { favoriteQueue.cancel(it) }
+        favoriteQueue.cancel(peerID)
 
         if (removedCount > 0) {
             persistOutboxLocked()
@@ -765,35 +797,198 @@ class MessageRouter private constructor(
     }
 
     fun sendFavoriteNotification(toPeerID: String, isFavorite: Boolean) {
-        val resolution = ContactDirectory.resolve(toPeerID)
-        val meshTarget = resolution.meshPeerID ?: toPeerID.takeIf { ContactIdentityResolver.isMeshPeerId(it) }
-        val meshReady = meshTarget != null && isReady(mesh, meshTarget)
-        when (selectReceiptTransportViaCore(meshReady = meshReady, nostrAllowed = true)) {
-            TransportKind.BLE_MESH -> {
-                val target = meshTarget!!
-                val myIdentity = try {
-                    com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)
-                } catch (_: Exception) {
-                    null
-                }
-                val noiseKey = mesh.getStaticNoisePublicKey()
-                val signingKey = mesh.getSigningPublicKey()
-                val content = if (isFavorite && myIdentity != null && noiseKey != null && signingKey != null) {
-                    FavoriteControlMessage.encodeSigned(
-                        nostrPrivateKeyHex = myIdentity.privateKeyHex,
-                        nostrNpub = myIdentity.npub,
-                        noisePublicKey = noiseKey,
-                        signingPublicKey = signingKey
-                    ) ?: FavoriteControlMessage.encode(true, myIdentity.npub)
-                } else {
-                    FavoriteControlMessage.encode(isFavorite, myIdentity?.npub)
-                }
-                val nickname = mesh.getPeerNicknames()[target] ?: target
-                mesh.sendPrivateMessage(content, target, nickname, null)
+        sendFavoriteNotification(
+            toPeerID = toPeerID,
+            isFavorite = isFavorite,
+            recipientNpubHint = null,
+            customFavoritePayload = null
+        )
+    }
+
+    fun sendFavoriteNotification(
+        toPeerID: String,
+        isFavorite: Boolean,
+        recipientNpubHint: String? = null,
+        customFavoritePayload: String? = null
+    ) {
+        val effects = mutableListOf<RouterSideEffect>()
+        synchronized(this) {
+            val currentMesh = mesh
+            val resolution = ContactDirectory.resolve(toPeerID)
+            val meshTarget = resolution.meshPeerID ?: toPeerID.takeIf { ContactIdentityResolver.isMeshPeerId(it) }
+            val nostrTarget = resolution.noiseKeyHex ?: toPeerID
+            val queueKey = resolution.noiseKeyHex ?: meshTarget ?: resolution.conversationID
+            val scopes = matchingPeerScopes(toPeerID) + matchingPeerScopes(resolution.conversationID)
+
+            val blocked = isPeerBlocked(toPeerID, currentMesh) ||
+                isPeerBlocked(resolution.conversationID, currentMesh) ||
+                (!recipientNpubHint.isNullOrBlank() && isPeerBlocked(recipientNpubHint, currentMesh))
+            if (blocked) {
+                scopes.forEach { favoriteQueue.cancel(it) }
+                favoriteQueue.cancel(queueKey)
+                return@synchronized
             }
-            else -> nostr.sendFavoriteNotification(resolution.noiseKeyHex ?: toPeerID, isFavorite)
+
+            val senderHex = nostr.currentFavoriteNotificationSenderPubkeyHex()
+            if (senderHex != null) {
+                favoriteQueue.pruneMismatchedSender(senderHex)
+            }
+            val meshReady = meshTarget != null && isReady(currentMesh, meshTarget)
+            val existingPending = favoriteQueue.peekForPeer(queueKey)
+            val reusablePendingNpub = existingPending?.takeIf { existing ->
+                val prev = existing.senderNostrPubkeyHex
+                prev == null || (senderHex != null && prev.equals(senderHex, ignoreCase = true))
+            }?.cachedNostrNpub
+            val cachedNpub = recipientNpubHint?.takeIf { it.isNotBlank() }
+                ?: nostr.resolveFavoriteNotificationNpub(nostrTarget)
+                ?: reusablePendingNpub
+            val nostrReady = isNostrReady() && !cachedNpub.isNullOrBlank()
+
+            val guard = captureDispatchGuardLocked(
+                resolution.conversationID,
+                toPeerID,
+                meshTarget ?: "",
+                nostrTarget,
+                cachedNpub ?: ""
+            )
+
+            when {
+                meshReady -> {
+                    scopes.forEach { favoriteQueue.cancel(it) }
+                    favoriteQueue.cancel(queueKey)
+                    val target = meshTarget
+                    val content = buildBleFavoriteNotificationContent(currentMesh, isFavorite, customFavoritePayload)
+                    val nickname = currentMesh.getPeerNicknames()[target] ?: target
+                    effects.add(RouterSideEffect.SendFavoriteMesh(currentMesh, content, target, nickname, guard))
+                }
+                nostrReady -> {
+                    scopes.forEach { favoriteQueue.cancel(it) }
+                    favoriteQueue.cancel(queueKey)
+                    effects.add(
+                        RouterSideEffect.SendFavoriteNostr(
+                            target = nostrTarget,
+                            isFavorite = isFavorite,
+                            recipientNpubOverride = cachedNpub,
+                            expectedSenderPubkeyHex = senderHex,
+                            customFavoritePayload = customFavoritePayload,
+                            guard = guard
+                        )
+                    )
+                }
+                else -> {
+                    favoriteQueue.enqueue(
+                        peerId = queueKey,
+                        isFavorite = isFavorite,
+                        cachedNostrNpub = cachedNpub,
+                        senderNostrPubkeyHex = senderHex,
+                        customFavoritePayload = customFavoritePayload
+                    )
+                    outboxWakeup.trySend(Unit)
+                }
+            }
+        }
+        executeSideEffects(effects)
+    }
+
+    private fun buildBleFavoriteNotificationContent(
+        currentMesh: MeshService,
+        isFavorite: Boolean,
+        customFavoritePayload: String?
+    ): String {
+        if (isFavorite && !customFavoritePayload.isNullOrBlank()) {
+            return customFavoritePayload
+        }
+        val myIdentity = try {
+            com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)
+        } catch (_: Exception) {
+            null
+        }
+        val noiseKey = currentMesh.getStaticNoisePublicKey()
+        val signingKey = currentMesh.getSigningPublicKey()
+        return if (isFavorite && myIdentity != null && noiseKey != null && signingKey != null) {
+            FavoriteControlMessage.encodeSigned(
+                nostrPrivateKeyHex = myIdentity.privateKeyHex,
+                nostrNpub = myIdentity.npub,
+                noisePublicKey = noiseKey,
+                signingPublicKey = signingKey
+            ) ?: FavoriteControlMessage.encode(true, myIdentity.npub)
+        } else {
+            FavoriteControlMessage.encode(isFavorite, myIdentity?.npub)
         }
     }
+
+    private fun flushPendingFavoritesLocked(
+        filterPeerID: String?,
+        effects: MutableList<RouterSideEffect>
+    ) {
+        if (favoriteQueue.isEmpty()) return
+        val senderHex = nostr.currentFavoriteNotificationSenderPubkeyHex()
+        if (senderHex != null) {
+            favoriteQueue.pruneMismatchedSender(senderHex)
+        }
+        val entries = if (filterPeerID != null) {
+            listOfNotNull(favoriteQueue.peekForPeer(filterPeerID))
+        } else {
+            favoriteQueue.peekAll()
+        }
+        if (entries.isEmpty()) return
+
+        val currentMesh = mesh
+        val nostrOnline = isNostrReady()
+        for (entry in entries) {
+            if (entry.senderNostrPubkeyHex != null && senderHex == null) {
+                continue
+            }
+            val resolution = ContactDirectory.resolve(entry.peerId)
+            val meshTarget = resolution.meshPeerID
+                ?: entry.peerId.takeIf { ContactIdentityResolver.isMeshPeerId(it) }
+            val nostrTarget = resolution.noiseKeyHex ?: entry.peerId
+            val npub = entry.cachedNostrNpub?.takeIf { it.isNotBlank() }
+                ?: nostr.resolveFavoriteNotificationNpub(nostrTarget)
+
+            val blocked = isPeerBlocked(entry.peerId, currentMesh) ||
+                isPeerBlocked(resolution.conversationID, currentMesh) ||
+                (!npub.isNullOrBlank() && isPeerBlocked(npub, currentMesh))
+            if (blocked) {
+                favoriteQueue.cancel(entry.peerId)
+                continue
+            }
+
+            val guard = captureDispatchGuardLocked(
+                resolution.conversationID,
+                entry.peerId,
+                meshTarget ?: "",
+                nostrTarget,
+                npub ?: ""
+            )
+
+            if (meshTarget != null && isReady(currentMesh, meshTarget)) {
+                favoriteQueue.cancel(entry.peerId)
+                val content = buildBleFavoriteNotificationContent(
+                    currentMesh,
+                    entry.isFavorite,
+                    entry.customFavoritePayload
+                )
+                val nickname = currentMesh.getPeerNicknames()[meshTarget] ?: meshTarget
+                effects.add(RouterSideEffect.SendFavoriteMesh(currentMesh, content, meshTarget, nickname, guard))
+            } else if (nostrOnline && !npub.isNullOrBlank()) {
+                favoriteQueue.cancel(entry.peerId)
+                effects.add(
+                    RouterSideEffect.SendFavoriteNostr(
+                        target = nostrTarget,
+                        isFavorite = entry.isFavorite,
+                        recipientNpubOverride = npub,
+                        expectedSenderPubkeyHex = entry.senderNostrPubkeyHex ?: senderHex,
+                        customFavoritePayload = entry.customFavoritePayload,
+                        guard = guard
+                    )
+                )
+            }
+        }
+    }
+
+    @Synchronized
+    internal fun pendingFavoriteNotificationCount(): Int = favoriteQueue.len().toInt()
 
     private fun selectReceiptTransportViaCore(meshReady: Boolean, nostrAllowed: Boolean): TransportKind? {
         val reachability = listOf(
@@ -1007,6 +1202,7 @@ class MessageRouter private constructor(
             outbox.keys.toList().forEach { conversationID ->
                 flushOutboxForLocked(conversationID, now, effects)
             }
+            flushPendingFavoritesLocked(filterPeerID = null, effects = effects)
         }
         executeSideEffects(effects)
     }
@@ -1311,7 +1507,7 @@ class MessageRouter private constructor(
     private fun hasUnsavedChangesLocked(): Boolean = stateRevision > persistedRevision
 
     private fun hasSchedulerWork(): Boolean = synchronized(this) {
-        outbox.isNotEmpty() || outboxStore.isLoadDeferred || hasUnsavedChangesLocked()
+        outbox.isNotEmpty() || !favoriteQueue.isEmpty() || outboxStore.isLoadDeferred || hasUnsavedChangesLocked()
     }
 
     private fun persistenceRetryBackoffMs(attempts: Int): Long =
@@ -1483,6 +1679,25 @@ class MessageRouter private constructor(
                 is RouterSideEffect.NotifyExpired -> {
                     if (synchronized(this) { isDispatchCancelledLocked(effect.guard) }) continue
                     notifyExpired(effect.messageID)
+                }
+                is RouterSideEffect.SendFavoriteMesh -> {
+                    if (!shouldDispatchSendEffect(effect.guard)) continue
+                    effect.service.sendPrivateMessage(
+                        effect.content,
+                        effect.target,
+                        effect.nickname,
+                        null
+                    )
+                }
+                is RouterSideEffect.SendFavoriteNostr -> {
+                    if (!shouldDispatchSendEffect(effect.guard)) continue
+                    nostr.sendFavoriteNotification(
+                        to = effect.target,
+                        isFavorite = effect.isFavorite,
+                        recipientNpubOverride = effect.recipientNpubOverride,
+                        expectedSenderPubkeyHex = effect.expectedSenderPubkeyHex,
+                        customFavoritePayload = effect.customFavoritePayload
+                    )
                 }
             }
         }
@@ -1762,6 +1977,7 @@ class MessageRouter private constructor(
             if (anyExpired) {
                 persistOutboxLocked()
             }
+            flushPendingFavoritesLocked(filterPeerID = null, effects = effects)
         }
         executeSideEffects(effects)
     }
@@ -1906,7 +2122,9 @@ class MessageRouter private constructor(
                 noiseHex?.let {
                     kickHandshakeIfPendingLocked(it, now, currentMesh, effects)
                     flushOutboxForLocked(it, now, effects)
+                    flushPendingFavoritesLocked(it, effects)
                 }
+                flushPendingFavoritesLocked(pid, effects)
             }
         }
         executeSideEffects(effects)
@@ -1920,12 +2138,14 @@ class MessageRouter private constructor(
             val currentMesh = mesh
             resetRetry(peerID)
             flushOutboxForLocked(peerID, now, effects)
+            flushPendingFavoritesLocked(peerID, effects)
             val noiseHex = try {
                 currentMesh.getPeerInfo(peerID)?.noisePublicKey?.let { ContactIdentityResolver.noiseKeyHex(it) }
             } catch (_: Exception) { null }
             noiseHex?.let {
                 resetRetry(it)
                 flushOutboxForLocked(it, now, effects)
+                flushPendingFavoritesLocked(it, effects)
             }
         }
         executeSideEffects(effects)

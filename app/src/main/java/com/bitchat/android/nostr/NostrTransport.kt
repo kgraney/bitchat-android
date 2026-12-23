@@ -328,10 +328,43 @@ class NostrTransport internal constructor(
         }
     }
 
+    internal fun currentFavoriteNotificationSenderPubkeyHex(): String? =
+        try {
+            accountIdentityProvider()?.publicKeyHex?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+
+    internal fun resolveFavoriteNotificationNpub(peerID: String): String? =
+        try {
+            resolveNostrPublicKey(peerID)
+        } catch (_: Exception) {
+            null
+        }
+
     fun sendFavoriteNotification(to: String, isFavorite: Boolean) {
+        sendFavoriteNotification(
+            to = to,
+            isFavorite = isFavorite,
+            recipientNpubOverride = null,
+            expectedSenderPubkeyHex = null,
+            customFavoritePayload = null
+        )
+    }
+
+    fun sendFavoriteNotification(
+        to: String,
+        isFavorite: Boolean,
+        recipientNpubOverride: String? = null,
+        expectedSenderPubkeyHex: String? = null,
+        customFavoritePayload: String? = null
+    ) {
+        val generation = panicGeneration.get()
         transportScope.launch {
             try {
-                val recipientNostrPubkey = resolveNostrPublicKey(to)
+                if (panicGeneration.get() != generation) return@launch
+                val recipientNostrPubkey = recipientNpubOverride?.takeIf { it.isNotBlank() }
+                    ?: resolveNostrPublicKey(to)
                 if (recipientNostrPubkey == null) {
                     Log.w(TAG, "No Nostr public key found for favorite notification to: $to")
                     return@launch
@@ -342,6 +375,12 @@ class NostrTransport internal constructor(
                     Log.e(TAG, "No Nostr identity available for favorite notification")
                     return@launch
                 }
+                if (expectedSenderPubkeyHex != null &&
+                    !senderIdentity.publicKeyHex.equals(expectedSenderPubkeyHex, ignoreCase = true)
+                ) {
+                    Log.w(TAG, "Dropping favorite notification bound to rotated sender identity")
+                    return@launch
+                }
 
                 val recipientHex = ContactIdentityResolver.nostrPubkeyHex(recipientNostrPubkey) ?: return@launch
                 val mode = peerInteropStore.mode(recipientHex)
@@ -349,7 +388,11 @@ class NostrTransport internal constructor(
                     return@launch
                 }
 
-                val content = FavoriteControlMessage.encode(isFavorite, senderIdentity.npub)
+                val content = if (isFavorite && !customFavoritePayload.isNullOrBlank()) {
+                    customFavoritePayload
+                } else {
+                    FavoriteControlMessage.encode(isFavorite, senderIdentity.npub)
+                }
                 val embedded = NostrEmbeddedBitChat.encodePMForNostr(
                     content = content,
                     messageID = UUID.randomUUID().toString(),
@@ -368,7 +411,10 @@ class NostrTransport internal constructor(
                     senderIdentity = senderIdentity,
                     preferredFormat = format
                 )
+                if (panicGeneration.get() != generation) return@launch
                 dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send favorite notification via Nostr: ${e.message}")
             }

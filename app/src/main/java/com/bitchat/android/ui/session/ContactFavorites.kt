@@ -74,6 +74,11 @@ class ContactFavorites @Inject constructor(
             if (noiseKey != null) {
                 val fingerprint = identityManager.generateFingerprint(noiseKey)
                 val isNowFavorite = dataManager.favoritePeers.contains(fingerprint)
+                // Capture npub before updateFavoriteStatus so unfavoriting keeps the route even if
+                // the relationship record is pruned and the bounded route cache is full.
+                val previousNpub = FavoritesPersistenceService.shared
+                    .getFavoriteStatus(noiseKey)
+                    ?.peerNostrPublicKey
 
                 FavoritesPersistenceService.shared.updateFavoriteStatus(
                     noisePublicKey = noiseKey,
@@ -84,7 +89,11 @@ class ContactFavorites @Inject constructor(
                 runCatching {
                     MessageRouter
                         .getInstance(application, mesh)
-                        .sendFavoriteNotification(peerID, isNowFavorite)
+                        .sendFavoriteNotification(
+                            toPeerID = peerID,
+                            isFavorite = isNowFavorite,
+                            recipientNpubHint = previousNpub
+                        )
                 }
             }
         } catch (_: Exception) { }

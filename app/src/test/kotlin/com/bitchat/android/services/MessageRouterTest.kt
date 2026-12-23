@@ -1638,6 +1638,151 @@ class MessageRouterTest {
         assertEquals(0, testRouter.pendingMessageCount())
     }
 
+    @Test
+    fun `offline favorite toggle queues, coalesces across mesh peerID and noiseKeyHex preserving npub, and flushes on Nostr reconnect`() {
+        val nostrTransport: NostrTransport = mock()
+        val senderHex = "aa".repeat(32)
+        val recipientIdentity = NostrIdentity.generate()
+        val realPeerID = ContactIdentityResolver.peerIdForNoiseKey(noiseKey)
+        val noiseKeyHex = ContactIdentityResolver.noiseKeyHex(noiseKey)
+        var relaysConnected = false
+
+        whenever(mesh.getPeerInfo(realPeerID)).thenReturn(null)
+        whenever(mesh.hasEstablishedSession(realPeerID)).thenReturn(false)
+        whenever(mesh.getPeerInfo(noiseKeyHex)).thenReturn(null)
+        whenever(mesh.hasEstablishedSession(noiseKeyHex)).thenReturn(false)
+        whenever(nostrTransport.currentFavoriteNotificationSenderPubkeyHex()).thenReturn(senderHex)
+        whenever(nostrTransport.resolveFavoriteNotificationNpub(any())).thenReturn(null)
+
+        val favRouter = createRouterWithMocks(nostrTransport) { relaysConnected }
+
+        // First toggle: favorited while offline, using 16-hex meshPeerID and captured npub hint.
+        favRouter.sendFavoriteNotification(
+            toPeerID = realPeerID,
+            isFavorite = true,
+            recipientNpubHint = recipientIdentity.npub
+        )
+        assertEquals(1, favRouter.pendingFavoriteNotificationCount())
+        verify(nostrTransport, never()).sendFavoriteNotification(any(), any(), anyOrNull(), anyOrNull(), anyOrNull())
+
+        // Second toggle before reconnect: unfavorited via 64-hex noiseKeyHex with no npub hint
+        // (simulating relationship pruning). Must coalesce into a single entry and preserve npub.
+        favRouter.sendFavoriteNotification(
+            toPeerID = noiseKeyHex,
+            isFavorite = false,
+            recipientNpubHint = null
+        )
+        assertEquals(1, favRouter.pendingFavoriteNotificationCount())
+
+        relaysConnected = true
+        favRouter.onNostrConnected()
+
+        assertEquals(0, favRouter.pendingFavoriteNotificationCount())
+        verify(nostrTransport, times(1)).sendFavoriteNotification(
+            to = eq(noiseKeyHex),
+            isFavorite = eq(false),
+            recipientNpubOverride = eq(recipientIdentity.npub),
+            expectedSenderPubkeyHex = eq(senderHex),
+            customFavoritePayload = eq(null)
+        )
+    }
+
+    @Test
+    fun `offline BLE-only favorite notification stays queued across Nostr reconnect and flushes on session established`() {
+        val nostrTransport: NostrTransport = mock()
+        var relaysConnected = false
+        val realPeerID = ContactIdentityResolver.peerIdForNoiseKey(noiseKey)
+        whenever(mesh.getPeerInfo(realPeerID)).thenReturn(peerInfo(realPeerID, isConnected = false, key = noiseKey))
+        whenever(mesh.hasEstablishedSession(realPeerID)).thenReturn(false)
+        whenever(mesh.getPeerNicknames()).thenReturn(mapOf(realPeerID to "peer"))
+        whenever(nostrTransport.currentFavoriteNotificationSenderPubkeyHex()).thenReturn(null)
+        whenever(nostrTransport.resolveFavoriteNotificationNpub(any())).thenReturn(null)
+
+        val favRouter = createRouterWithMocks(nostrTransport) { relaysConnected }
+
+        favRouter.sendFavoriteNotification(realPeerID, isFavorite = true)
+        assertEquals(1, favRouter.pendingFavoriteNotificationCount())
+
+        // Relays coming online must NOT drop a BLE-only peer with no npub.
+        relaysConnected = true
+        favRouter.onNostrConnected()
+        assertEquals(1, favRouter.pendingFavoriteNotificationCount())
+        verify(nostrTransport, never()).sendFavoriteNotification(any(), any(), anyOrNull(), anyOrNull(), anyOrNull())
+        verify(mesh, never()).sendPrivateMessage(any(), any(), any(), anyOrNull())
+
+        // Once the BLE Noise session comes up, flush over mesh.
+        whenever(mesh.getPeerInfo(realPeerID)).thenReturn(peerInfo(realPeerID, isConnected = true, key = noiseKey))
+        whenever(mesh.hasEstablishedSession(realPeerID)).thenReturn(true)
+        favRouter.onSessionEstablished(realPeerID)
+
+        assertEquals(0, favRouter.pendingFavoriteNotificationCount())
+        verify(mesh, times(1)).sendPrivateMessage(any(), eq(realPeerID), eq("peer"), eq(null))
+    }
+
+    @Test
+    fun `sender identity rotation drops queued favorite notifications bound to previous sender`() {
+        val nostrTransport: NostrTransport = mock()
+        val senderA = "11".repeat(32)
+        val senderB = "22".repeat(32)
+        val recipientIdentity = NostrIdentity.generate()
+        var currentSender: String? = senderA
+        var relaysConnected = false
+
+        peerOffline()
+        whenever(nostrTransport.currentFavoriteNotificationSenderPubkeyHex()).thenAnswer { currentSender }
+        whenever(nostrTransport.resolveFavoriteNotificationNpub(any())).thenReturn(recipientIdentity.npub)
+
+        val favRouter = createRouterWithMocks(nostrTransport) { relaysConnected }
+
+        favRouter.sendFavoriteNotification(peerID, isFavorite = true, recipientNpubHint = recipientIdentity.npub)
+        assertEquals(1, favRouter.pendingFavoriteNotificationCount())
+
+        // If sender identity is momentarily unavailable, keep sender-bound entry queued instead of sending.
+        currentSender = null
+        relaysConnected = true
+        favRouter.onNostrConnected()
+        assertEquals(1, favRouter.pendingFavoriteNotificationCount())
+        verify(nostrTransport, never()).sendFavoriteNotification(any(), any(), anyOrNull(), anyOrNull(), anyOrNull())
+
+        // Once identity rotates to a different sender, stale entry is pruned and never sent.
+        currentSender = senderB
+        favRouter.onNostrConnected()
+        assertEquals(0, favRouter.pendingFavoriteNotificationCount())
+        verify(nostrTransport, never()).sendFavoriteNotification(any(), any(), anyOrNull(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `blocking peer or panic clear cancels queued favorite notifications`() {
+        val nostrTransport: NostrTransport = mock()
+        whenever(nostrTransport.currentFavoriteNotificationSenderPubkeyHex()).thenReturn("33".repeat(32))
+        whenever(nostrTransport.resolveFavoriteNotificationNpub(any())).thenReturn(null)
+        peerOffline()
+        whenever(mesh.getPeerInfo(peerB)).thenReturn(peerInfo(peerB, isConnected = false, key = noiseKeyB))
+        whenever(mesh.hasEstablishedSession(peerB)).thenReturn(false)
+
+        val favRouter = createRouterWithMocks(nostrTransport) { false }
+
+        favRouter.sendFavoriteNotification(peerID, isFavorite = true)
+        favRouter.sendFavoriteNotification(peerB, isFavorite = true)
+        assertEquals(2, favRouter.pendingFavoriteNotificationCount())
+
+        // Cancelling peerID removes only peerID's queued favorite.
+        favRouter.cancelOutboxFor(peerID)
+        assertEquals(1, favRouter.pendingFavoriteNotificationCount())
+
+        // Blocked peer is rejected immediately and never queued.
+        MessageRouter.blockedPeerChecker = { _, target, _ ->
+            target.equals(peerID, ignoreCase = true) ||
+                target.equals(ContactIdentityResolver.noiseKeyHex(noiseKey), ignoreCase = true)
+        }
+        favRouter.sendFavoriteNotification(peerID, isFavorite = true)
+        assertEquals(1, favRouter.pendingFavoriteNotificationCount())
+
+        // Panic clear wipes all remaining pending favorite notifications.
+        favRouter.clearAllAndWipe()
+        assertEquals(0, favRouter.pendingFavoriteNotificationCount())
+    }
+
     private fun setupMutualFavoriteWithNostr(
         peerNoiseKey: ByteArray,
         meshPeerID: String,
