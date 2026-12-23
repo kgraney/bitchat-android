@@ -1,14 +1,8 @@
 package com.bitchat.android.spam
 
-/**
- * Counts links the way the chat linkifies them: scheme URLs, `www.` hosts and bare domains
- * such as `example.com/path`. Pure Kotlin so it also runs on the watch and in JVM tests.
- */
+import com.bitchat.core.spamCountLinks
+
+/** Counts links via `bitchat-core` for exact iOS/Android parity. */
 internal object LinkCounter {
-
-    private val LINK = Regex(
-        """(?i)(?<![\w@.\-])(?:https?://[^\s<>]+|www\.[^\s<>]+|[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,}(?:/[^\s<>]*)?)(?![\w@])"""
-    )
-
-    fun count(text: String): Int = LINK.findAll(text).count()
+    fun count(text: String): Int = spamCountLinks(text).toInt()
 }
