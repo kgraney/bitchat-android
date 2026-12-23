@@ -1,6 +1,7 @@
 package com.bitchat.android.model
 
-import java.text.BreakIterator
+import com.bitchat.core.encodeReaction as coreEncodeReaction
+import com.bitchat.core.parseReaction as coreParseReaction
 
 data class ParsedReaction(val targetShortID: String, val emoji: String)
 
@@ -33,33 +34,14 @@ data class ReactionTimeline(
 object MessageReactionCodec {
     val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
 
-    private const val PREFIX = "[react:"
-    private const val SUFFIX = "]"
     internal const val SENT_TARGET_LENGTH = 8
-    private const val MAX_TARGET_CHARACTERS = 16
-    private const val MAX_EMOJI_CHARACTERS = 4
 
     fun encode(emoji: String, targetID: String): String =
-        "$PREFIX${targetID.take(SENT_TARGET_LENGTH)}:${emoji.trim()}$SUFFIX"
+        coreEncodeReaction(emoji, targetID)
 
-    /** Exactly the iOS rules, so both apps agree on what is a reaction and what is text. */
-    fun parse(content: String): ParsedReaction? {
-        // Nearly every message is rejected here, without allocating.
-        val start = content.indexOfFirst { !SwiftText.isWhitespaceOrNewline(it) }
-        if (start < 0 || !content.startsWith(PREFIX, start)) return null
-
-        val trimmed = SwiftText.trimWhitespaceAndNewlines(content)
-        if (!trimmed.startsWith(PREFIX) || !trimmed.endsWith(SUFFIX)) return null
-        if (trimmed.length < PREFIX.length + SUFFIX.length) return null
-        val fields = trimmed.substring(PREFIX.length, trimmed.length - SUFFIX.length)
-        val separator = fields.indexOf(':')
-        if (separator < 0) return null
-        val target = fields.substring(0, separator)
-        val emoji = fields.substring(separator + 1)
-        if (target.isEmpty() || characterCount(target) > MAX_TARGET_CHARACTERS) return null
-        if (emoji.isEmpty() || characterCount(emoji) > MAX_EMOJI_CHARACTERS) return null
-        return ParsedReaction(target, emoji)
-    }
+    /** Wire-format parser delegated to `bitchat-core` for exact iOS/Android parity. */
+    fun parse(content: String): ParsedReaction? =
+        coreParseReaction(content)?.let { ParsedReaction(it.targetShortId, it.emoji) }
 
     /** The reaction carried by [message], or null when it should be shown as a normal message. */
     fun parse(message: BitchatMessage): ParsedReaction? =
@@ -67,14 +49,6 @@ object MessageReactionCodec {
         else parse(message.content)
 
     fun isReaction(message: BitchatMessage): Boolean = parse(message) != null
-
-    /** User-perceived characters, which is what Swift's `String.count` counts. */
-    private fun characterCount(text: String): Int {
-        val characters = BreakIterator.getCharacterInstance().apply { setText(text) }
-        var count = 0
-        while (characters.next() != BreakIterator.DONE) count++
-        return count
-    }
 
     const val SYSTEM_SENDER = "system"
 }
@@ -299,29 +273,5 @@ object OwnMessages {
         sender?.equals(myPeerID, ignoreCase = true) == true ||
             sender?.startsWith(ReactionTargets.OWN_GEOHASH_SENDER_PREFIX) == true ||
             (message.isPrivate && !nickname.isNullOrEmpty() && message.sender == nickname)
-    }
-}
-
-/** Text handling that must match Swift exactly where both apps hash or compare the result. */
-object SwiftText {
-    /** `String.trimmingCharacters(in: .whitespacesAndNewlines)`. */
-    fun trimWhitespaceAndNewlines(text: String): String = text.trim(::isWhitespaceOrNewline)
-
-    /** `String.trimmingCharacters(in: .whitespaces)`: spaces and tab, but not line breaks. */
-    fun trimWhitespaces(text: String): String = text.trim(::isWhitespace)
-
-    /** Swift's `CharacterSet.whitespaces`: Unicode space separators and tab. */
-    fun isWhitespace(char: Char): Boolean =
-        char == '\t' || Character.getType(char).toByte() == Character.SPACE_SEPARATOR
-
-    /** Swift's `CharacterSet.whitespacesAndNewlines`: Unicode spaces, tab and line breaks. */
-    fun isWhitespaceOrNewline(char: Char): Boolean = when (char) {
-        '\t', '\n', '\u000B', '\u000C', '\r', '\u0085' -> true
-        else -> when (Character.getType(char).toByte()) {
-            Character.SPACE_SEPARATOR,
-            Character.LINE_SEPARATOR,
-            Character.PARAGRAPH_SEPARATOR -> true
-            else -> false
-        }
     }
 }
