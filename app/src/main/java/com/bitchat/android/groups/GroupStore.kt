@@ -1,5 +1,13 @@
 package com.bitchat.android.groups
 
+import com.bitchat.core.DepartedGroupEpoch
+import com.bitchat.core.GroupRegistry
+import com.bitchat.core.GroupRegistryRecordFfi
+import com.bitchat.core.GroupRegistrySnapshotFfi
+import com.bitchat.core.GroupUpsertOutcomeFfi
+import com.bitchat.core.PendingKeyDeliveryEntry
+import com.bitchat.core.PendingKeyDeliveryKind
+import com.bitchat.core.VerifiedMemberNostrBindingEntry
 import java.security.SecureRandom
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,7 +62,9 @@ internal data class GroupSnapshot(
 )
 
 /**
- * Durable record of the private groups on this device.
+ * Durable record of the private groups on this device, backed by shared Rust `bitchat-core`'s
+ * [GroupRegistry] for well-formedness validation, quotas, departed-epoch replay floors,
+ * epoch rotation, sticky invite tracking, and verified-route collision protection.
  *
  * Each change is written to the vault as one snapshot before it becomes visible. Keys, rosters and
  * pending deliveries therefore never disagree after a crash. Calls that change anything must come
@@ -65,6 +75,7 @@ class GroupStore internal constructor(
     private val nowMs: () -> Long = System::currentTimeMillis
 ) {
     private val random = SecureRandom()
+    private val registry = GroupRegistry()
 
     @Volatile
     private var snapshot = GroupSnapshot()
@@ -92,8 +103,10 @@ class GroupStore internal constructor(
             GroupVault.Contents.Empty -> GroupSnapshot()
             GroupVault.Contents.Unavailable -> return false
         }
+        registry.wipe()
+        registry.importSnapshot(restored.toCore())
         isReady = true
-        publish(restored)
+        publish(registry.exportSnapshot().toAndroid())
         return true
     }
 
@@ -107,7 +120,7 @@ class GroupStore internal constructor(
         snapshot.departedEpochs[conversationID]
 
     internal fun create(name: String, creator: GroupMember): GroupRecord? {
-        if (snapshot.records.size >= BitchatGroup.MAX_GROUPS) return null
+        if (!isReady) return null
         val group = BitchatGroup(
             randomBytes(BitchatGroup.GROUP_ID_LENGTH),
             name.trim(),
@@ -115,8 +128,19 @@ class GroupStore internal constructor(
             listOf(creator),
             creator.fingerprint
         )
-        if (!group.isWellFormed) return null
-        return GroupRecord(group, newKey(), addedAtMs = nowMs()).takeIf(::save)
+        return mutateRegistry {
+            val outcome = registry.upsert(
+                group = group.toCore(),
+                key = newKey().bytes,
+                isUnsolicited = false,
+                addedAtMs = nowMs()
+            )
+            if (outcome == GroupUpsertOutcomeFfi.INSERTED || outcome == GroupUpsertOutcomeFfi.UPDATED) {
+                registry.recordByGroupId(group.groupID)?.toAndroid()
+            } else {
+                null
+            }
+        }
     }
 
     /**
@@ -130,56 +154,71 @@ class GroupStore internal constructor(
         ownFingerprint: String,
         invited: Set<String> = emptySet()
     ): GroupRecord? {
-        val current = record(conversationID) ?: return null
-        val remainingAdmins = admins.distinct().filter { admin ->
-            members.any { it.fingerprint == admin }
+        if (!isReady) return null
+        val groupID = GroupIds.groupID(conversationID) ?: return null
+        return mutateRegistry {
+            registry.rotateKey(
+                groupId = groupID,
+                newKey = newKey().bytes,
+                members = members.map { it.toCore() },
+                adminFingerprints = admins,
+                ownFingerprint = ownFingerprint,
+                invitedFingerprints = invited.toList(),
+                crewModeEnabled = null
+            )?.toAndroid()
         }
-        val group = current.group.copy(
-            epoch = current.group.epoch + 1,
-            members = members,
-            adminFingerprints = remainingAdmins.ifEmpty { listOf(current.group.creatorFingerprint) }
-        )
-        if (!group.isWellFormed) return null
-        val pending = members.map { it.fingerprint }.filter { it != ownFingerprint }.associateWith {
-            // Someone who never received their invite must not be sent a key update instead.
-            if (it in invited || current.pending[it] == PendingState.INVITE) PendingState.INVITE
-            else PendingState.KEY_UPDATE
-        }
-        return current.copy(
-            group = group,
-            key = newKey(),
-            isUnsolicited = false,
-            pending = pending
-        ).reconciled().takeIf(::save)
     }
 
     /** Stores a state whose signature and authority the caller has checked. */
     internal fun accept(group: BitchatGroup, key: GroupKey): GroupRecord? {
-        if (!group.isWellFormed) return null
-        val current = record(group.peerID)
-        if (current == null && !hasRoomFor(group)) return null
-        val accepted = current?.copy(group = group, key = key)?.reconciled()
-            ?: GroupRecord(
-                group, key, isUnsolicited = true, isUnseen = true, addedAtMs = nowMs()
+        if (!isReady) return null
+        return mutateRegistry {
+            val outcome = registry.upsert(
+                group = group.toCore(),
+                key = key.bytes,
+                isUnsolicited = true,
+                addedAtMs = nowMs()
             )
-        return accepted.takeIf(::save)
+            if (outcome == GroupUpsertOutcomeFfi.INSERTED || outcome == GroupUpsertOutcomeFfi.UPDATED) {
+                registry.recordByGroupId(group.groupID)?.toAndroid()
+            } else {
+                null
+            }
+        }
     }
 
     internal fun update(
         conversationID: String,
         transform: (GroupRecord) -> GroupRecord
     ): GroupRecord? {
+        if (!isReady) return null
         val current = record(conversationID) ?: return null
         val updated = transform(current)
-        return if (updated == current || save(updated)) updated else null
+        if (updated == current) return updated
+        val previous = registry.exportSnapshot()
+        val updatedCore = updated.toCore()
+        val nextCore = GroupRegistrySnapshotFfi(
+            records = previous.records.map { existing ->
+                if (GroupIds.peerID(existing.group.groupId) == conversationID) updatedCore else existing
+            },
+            departedEpochs = previous.departedEpochs
+        )
+        registry.wipe()
+        registry.importSnapshot(nextCore)
+        val nextSnapshot = registry.exportSnapshot().toAndroid()
+        return if (commitSnapshot(nextSnapshot, previous)) {
+            nextSnapshot.records[conversationID]
+        } else {
+            null
+        }
     }
 
     internal fun remove(conversationID: String, throughEpoch: Long): Boolean {
-        val departed = LinkedHashMap(snapshot.departedEpochs)
-        val previous = departed.remove(conversationID) ?: 0
-        departed[conversationID] = maxOf(previous, throughEpoch)
-        while (departed.size > MAX_DEPARTED) departed.remove(departed.keys.first())
-        return commit(GroupSnapshot(snapshot.records - conversationID, departed))
+        if (!isReady) return false
+        val groupID = GroupIds.groupID(conversationID) ?: return false
+        val previous = registry.exportSnapshot()
+        registry.removeGroup(groupID, throughEpoch.coerceAtLeast(0L).toUInt())
+        return commitSnapshot(registry.exportSnapshot().toAndroid(), previous)
     }
 
     /**
@@ -191,58 +230,45 @@ class GroupStore internal constructor(
         member: GroupMember,
         nostrPubkeyHex: String
     ): Boolean {
+        if (!isReady) return false
         val current = record(conversationID) ?: return false
-        if (!current.group.members.contains(member)) return false
-        val route = VerifiedRoute(member.signingKey.toHexKey(), nostrPubkeyHex)
-        if (current.verifiedRoutes[member.fingerprint] == route) return false
-        if (current.verifiedRoutes.any { (fingerprint, other) ->
-                fingerprint != member.fingerprint && other.nostrPubkeyHex == nostrPubkeyHex
-            }
-        ) {
-            return false
-        }
-        val members = current.group.members.map {
-            when {
-                it.fingerprint == member.fingerprint -> it.copy(nostrPubkeyHex = nostrPubkeyHex)
-                // An unproven claim to the same key was wrong.
-                it.nostrPubkeyHex == nostrPubkeyHex -> it.copy(nostrPubkeyHex = null)
-                else -> it
-            }
-        }
-        return save(
-            current.copy(
-                group = current.group.copy(members = members),
-                verifiedRoutes = current.verifiedRoutes + (member.fingerprint to route)
-            )
+        val normalizedPubkey = nostrPubkeyHex.trim().lowercase()
+        val existingRoute = VerifiedRoute(member.signingKey.toHexKey(), normalizedPubkey)
+        if (current.verifiedRoutes[member.fingerprint] == existingRoute) return false
+        val groupID = GroupIds.groupID(conversationID) ?: return false
+        val previous = registry.exportSnapshot()
+        val accepted = registry.recordVerifiedMemberNostrPubkey(
+            groupId = groupID,
+            memberFingerprint = member.fingerprint,
+            signingKey = member.signingKey,
+            nostrPubkeyHex = normalizedPubkey
         )
+        if (!accepted) return false
+        return commitSnapshot(registry.exportSnapshot().toAndroid(), previous)
     }
 
     /** Erases everything, whether or not the store could ever be opened. */
     fun wipe(): Boolean {
+        registry.wipe()
         publish(GroupSnapshot())
         val wiped = vault.wipe()
         isReady = true
         return wiped
     }
 
-    private fun hasRoomFor(group: BitchatGroup): Boolean {
-        if (snapshot.records.size >= BitchatGroup.MAX_GROUPS) return false
-        val unsolicited = records.filter { it.isUnsolicited }
-        return unsolicited.size < BitchatGroup.MAX_UNSOLICITED_GROUPS &&
-            unsolicited.count { it.group.creatorFingerprint == group.creatorFingerprint } <
-            BitchatGroup.MAX_UNSOLICITED_GROUPS_PER_CREATOR
+    private fun <T> mutateRegistry(block: () -> T?): T? {
+        val previous = registry.exportSnapshot()
+        val result = block() ?: return null
+        val nextSnapshot = registry.exportSnapshot().toAndroid()
+        return if (commitSnapshot(nextSnapshot, previous)) result else null
     }
 
-    private fun save(record: GroupRecord): Boolean {
-        val id = record.group.peerID
-        val departed = snapshot.departedEpochs.filterNot { (departedID, epoch) ->
-            departedID == id && epoch < record.group.epoch
+    private fun commitSnapshot(next: GroupSnapshot, rollback: GroupRegistrySnapshotFfi): Boolean {
+        if (!isReady || !vault.save(GroupStorageCoding.encodeGroups(next))) {
+            registry.wipe()
+            registry.importSnapshot(rollback)
+            return false
         }
-        return commit(GroupSnapshot(snapshot.records + (id to record), departed))
-    }
-
-    private fun commit(next: GroupSnapshot): Boolean {
-        if (!isReady || !vault.save(GroupStorageCoding.encodeGroups(next))) return false
         publish(next)
         return true
     }
@@ -258,16 +284,82 @@ class GroupStore internal constructor(
     private fun newKey() = GroupKey(randomBytes(BitchatGroup.KEY_LENGTH))
 
     private fun randomBytes(size: Int) = ByteArray(size).also(random::nextBytes)
-
-    companion object {
-        private const val MAX_DEPARTED = BitchatGroup.MAX_GROUPS * 2
-    }
 }
 
-/** Drops pending deliveries and route proofs that no longer match the roster. */
-private fun GroupRecord.reconciled(): GroupRecord = copy(
-    pending = pending.filterKeys(group::isMember),
-    verifiedRoutes = verifiedRoutes.filter { (fingerprint, route) ->
-        group.member(fingerprint)?.signingKey?.toHexKey() == route.signingKeyHex
+private fun PendingState.toCoreKind(): PendingKeyDeliveryKind = when (this) {
+    PendingState.INVITE -> PendingKeyDeliveryKind.INVITE
+    PendingState.KEY_UPDATE -> PendingKeyDeliveryKind.KEY_UPDATE
+}
+
+private fun PendingKeyDeliveryKind.toAndroidState(): PendingState = when (this) {
+    PendingKeyDeliveryKind.INVITE -> PendingState.INVITE
+    PendingKeyDeliveryKind.KEY_UPDATE -> PendingState.KEY_UPDATE
+}
+
+private fun GroupRecord.toCore(): GroupRegistryRecordFfi = GroupRegistryRecordFfi(
+    group = group.toCore(),
+    key = key.bytes,
+    isUnsolicited = isUnsolicited,
+    isUnseen = isUnseen,
+    pending = pending.map { (fp, state) ->
+        PendingKeyDeliveryEntry(
+            fingerprint = fp,
+            kind = state.toCoreKind(),
+            epoch = group.epoch.toUInt()
+        )
+    },
+    verifiedRoutes = verifiedRoutes.mapNotNull { (fp, route) ->
+        hexToKeyBytes(route.signingKeyHex)?.let { signingBytes ->
+            VerifiedMemberNostrBindingEntry(
+                fingerprint = fp,
+                signingKey = signingBytes,
+                nostrPubkeyHex = route.nostrPubkeyHex
+            )
+        }
+    },
+    addedAtMs = addedAtMs
+)
+
+private fun GroupRegistryRecordFfi.toAndroid(): GroupRecord = GroupRecord(
+    group = BitchatGroup.fromCore(group),
+    key = GroupKey(key),
+    isUnsolicited = isUnsolicited,
+    isUnseen = isUnseen,
+    pending = pending.associate { it.fingerprint to it.kind.toAndroidState() },
+    verifiedRoutes = verifiedRoutes.associate {
+        it.fingerprint to VerifiedRoute(it.signingKey.toHexKey(), it.nostrPubkeyHex)
+    },
+    addedAtMs = addedAtMs
+)
+
+private fun GroupSnapshot.toCore(): GroupRegistrySnapshotFfi = GroupRegistrySnapshotFfi(
+    records = records.values.map { it.toCore() },
+    departedEpochs = departedEpochs.mapNotNull { (conversationID, epoch) ->
+        GroupIds.groupID(conversationID)?.let { gid ->
+            DepartedGroupEpoch(groupId = gid, throughEpoch = epoch.coerceAtLeast(0L).toUInt())
+        }
     }
 )
+
+private fun GroupRegistrySnapshotFfi.toAndroid(): GroupSnapshot = GroupSnapshot(
+    records = records.associate { rec ->
+        val androidRec = rec.toAndroid()
+        androidRec.group.peerID to androidRec
+    },
+    departedEpochs = departedEpochs.associate { dep ->
+        GroupIds.peerID(dep.groupId) to dep.throughEpoch.toLong()
+    }
+)
+
+private fun hexToKeyBytes(hex: String): ByteArray? {
+    val clean = hex.trim()
+    if (clean.length != 64) return null
+    val out = ByteArray(32)
+    for (i in 0 until 32) {
+        val hi = Character.digit(clean[2 * i], 16)
+        val lo = Character.digit(clean[2 * i + 1], 16)
+        if (hi < 0 || lo < 0) return null
+        out[i] = ((hi shl 4) or lo).toByte()
+    }
+    return out
+}
