@@ -1,6 +1,10 @@
 package com.bitchat.android.groups
 
 import com.bitchat.core.CrewCardinal as CoreCrewCardinal
+import com.bitchat.core.CrewMemberPin as CoreCrewMemberPin
+import com.bitchat.core.CrewRadarState as CoreCrewRadarState
+import com.bitchat.core.CrewShare as CoreCrewShare
+import com.bitchat.core.CrewShareDuration as CoreCrewShareDuration
 import com.bitchat.core.crewRelativeVector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -8,7 +12,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Something a member sent at [sentAtMs], shown until [expiresAtMs]. */
@@ -40,6 +43,20 @@ data class CrewMemberPin(
 
     internal val nextExpiryMs: Long?
         get() = listOfNotNull(location?.expiresAtMs, checkIn?.expiresAtMs).minOrNull()
+
+    companion object {
+        internal fun fromCore(core: CoreCrewMemberPin): CrewMemberPin = CrewMemberPin(
+            fingerprint = core.fingerprint,
+            nickname = core.nickname,
+            location = core.location?.let {
+                CrewTimed(CrewLocationBeacon.fromCore(it.value), it.sentAtMs, it.expiresAtMs)
+            },
+            checkIn = core.checkIn?.let {
+                CrewTimed(CrewCheckInPayload.fromCore(it.value), it.sentAtMs, it.expiresAtMs)
+            },
+            updatedAtMs = core.updatedAtMs
+        )
+    }
 }
 
 /** Pins of one group by member fingerprint. */
@@ -48,12 +65,9 @@ typealias CrewGroupPins = Map<String, CrewMemberPin>
 /**
  * Crew Mode pins and check-ins of the members of each group, by conversation ID and fingerprint.
  *
- * Lives in memory only and is never written anywhere. Everything expires on its own: a pin after
- * the lifetime its author gave it, a check-in after [CHECK_IN_TTL_MS]. A timer on [scope] drops
- * expired entries even while nothing is reading them.
- *
- * Also remembers in which groups this device shares its live location, and until when. That
- * choice is not persisted either, so sharing is off again after a restart.
+ * State reduction, independent out-of-order location/check-in merging, expiry pruning, and live
+ * location sharing windows delegate to `bitchat-core`; Android owns [StateFlow] publishing and
+ * the coroutine expiry watchdog.
  *
  * Safe to use from any thread.
  */
@@ -70,6 +84,7 @@ class CrewRadarStore(
     val sharing: StateFlow<Map<String, CrewShare>> = _sharing.asStateFlow()
 
     private val lock = Any()
+    private val core = CoreCrewRadarState()
     private var expiryJob: Job? = null
     private var expiryAtMs = Long.MAX_VALUE
 
@@ -85,89 +100,78 @@ class CrewRadarStore(
         timestampMs: Long
     ) {
         val nowMs = clock()
-        val newLocation = telemetry.location
-            ?.let { CrewTimed(it, timestampMs, timestampMs + it.ttlSeconds * 1000L) }
-            ?.takeIf { it.isLiveAt(nowMs) }
-        val newCheckIn = telemetry.checkIn
-            ?.let { CrewTimed(it, timestampMs, timestampMs + CHECK_IN_TTL_MS) }
-            ?.takeIf { it.isLiveAt(nowMs) }
-        if (newLocation == null && newCheckIn == null) return
         synchronized(lock) {
-            _pins.update { all ->
-                val group = all[conversationID].orEmpty()
-                val existing = group[fingerprint]?.pruned(nowMs)
-                val updatedLocation = newLocation?.takeIf {
-                    existing?.location == null || timestampMs >= existing.location.sentAtMs
-                }
-                val updatedCheckIn = newCheckIn?.takeIf {
-                    existing?.checkIn == null || timestampMs >= existing.checkIn.sentAtMs
-                }
-                if (updatedLocation == null && updatedCheckIn == null) return@update all
-                val isNewest = existing == null || timestampMs >= existing.updatedAtMs
-                // Location and check-in merge independently so a live pin cannot hide an earlier check-in.
-                val pin = CrewMemberPin(
+            if (!core.record(
+                    conversationId = conversationID,
                     fingerprint = fingerprint,
-                    nickname = if (isNewest) nickname else existing.nickname,
-                    location = updatedLocation ?: existing?.location,
-                    checkIn = updatedCheckIn ?: existing?.checkIn,
-                    updatedAtMs = if (isNewest) timestampMs else existing.updatedAtMs
+                    nickname = nickname,
+                    location = telemetry.location?.toCore(),
+                    checkIn = telemetry.checkIn?.toCore(),
+                    timestampMs = timestampMs,
+                    nowMs = nowMs
                 )
-                all + (conversationID to group + (fingerprint to pin))
-            }
-            scheduleExpiry()
+            ) return
+            publishPinsLocked()
+            scheduleExpiryLocked()
         }
     }
 
     /** Whether we share our location with the group now; a share past its end no longer counts. */
     fun isSharing(conversationID: String): Boolean =
-        _sharing.value[conversationID]?.isActiveAt(clock()) == true
+        synchronized(lock) { core.isSharing(conversationID, clock()) }
 
     /** Shares our location with the group for [duration], from now. */
     fun startSharing(conversationID: String, duration: CrewShareDuration) {
-        val share = CrewShare(duration, duration.durationMs?.let { clock() + it })
-        _sharing.update { it + (conversationID to share) }
+        synchronized(lock) {
+            core.startSharing(conversationID, duration.toCore(), clock())
+            publishSharingLocked()
+        }
     }
 
     fun stopSharing(conversationID: String) {
-        _sharing.update { it - conversationID }
+        synchronized(lock) {
+            if (core.stopSharing(conversationID)) {
+                publishSharingLocked()
+            }
+        }
     }
 
     /** Atomically ends live location sharing in all groups. */
     fun stopAllSharing() {
-        _sharing.value = emptyMap()
+        synchronized(lock) {
+            if (core.stopAllSharing()) {
+                publishSharingLocked()
+            }
+        }
     }
 
     /** Ends the shares whose time is up. */
     fun endExpiredShares() {
-        val nowMs = clock()
-        _sharing.update { shares ->
-            val active = shares.filterValues { it.isActiveAt(nowMs) }
-            if (active.size == shares.size) shares else active
+        synchronized(lock) {
+            if (core.endExpiredShares(clock())) {
+                publishSharingLocked()
+            }
         }
     }
 
     /** Forgets members who are no longer in the group. */
     fun retainMembers(conversationID: String, fingerprints: Set<String>) {
         synchronized(lock) {
-            _pins.update { all ->
-                val group = all[conversationID] ?: return@update all
-                val kept = group.filterKeys { it in fingerprints }
-                when {
-                    kept.size == group.size -> all
-                    kept.isEmpty() -> all - conversationID
-                    else -> all + (conversationID to kept)
-                }
+            if (core.retainMembers(conversationID, fingerprints.toList())) {
+                publishPinsLocked()
             }
-            scheduleExpiry()
+            scheduleExpiryLocked()
         }
     }
 
     /** Forgets a group that was left or that we were removed from. */
     fun removeGroup(conversationID: String) {
         synchronized(lock) {
-            _pins.update { it - conversationID }
-            _sharing.update { it - conversationID }
-            scheduleExpiry()
+            if (core.removeGroup(conversationID)) {
+                publishPinsLocked()
+                publishSharingLocked()
+            }
+            scheduleExpiryLocked()
         }
     }
 
@@ -176,6 +180,7 @@ class CrewRadarStore(
             expiryJob?.cancel()
             expiryJob = null
             expiryAtMs = Long.MAX_VALUE
+            core.wipe()
             _pins.value = emptyMap()
             _sharing.value = emptyMap()
         }
@@ -184,24 +189,46 @@ class CrewRadarStore(
     /** Drops what has expired. The timer calls this; tests may too. */
     fun pruneExpired() {
         synchronized(lock) {
-            val nowMs = clock()
-            _pins.update { all ->
-                val pruned = all.mapValues { (_, group) ->
-                    group.mapNotNull { (fingerprint, pin) -> pin.pruned(nowMs)?.let { fingerprint to it } }
-                        .toMap()
-                }.filterValues { it.isNotEmpty() }
-                if (pruned == all) all else pruned
+            if (core.pruneExpired(clock())) {
+                publishPinsLocked()
             }
-            scheduleExpiry()
+            scheduleExpiryLocked()
         }
     }
 
+    private fun publishPinsLocked() {
+        val snapshots = core.allPins()
+        if (snapshots.isEmpty()) {
+            _pins.value = emptyMap()
+            return
+        }
+        val mapped = LinkedHashMap<String, CrewGroupPins>(snapshots.size)
+        for (group in snapshots) {
+            val pinsByFp = LinkedHashMap<String, CrewMemberPin>(group.pins.size)
+            for (pin in group.pins) {
+                pinsByFp[pin.fingerprint] = CrewMemberPin.fromCore(pin)
+            }
+            mapped[group.conversationId] = pinsByFp
+        }
+        _pins.value = mapped
+    }
+
+    private fun publishSharingLocked() {
+        val entries = core.activeShares()
+        if (entries.isEmpty()) {
+            _sharing.value = emptyMap()
+            return
+        }
+        val mapped = LinkedHashMap<String, CrewShare>(entries.size)
+        for (entry in entries) {
+            mapped[entry.conversationId] = CrewShare.fromCore(entry.share)
+        }
+        _sharing.value = mapped
+    }
+
     /** Wakes up at the earliest expiry. Must hold [lock]. */
-    private fun scheduleExpiry() {
-        val nextMs = _pins.value.values.asSequence()
-            .flatMap { it.values.asSequence() }
-            .mapNotNull { it.nextExpiryMs }
-            .minOrNull()
+    private fun scheduleExpiryLocked() {
+        val nextMs = core.nextExpiryMs()
         if (nextMs == null) {
             expiryJob?.cancel()
             expiryJob = null
@@ -236,6 +263,13 @@ class CrewRadarStore(
 /** Sharing our live location with one group, until [untilMs] or, when null, until stopped. */
 data class CrewShare(val duration: CrewShareDuration, val untilMs: Long?) {
     fun isActiveAt(nowMs: Long): Boolean = untilMs == null || untilMs > nowMs
+
+    companion object {
+        internal fun fromCore(core: CoreCrewShare): CrewShare = CrewShare(
+            duration = CrewShareDuration.fromCore(core.duration),
+            untilMs = core.untilMs
+        )
+    }
 }
 
 /** For how long the user shares their live location. */
@@ -246,8 +280,22 @@ enum class CrewShareDuration(val durationMs: Long?) {
     /** As long as the crew is out: until the user stops, leaves the group or the app stops. */
     UNTIL_STOPPED(null);
 
+    internal fun toCore(): CoreCrewShareDuration = when (this) {
+        ONE_HOUR -> CoreCrewShareDuration.ONE_HOUR
+        THREE_HOURS -> CoreCrewShareDuration.THREE_HOURS
+        EIGHT_HOURS -> CoreCrewShareDuration.EIGHT_HOURS
+        UNTIL_STOPPED -> CoreCrewShareDuration.UNTIL_STOPPED
+    }
+
     companion object {
         val DEFAULT = ONE_HOUR
+
+        internal fun fromCore(core: CoreCrewShareDuration): CrewShareDuration = when (core) {
+            CoreCrewShareDuration.ONE_HOUR -> ONE_HOUR
+            CoreCrewShareDuration.THREE_HOURS -> THREE_HOURS
+            CoreCrewShareDuration.EIGHT_HOURS -> EIGHT_HOURS
+            CoreCrewShareDuration.UNTIL_STOPPED -> UNTIL_STOPPED
+        }
     }
 }
 
