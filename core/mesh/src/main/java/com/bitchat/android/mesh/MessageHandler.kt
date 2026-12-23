@@ -14,10 +14,12 @@ import com.bitchat.android.util.toHexString
 import com.bitchat.android.features.voice.LiveVoiceManager
 import com.bitchat.android.features.voice.LiveVoiceScope
 import com.bitchat.android.features.voice.VoiceBurstPacket
+import com.bitchat.core.AnnounceTrustDecision
 import com.bitchat.core.EarlyCiphertextBuffer
 import com.bitchat.core.IncomingFileValidationResult
 import com.bitchat.core.NoiseDecryptFailureAction
 import com.bitchat.core.cryptoClassifyNoiseDecryptFailure
+import com.bitchat.core.protocolEvaluateAnnounceTrust
 import com.bitchat.core.protocolIsFileTransferSelfEcho
 import com.bitchat.core.protocolPlanIncomingFileDelivery
 import kotlinx.coroutines.*
@@ -488,41 +490,22 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         }
 
         val persistedSigningKey = delegate?.getAuthenticatedSigningKey(announcement.noisePublicKey)
-        if (persistedSigningKey != null &&
-            !persistedSigningKey.contentEquals(announcement.signingPublicKey)
-        ) {
-            Log.w(TAG, "Rejecting ANNOUNCE Ed key that conflicts with authenticated peer state")
-            return AnnounceHandlingResult.Rejected
-        }
         val matchesAuthenticatedSigningKey = persistedSigningKey != null &&
             persistedSigningKey.contentEquals(announcement.signingPublicKey)
-
-        var verified = true
-
-        // Check for existing peer with different noise public key
-        // If existing peer has a different noise public key, do not consider this verified
         val existingPeer = delegate?.getPeerInfo(peerID)
             ?: delegate?.getHistoricalPeerInfo(peerID)
-        
-        if (existingPeer != null && existingPeer.noisePublicKey != null && !existingPeer.noisePublicKey!!.contentEquals(announcement.noisePublicKey)) {
-            Log.w(TAG, "Announce key mismatch for ${peerID.take(8)} - keeping unverified")
-            verified = false
-        }
 
-        if (
-            !matchesAuthenticatedSigningKey &&
-            existingPeer?.signingPublicKey != null &&
-            !existingPeer.signingPublicKey!!.contentEquals(announcement.signingPublicKey)
-        ) {
-            Log.w(
-                TAG,
-                "Rejecting signing-key replacement for ${peerID.take(8)} without authenticated peer-state proof"
-            )
-            verified = false
-        }
-
-        // Require verified announce; ignore otherwise (no backward compatibility)
-        if (!verified) {
+        val trustDecision = protocolEvaluateAnnounceTrust(
+            hasSignature = true,
+            signatureValid = true,
+            existingNoiseKey = existingPeer?.noisePublicKey,
+            announcedNoiseKey = announcement.noisePublicKey,
+            existingSigningKey = existingPeer?.signingPublicKey,
+            authenticatedSigningKey = persistedSigningKey,
+            announcedSigningKey = announcement.signingPublicKey
+        )
+        if (trustDecision != AnnounceTrustDecision.VERIFIED) {
+            Log.w(TAG, "Rejecting ANNOUNCE from ${peerID.take(8)} ($trustDecision)")
             return AnnounceHandlingResult.Rejected
         }
         

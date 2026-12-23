@@ -9,6 +9,8 @@ import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.noise.AuthenticatedNoiseSession
 import com.bitchat.android.noise.NoiseDecryptionResult
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.AnnounceTrustDecision
+import com.bitchat.core.protocolEvaluateAnnounceTrust
 import com.bitchat.core.protocolIsFreshDirectAnnounceDuplicateAllowed
 import com.bitchat.core.protocolPacketRequiresSignature
 import com.bitchat.core.protocolValidatePacketTimestamp
@@ -282,30 +284,19 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
                 )
 
                 val persistedSigningKey = delegate?.getAuthenticatedSigningKey(announcement.noisePublicKey)
-                if (persistedSigningKey != null &&
-                    !persistedSigningKey.contentEquals(announcement.signingPublicKey)
-                ) {
-                    Log.w(TAG, "Rejecting ANNOUNCE Ed key that conflicts with authenticated peer state for $peerID")
-                    return false
-                }
-                val matchesAuthenticatedSigningKey = persistedSigningKey != null &&
-                    persistedSigningKey.contentEquals(announcement.signingPublicKey)
-
                 val existingPeer = delegate?.getPeerInfo(peerID)
                     ?: delegate?.getHistoricalPeerInfo(peerID)
-                if (
-                    existingPeer?.noisePublicKey != null &&
-                    !existingPeer.noisePublicKey!!.contentEquals(announcement.noisePublicKey)
-                ) {
-                    Log.w(TAG, "Rejecting ANNOUNCE Noise-key replacement for $peerID")
-                    return false
-                }
-                if (
-                    !matchesAuthenticatedSigningKey &&
-                    existingPeer?.signingPublicKey != null &&
-                    !existingPeer.signingPublicKey!!.contentEquals(announcement.signingPublicKey)
-                ) {
-                    Log.w(TAG, "Rejecting ANNOUNCE signing-key replacement without authenticated peer state for $peerID")
+                val trustDecision = protocolEvaluateAnnounceTrust(
+                    hasSignature = true,
+                    signatureValid = true,
+                    existingNoiseKey = existingPeer?.noisePublicKey,
+                    announcedNoiseKey = announcement.noisePublicKey,
+                    existingSigningKey = existingPeer?.signingPublicKey,
+                    authenticatedSigningKey = persistedSigningKey,
+                    announcedSigningKey = announcement.signingPublicKey
+                )
+                if (trustDecision != AnnounceTrustDecision.VERIFIED) {
+                    Log.w(TAG, "Rejecting ANNOUNCE from $peerID ($trustDecision)")
                     return false
                 }
                 return true
