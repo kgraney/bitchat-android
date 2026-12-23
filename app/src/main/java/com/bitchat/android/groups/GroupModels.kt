@@ -1,9 +1,13 @@
 package com.bitchat.android.groups
 
-import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
-import java.text.BreakIterator
-import java.util.Locale
+import com.bitchat.core.BitchatGroup as CoreBitchatGroup
+import com.bitchat.core.GroupMember as CoreGroupMember
+import com.bitchat.core.SignedNostrBinding as CoreSignedNostrBinding
+import com.bitchat.core.groupIdFromPeerId
+import com.bitchat.core.groupIsGroupPeerId
+import com.bitchat.core.groupIsValidName
+import com.bitchat.core.groupPeerId
 
 /** One member of a private group, as pinned in the admin-signed roster. */
 data class GroupMember(
@@ -15,6 +19,13 @@ data class GroupMember(
     /** X-only Nostr public key used to reach the member over relays, if known. */
     val nostrPubkeyHex: String? = null
 ) {
+    internal fun toCore(): CoreGroupMember = CoreGroupMember(
+        fingerprint = fingerprint,
+        signingKey = signingKey,
+        nickname = nickname,
+        nostrPubkeyHex = nostrPubkeyHex
+    )
+
     override fun equals(other: Any?): Boolean =
         this === other ||
             (other is GroupMember &&
@@ -29,6 +40,15 @@ data class GroupMember(
         result = 31 * result + nickname.hashCode()
         result = 31 * result + (nostrPubkeyHex?.hashCode() ?: 0)
         return result
+    }
+
+    internal companion object {
+        fun fromCore(core: CoreGroupMember): GroupMember = GroupMember(
+            fingerprint = core.fingerprint,
+            signingKey = core.signingKey,
+            nickname = core.nickname,
+            nostrPubkeyHex = core.nostrPubkeyHex
+        )
     }
 }
 
@@ -97,6 +117,16 @@ data class BitchatGroup(
         return result
     }
 
+    internal fun toCore(): CoreBitchatGroup = CoreBitchatGroup(
+        groupId = groupID,
+        name = name,
+        epoch = epoch.toUInt(),
+        members = members.map { it.toCore() },
+        creatorFingerprint = creatorFingerprint,
+        adminFingerprints = adminFingerprints,
+        crewModeEnabled = crewModeEnabled
+    )
+
     /** Structural rules every stored or accepted group satisfies. */
     val isWellFormed: Boolean
         get() = groupID.size == GROUP_ID_LENGTH &&
@@ -122,40 +152,28 @@ data class BitchatGroup(
 
         internal val FINGERPRINT = Regex("^[0-9a-f]{64}$")
 
-        fun isValidName(name: String): Boolean =
-            name.isNotBlank() &&
-                characterCount(name.trim()) <= MAX_NAME_LENGTH &&
-                name.toByteArray(Charsets.UTF_8).size <= MAX_NAME_UTF8_BYTES
+        fun isValidName(name: String): Boolean = groupIsValidName(name)
 
-        /** Counts what people see as one character, like iOS, so an emoji counts once. */
-        private fun characterCount(text: String): Int {
-            val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT)
-            boundaries.setText(text)
-            return generateSequence { boundaries.next() }
-                .takeWhile { it != BreakIterator.DONE }
-                .count()
-        }
+        internal fun fromCore(core: CoreBitchatGroup): BitchatGroup = BitchatGroup(
+            groupID = core.groupId,
+            name = core.name,
+            epoch = core.epoch.toLong(),
+            members = core.members.map(GroupMember::fromCore),
+            creatorFingerprint = core.creatorFingerprint,
+            adminFingerprints = core.adminFingerprints,
+            crewModeEnabled = core.crewModeEnabled
+        )
     }
 }
 
-/** Maps group IDs to the conversation IDs used by the chat UI and message store. */
+/** Maps group IDs to the conversation IDs used by the chat UI and message store via `bitchat-core`. */
 object GroupIds {
-    private const val PREFIX = "group_"
-    private val pattern = Regex("^group_[0-9a-f]{32}$")
+    fun peerID(groupID: ByteArray): String =
+        requireNotNull(groupPeerId(groupID)) { "groupID must be ${BitchatGroup.GROUP_ID_LENGTH} bytes" }
 
-    fun peerID(groupID: ByteArray): String {
-        require(groupID.size == BitchatGroup.GROUP_ID_LENGTH)
-        return PREFIX + groupID.hexEncodedString()
-    }
+    fun groupID(peerID: String): ByteArray? = groupIdFromPeerId(peerID)
 
-    fun groupID(peerID: String): ByteArray? {
-        val normalized = peerID.lowercase()
-        if (!pattern.matches(normalized)) return null
-        return normalized.removePrefix(PREFIX).dataFromHexString()
-    }
-
-    fun isGroup(peerID: String?): Boolean =
-        peerID != null && pattern.matches(peerID.lowercase())
+    fun isGroup(peerID: String?): Boolean = peerID != null && groupIsGroupPeerId(peerID)
 }
 
 /** Decrypted content of a group message whose author signature has been verified. */
@@ -178,4 +196,18 @@ class SignedNostrBinding(
     val schnorrSignature: ByteArray
 ) {
     val nostrPubkeyHex: String get() = nostrPubkey.hexEncodedString()
+
+    internal fun toCore(): CoreSignedNostrBinding = CoreSignedNostrBinding(
+        nostrPubkey = nostrPubkey,
+        ed25519Signature = ed25519Signature,
+        schnorrSignature = schnorrSignature
+    )
+
+    internal companion object {
+        fun fromCore(core: CoreSignedNostrBinding): SignedNostrBinding = SignedNostrBinding(
+            nostrPubkey = core.nostrPubkey,
+            ed25519Signature = core.ed25519Signature,
+            schnorrSignature = core.schnorrSignature
+        )
+    }
 }

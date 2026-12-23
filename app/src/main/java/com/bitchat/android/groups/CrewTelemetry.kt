@@ -1,14 +1,19 @@
 package com.bitchat.android.groups
 
-import kotlin.math.abs
-import kotlin.math.floor
-import kotlin.math.sign
+import com.bitchat.core.CrewCheckInPayload as CoreCrewCheckInPayload
+import com.bitchat.core.CrewCheckInStatus as CoreCrewCheckInStatus
+import com.bitchat.core.CrewLocationBeacon as CoreCrewLocationBeacon
+import com.bitchat.core.CrewTelemetry as CoreCrewTelemetry
+import com.bitchat.core.crewCheckinDecode
+import com.bitchat.core.crewCheckinEncode
+import com.bitchat.core.crewCheckinFallbackText
+import com.bitchat.core.crewLocationDecode
+import com.bitchat.core.crewLocationEncode
+import com.bitchat.core.crewLocationFromDegrees
 
 /**
  * A Crew Mode location pin: field `0x0A` inside an encrypted group message, 15 bytes on the wire.
- *
- * Coordinates are kept in microdegrees, exactly as they travel, so a pin survives a round trip
- * unchanged. Only the author's telemetry signature (field `0x0C`) makes a pin count.
+ * Delegated to `bitchat-core` for exact iOS/Android parity.
  */
 data class CrewLocationBeacon(
     val latitudeMicrodegrees: Int,
@@ -25,37 +30,32 @@ data class CrewLocationBeacon(
     val latitude: Double get() = latitudeMicrodegrees / MICRODEGREES
     val longitude: Double get() = longitudeMicrodegrees / MICRODEGREES
 
-    fun encode(): ByteArray {
-        val heading = headingDegrees ?: NO_HEADING
-        return byteArrayOf(
-            (latitudeMicrodegrees ushr 24).toByte(),
-            (latitudeMicrodegrees ushr 16).toByte(),
-            (latitudeMicrodegrees ushr 8).toByte(),
-            latitudeMicrodegrees.toByte(),
-            (longitudeMicrodegrees ushr 24).toByte(),
-            (longitudeMicrodegrees ushr 16).toByte(),
-            (longitudeMicrodegrees ushr 8).toByte(),
-            longitudeMicrodegrees.toByte(),
-            (accuracyMeters ushr 8).toByte(),
-            accuracyMeters.toByte(),
-            (heading ushr 8).toByte(),
-            heading.toByte(),
-            (batteryPercent ?: NO_BATTERY).toByte(),
-            (ttlSeconds ushr 8).toByte(),
-            ttlSeconds.toByte()
-        )
-    }
+    internal fun toCore(): CoreCrewLocationBeacon = CoreCrewLocationBeacon(
+        latitudeMicrodegrees = latitudeMicrodegrees,
+        longitudeMicrodegrees = longitudeMicrodegrees,
+        accuracyMeters = accuracyMeters.coerceIn(0, MAX_UINT16).toUShort(),
+        headingDegrees = headingDegrees?.mod(360)?.toUShort(),
+        batteryPercent = batteryPercent?.coerceIn(0, 100)?.toUByte(),
+        ttlSeconds = ttlSeconds.coerceIn(0, MAX_UINT16).toUShort()
+    )
+
+    fun encode(): ByteArray = crewLocationEncode(toCore())
 
     companion object {
         const val WIRE_SIZE = 15
         const val DEFAULT_TTL_SECONDS = 1800
         const val MIN_TTL_SECONDS = 60
         private const val MAX_UINT16 = 0xFFFF
-        private const val NO_HEADING = 0xFFFF
-        private const val NO_BATTERY = 0xFF
         private const val MICRODEGREES = 1_000_000.0
-        private const val MAX_LATITUDE_MICRODEGREES = 90_000_000
-        private const val MAX_LONGITUDE_MICRODEGREES = 180_000_000
+
+        internal fun fromCore(core: CoreCrewLocationBeacon): CrewLocationBeacon = CrewLocationBeacon(
+            latitudeMicrodegrees = core.latitudeMicrodegrees,
+            longitudeMicrodegrees = core.longitudeMicrodegrees,
+            accuracyMeters = core.accuracyMeters.toInt(),
+            headingDegrees = core.headingDegrees?.toInt(),
+            batteryPercent = core.batteryPercent?.toInt(),
+            ttlSeconds = core.ttlSeconds.toInt()
+        )
 
         /**
          * A pin for a fix, with every value brought into range the way iOS does it. Returns null
@@ -68,69 +68,43 @@ data class CrewLocationBeacon(
             headingDegrees: Int? = null,
             batteryPercent: Int? = null,
             ttlSeconds: Int = DEFAULT_TTL_SECONDS
-        ): CrewLocationBeacon? {
-            if (!latitude.isFinite() || !longitude.isFinite()) return null
-            return CrewLocationBeacon(
-                microdegrees(latitude.coerceIn(-90.0, 90.0)),
-                microdegrees(longitude.coerceIn(-180.0, 180.0)),
-                accuracyMeters.coerceIn(0, MAX_UINT16),
-                headingDegrees?.mod(360),
-                batteryPercent?.coerceIn(0, 100),
-                ttlSeconds.coerceIn(MIN_TTL_SECONDS, MAX_UINT16)
-            )
-        }
+        ): CrewLocationBeacon? = crewLocationFromDegrees(
+            latitude = latitude,
+            longitude = longitude,
+            accuracyMeters = accuracyMeters,
+            headingDegrees = headingDegrees,
+            batteryPercent = batteryPercent,
+            ttlSeconds = ttlSeconds
+        )?.let(::fromCore)
 
         /** Null unless [data] is exactly one pin with coordinates on the globe. */
-        fun decode(data: ByteArray): CrewLocationBeacon? {
-            if (data.size != WIRE_SIZE) return null
-            fun u8(index: Int) = data[index].toInt() and 0xFF
-            fun u16(index: Int) = (u8(index) shl 8) or u8(index + 1)
-            fun i32(index: Int) = (u16(index) shl 16) or u16(index + 2)
-            val latitude = i32(0)
-            val longitude = i32(4)
-            if (latitude !in -MAX_LATITUDE_MICRODEGREES..MAX_LATITUDE_MICRODEGREES ||
-                longitude !in -MAX_LONGITUDE_MICRODEGREES..MAX_LONGITUDE_MICRODEGREES
-            ) {
-                return null
-            }
-            val heading = u16(10).takeIf { it != NO_HEADING }?.mod(360)
-            val battery = u8(12).takeIf { it != NO_BATTERY }?.coerceAtMost(100)
-            return CrewLocationBeacon(
-                latitude,
-                longitude,
-                u16(8),
-                heading,
-                battery,
-                u16(13).coerceAtLeast(MIN_TTL_SECONDS)
-            )
-        }
-
-        /** Rounds half away from zero, like Swift's `rounded()`, so both clients agree. */
-        private fun microdegrees(degrees: Double): Int {
-            val scaled = degrees * MICRODEGREES
-            return (sign(scaled) * floor(abs(scaled) + 0.5)).toInt()
-        }
+        fun decode(data: ByteArray): CrewLocationBeacon? =
+            crewLocationDecode(data)?.let(::fromCore)
     }
 }
 
-/** A Crew Mode check-in. The wire values are shared with iOS. */
-enum class CrewCheckInStatus(val wireValue: Int, val emoji: String, private val englishText: String) {
-    SAFE(0, "✅", "Safe"),
-    MOVING(1, "🚶", "On the move"),
-    AT_MEETUP(2, "📍", "At meetup"),
-    NEED_HELP(3, "⚠️", "Need help"),
-    SOS(4, "🆘", "SOS — Need immediate assistance");
+/** A Crew Mode check-in. The wire values are shared with iOS via `bitchat-core`. */
+enum class CrewCheckInStatus(val wireValue: Int, val emoji: String) {
+    SAFE(0, "✅"),
+    MOVING(1, "🚶"),
+    AT_MEETUP(2, "📍"),
+    NEED_HELP(3, "⚠️"),
+    SOS(4, "🆘");
 
     /** Urgent check-ins are confirmed before they go out. */
     val isUrgent: Boolean get() = this == NEED_HELP || this == SOS
 
-    /**
-     * The message text, so that clients without Crew Mode still show the check-in. It is the
-     * same English text that iOS sends, because it is read by others in whatever language.
-     * Buttons and the radar show translatable labels instead.
-     */
+    internal fun toCore(): CoreCrewCheckInStatus = when (this) {
+        SAFE -> CoreCrewCheckInStatus.SAFE
+        MOVING -> CoreCrewCheckInStatus.MOVING
+        AT_MEETUP -> CoreCrewCheckInStatus.AT_MEETUP
+        NEED_HELP -> CoreCrewCheckInStatus.NEED_HELP
+        SOS -> CoreCrewCheckInStatus.SOS
+    }
+
+    /** Fallback English text shared with iOS for clients without Crew Mode. */
     fun fallbackText(batteryPercent: Int?): String =
-        "$emoji $englishText" + (batteryPercent?.let { " · $it%" } ?: "")
+        crewCheckinFallbackText(toCore(), batteryPercent?.coerceIn(0, 100)?.toUByte())
 
     companion object {
         private val BATTERY_SUFFIX = Regex(" · \\d{1,3}%$")
@@ -142,6 +116,14 @@ enum class CrewCheckInStatus(val wireValue: Int, val emoji: String, private val 
             val withoutBattery = text.replace(BATTERY_SUFFIX, "")
             return entries.firstOrNull { it.fallbackText(null) == withoutBattery }
         }
+
+        internal fun fromCore(core: CoreCrewCheckInStatus): CrewCheckInStatus = when (core) {
+            CoreCrewCheckInStatus.SAFE -> SAFE
+            CoreCrewCheckInStatus.MOVING -> MOVING
+            CoreCrewCheckInStatus.AT_MEETUP -> AT_MEETUP
+            CoreCrewCheckInStatus.NEED_HELP -> NEED_HELP
+            CoreCrewCheckInStatus.SOS -> SOS
+        }
     }
 }
 
@@ -151,21 +133,23 @@ data class CrewCheckInPayload(
     /** Battery charge in percent, `0..100`, or null when unknown. */
     val batteryPercent: Int? = null
 ) {
-    fun encode(): ByteArray = byteArrayOf(
-        status.wireValue.toByte(),
-        (batteryPercent?.coerceIn(0, 100) ?: NO_BATTERY).toByte()
+    internal fun toCore(): CoreCrewCheckInPayload = CoreCrewCheckInPayload(
+        status = status.toCore(),
+        batteryPercent = batteryPercent?.coerceIn(0, 100)?.toUByte()
     )
+
+    fun encode(): ByteArray = crewCheckinEncode(toCore())
 
     companion object {
         const val WIRE_SIZE = 2
-        private const val NO_BATTERY = 0xFF
 
-        fun decode(data: ByteArray): CrewCheckInPayload? {
-            if (data.size != WIRE_SIZE) return null
-            val status = CrewCheckInStatus.fromWire(data[0].toInt() and 0xFF) ?: return null
-            val battery = (data[1].toInt() and 0xFF).takeIf { it != NO_BATTERY }?.coerceAtMost(100)
-            return CrewCheckInPayload(status, battery)
-        }
+        internal fun fromCore(core: CoreCrewCheckInPayload): CrewCheckInPayload = CrewCheckInPayload(
+            status = CrewCheckInStatus.fromCore(core.status),
+            batteryPercent = core.batteryPercent?.toInt()
+        )
+
+        fun decode(data: ByteArray): CrewCheckInPayload? =
+            crewCheckinDecode(data)?.let(::fromCore)
     }
 }
 
@@ -178,9 +162,19 @@ data class CrewTelemetry(
         require(location != null || checkIn != null) { "Crew telemetry needs a pin or a check-in" }
     }
 
+    internal fun toCore(): CoreCrewTelemetry = CoreCrewTelemetry(
+        location = location?.toCore(),
+        checkIn = checkIn?.toCore()
+    )
+
     companion object {
         /** The telemetry for [location] and [checkIn], or null when both are absent. */
         fun of(location: CrewLocationBeacon?, checkIn: CrewCheckInPayload?): CrewTelemetry? =
             if (location == null && checkIn == null) null else CrewTelemetry(location, checkIn)
+
+        internal fun fromCore(core: CoreCrewTelemetry): CrewTelemetry? = of(
+            core.location?.let(CrewLocationBeacon::fromCore),
+            core.checkIn?.let(CrewCheckInPayload::fromCore)
+        )
     }
 }

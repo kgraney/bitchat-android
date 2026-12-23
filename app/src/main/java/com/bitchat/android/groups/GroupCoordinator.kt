@@ -1,6 +1,8 @@
 package com.bitchat.android.groups
 
 import com.bitchat.android.R
+import com.bitchat.core.GroupStateTransitionDecision
+import com.bitchat.core.groupEvaluateStateTransition
 
 data class GroupCommandResult(
     val success: Boolean,
@@ -338,22 +340,16 @@ internal class GroupCoordinator(
         if (!state.verify(existing?.group)) return
 
         val key = GroupKey(state.key)
-        if (existing != null) {
-            // Verification alone proves that a current admin signed this. An admin still must not
-            // replace the founder, and an old state must not undo a newer one.
-            if (!existing.group.hasSameCreator(state.group)) return
-            val step = state.group.epoch - existing.group.epoch
-            if (step !in 0..BitchatGroup.MAX_EPOCH_STEP) return
-            // Two admins changed the group at once. Everyone keeps the smaller key.
-            if (step == 0L && key > existing.key) return
-        } else {
-            val departedEpoch = store.departedEpoch(conversationID)
-            if (departedEpoch != null &&
-                (kind != PendingState.INVITE || state.group.epoch <= departedEpoch)
-            ) {
-                return
-            }
-        }
+        val decision = groupEvaluateStateTransition(
+            sameCreator = existing?.group?.hasSameCreator(state.group) ?: true,
+            incomingEpoch = state.group.epoch.toUInt(),
+            incomingKey = key.bytes,
+            existingEpoch = existing?.group?.epoch?.toUInt(),
+            existingKey = existing?.key?.bytes,
+            departedEpoch = if (existing == null) store.departedEpoch(conversationID)?.toUInt() else null,
+            isInvite = kind == PendingState.INVITE
+        )
+        if (decision != GroupStateTransitionDecision.ACCEPT) return
 
         val ownFingerprint = environment.myFingerprint() ?: return
         if (!state.group.isMember(ownFingerprint)) {

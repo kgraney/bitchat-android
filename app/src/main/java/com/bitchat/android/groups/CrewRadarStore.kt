@@ -1,9 +1,7 @@
 package com.bitchat.android.groups
 
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.sqrt
+import com.bitchat.core.CrewCardinal as CoreCrewCardinal
+import com.bitchat.core.crewRelativeVector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -264,30 +262,26 @@ data class CrewRelativeVector(
     val cardinal: CrewCardinal
 )
 
-/** Offline great-circle math for the radar: no map or network is involved. */
+/** Offline great-circle math for the radar, delegated to `bitchat-core`. */
 object CrewGeo {
-    private const val EARTH_RADIUS_METERS = 6_371_000.0
-
     fun relativeVector(
         fromLatitude: Double,
         fromLongitude: Double,
         toLatitude: Double,
         toLongitude: Double
     ): CrewRelativeVector {
-        val lat1 = Math.toRadians(fromLatitude)
-        val lat2 = Math.toRadians(toLatitude)
-        val dLat = Math.toRadians(toLatitude - fromLatitude)
-        val dLon = Math.toRadians(toLongitude - fromLongitude)
-
-        val a = sin(dLat / 2) * sin(dLat / 2) +
-            cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
-        val distance = EARTH_RADIUS_METERS * 2 * atan2(sqrt(a), sqrt((1 - a).coerceAtLeast(0.0)))
-
-        val y = sin(dLon) * cos(lat2)
-        val x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
-        val bearing = (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
-        val cardinal = CrewCardinal.entries[(((bearing + 22.5) % 360.0) / 45.0).toInt() % 8]
-        return CrewRelativeVector(distance, bearing, cardinal)
+        val core = crewRelativeVector(fromLatitude, fromLongitude, toLatitude, toLongitude)
+        val cardinal = when (core.cardinal) {
+            CoreCrewCardinal.N -> CrewCardinal.N
+            CoreCrewCardinal.NE -> CrewCardinal.NE
+            CoreCrewCardinal.E -> CrewCardinal.E
+            CoreCrewCardinal.SE -> CrewCardinal.SE
+            CoreCrewCardinal.S -> CrewCardinal.S
+            CoreCrewCardinal.SW -> CrewCardinal.SW
+            CoreCrewCardinal.W -> CrewCardinal.W
+            CoreCrewCardinal.NW -> CrewCardinal.NW
+        }
+        return CrewRelativeVector(core.distanceMeters, core.bearingDegrees, cardinal)
     }
 
     fun relativeVector(from: CrewLocationBeacon, to: CrewLocationBeacon): CrewRelativeVector =
