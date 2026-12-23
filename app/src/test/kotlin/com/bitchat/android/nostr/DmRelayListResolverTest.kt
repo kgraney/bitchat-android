@@ -101,7 +101,7 @@ class DmRelayListResolverTest {
 
         val expected = listOf(
             "wss://peer-one.example.org",
-            "wss://peer-two.example.net/nostr"
+            "wss://peer-two.example.net/nostr/"
         )
         assertEquals(expected, store.dmRelays(peer.publicKeyHex))
         assertEquals(listOf(expected), resolvedCallbacks)

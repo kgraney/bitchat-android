@@ -1,21 +1,13 @@
 package com.bitchat.android.nostr
 
 import android.util.Log
-import java.util.concurrent.ConcurrentHashMap
+import com.bitchat.core.NostrEventDeduplicator as CoreNostrEventDeduplicator
 
 /**
- * Efficient LRU-based Nostr event deduplication system
- * 
- * This class provides thread-safe deduplication of Nostr events based on their event IDs.
- * It maintains an LRU cache of up to 10,000 event IDs to prevent memory bloat while ensuring
- * duplicate events (which commonly arrive via different relays) are processed only once.
- * 
- * Features:
- * - Thread-safe concurrent access
- * - LRU eviction when capacity is exceeded
- * - Configurable capacity (default 10,000)
- * - Efficient O(1) lookup and insertion
- * - Memory-bounded to prevent unbounded growth
+ * Efficient LRU-based Nostr event deduplication system backed by `bitchat-core`.
+ *
+ * Provides thread-safe deduplication of Nostr events based on their event IDs,
+ * maintaining an O(1) LRU cache of up to [maxCapacity] entries.
  */
 class NostrEventDeduplicator(
     private val maxCapacity: Int = DEFAULT_CAPACITY
@@ -23,10 +15,10 @@ class NostrEventDeduplicator(
     companion object {
         private const val TAG = "NostrDeduplicator"
         private const val DEFAULT_CAPACITY = com.bitchat.android.util.AppConstants.Nostr.DEFAULT_DEDUP_CAPACITY
-        
+
         @Volatile
         private var INSTANCE: NostrEventDeduplicator? = null
-        
+
         /**
          * Get the singleton instance of the deduplicator
          */
@@ -36,81 +28,24 @@ class NostrEventDeduplicator(
             }
         }
     }
-    
-    /**
-     * Node for the doubly-linked list used in LRU implementation
-     */
-    private data class LRUNode(
-        val eventId: String,
-        var prev: LRUNode? = null,
-        var next: LRUNode? = null
-    )
-    
-    // Hash map for O(1) lookup - maps event ID to node
-    private val nodeMap = ConcurrentHashMap<String, LRUNode>()
-    
-    // Doubly-linked list for LRU ordering
-    private val head = LRUNode("HEAD") // Dummy head node
-    private val tail = LRUNode("TAIL") // Dummy tail node
-    
-    // Lock for thread-safe LRU operations
-    private val lruLock = Any()
-    
-    // Statistics
-    @Volatile
-    private var totalChecks = 0L
-    @Volatile
-    private var duplicateCount = 0L
-    @Volatile
-    private var evictionCount = 0L
-    
+
+    private val core = CoreNostrEventDeduplicator(maxCapacity.coerceAtLeast(1).toUInt())
+
     init {
-        // Initialize the doubly-linked list
-        head.next = tail
-        tail.prev = head
-        
         Log.d(TAG, "Initialized NostrEventDeduplicator with capacity: $maxCapacity")
     }
-    
+
     /**
-     * Check if an event has been seen before and mark it as seen
-     * 
+     * Check if an event has been seen before and mark it as seen.
+     *
      * @param eventId The Nostr event ID to check
      * @return true if the event is a duplicate (already seen), false if it's new
      */
-    fun isDuplicate(eventId: String): Boolean {
-        synchronized(lruLock) {
-            totalChecks++
+    fun isDuplicate(eventId: String): Boolean = core.isDuplicate(eventId)
 
-            val existingNode = nodeMap[eventId]
-            
-            if (existingNode != null) {
-                // Event is a duplicate - move to front (most recently used)
-                moveToFront(existingNode)
-                duplicateCount++
-                
-                if (duplicateCount % 100 == 0L) {
-                    Log.v(TAG, "Duplicate event detected: $eventId (${duplicateCount} total duplicates)")
-                }
-                
-                return true
-            } else {
-                // New event - add to front
-                addToFront(eventId)
-                
-                // Check if we need to evict oldest entries
-                if (nodeMap.size > maxCapacity) {
-                    evictOldest()
-                }
-                
-                return false
-            }
-        }
-    }
-    
     /**
-     * Process a Nostr event with deduplication
-     * 
+     * Process a Nostr event with deduplication.
+     *
      * @param event The Nostr event to process
      * @param processor Function to call if the event is not a duplicate
      * @return true if the event was processed (not a duplicate), false if it was deduplicated
@@ -123,122 +58,39 @@ class NostrEventDeduplicator(
             false
         }
     }
-    
+
     /**
-     * Get current statistics about the deduplicator
+     * Get current statistics about the deduplicator.
      */
     fun getStats(): DeduplicationStats {
-        synchronized(lruLock) {
-            return DeduplicationStats(
-                capacity = maxCapacity,
-                currentSize = nodeMap.size,
-                totalChecks = totalChecks,
-                duplicateCount = duplicateCount,
-                evictionCount = evictionCount,
-                hitRate = if (totalChecks > 0) (duplicateCount.toDouble() / totalChecks.toDouble()) else 0.0
-            )
-        }
+        val stats = core.stats()
+        return DeduplicationStats(
+            capacity = stats.capacity.toInt(),
+            currentSize = stats.currentSize.toInt(),
+            totalChecks = stats.totalChecks.toLong(),
+            duplicateCount = stats.duplicateCount.toLong(),
+            evictionCount = stats.evictionCount.toLong(),
+            hitRate = stats.hitRate
+        )
     }
-    
+
     /**
-     * Clear all cached event IDs (useful for testing or resetting state)
+     * Clear all cached event IDs (useful for testing or resetting state).
      */
     fun clear() {
-        synchronized(lruLock) {
-            nodeMap.clear()
-            head.next = tail
-            tail.prev = head
-            
-            // Reset statistics
-            totalChecks = 0L
-            duplicateCount = 0L
-            evictionCount = 0L
-            
-            Log.d(TAG, "Cleared all cached event IDs")
-        }
+        core.clear()
+        Log.d(TAG, "Cleared all cached event IDs")
     }
-    
+
     /**
-     * Check if the deduplicator contains a specific event ID
+     * Check if the deduplicator contains a specific event ID.
      */
-    fun contains(eventId: String): Boolean {
-        return nodeMap.containsKey(eventId)
-    }
-    
+    fun contains(eventId: String): Boolean = core.contains(eventId)
+
     /**
-     * Get the current size of the cache
+     * Get the current size of the cache.
      */
-    fun size(): Int = nodeMap.size
-    
-    // MARK: - Private LRU Implementation Methods
-    
-    /**
-     * Add a new event ID to the front of the LRU list
-     */
-    private fun addToFront(eventId: String) {
-        val newNode = LRUNode(eventId)
-        nodeMap[eventId] = newNode
-        
-        // Insert after head
-        newNode.next = head.next
-        newNode.prev = head
-        head.next?.prev = newNode
-        head.next = newNode
-    }
-    
-    /**
-     * Move an existing node to the front (most recently used position)
-     */
-    private fun moveToFront(node: LRUNode) {
-        // Remove from current position
-        node.prev?.next = node.next
-        node.next?.prev = node.prev
-        
-        // Insert at front
-        node.next = head.next
-        node.prev = head
-        head.next?.prev = node
-        head.next = node
-    }
-    
-    /**
-     * Remove and return the least recently used node (at the tail)
-     */
-    private fun removeTail(): LRUNode? {
-        val lastNode = tail.prev
-        if (lastNode == head) {
-            return null // Empty list
-        }
-        
-        // Remove from linked list
-        lastNode?.prev?.next = tail
-        tail.prev = lastNode?.prev
-        
-        // Remove from hash map
-        if (lastNode != null) {
-            nodeMap.remove(lastNode.eventId)
-        }
-        
-        return lastNode
-    }
-    
-    /**
-     * Evict the oldest (least recently used) entries when capacity is exceeded
-     */
-    private fun evictOldest() {
-        while (nodeMap.size > maxCapacity) {
-            val evictedNode = removeTail()
-            if (evictedNode != null) {
-                evictionCount++
-                
-                if (evictionCount % 500 == 0L) {
-                    Log.v(TAG, "Evicted event ID: ${evictedNode.eventId} (${evictionCount} total evictions)")
-                }
-            } else {
-                break // Should not happen, but safety check
-            }
-        }
-    }
+    fun size(): Int = core.size().toInt()
 }
 
 /**

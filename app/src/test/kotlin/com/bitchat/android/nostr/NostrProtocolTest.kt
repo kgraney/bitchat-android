@@ -249,7 +249,7 @@ class NostrProtocolTest {
         assertEquals(
             listOf(
                 "wss://relay.example.com",
-                "wss://relay-two.example.org/nostr",
+                "wss://relay-two.example.org/nostr/",
                 "wss://relay-three.example.net:8443/ws"
             ),
             parsed

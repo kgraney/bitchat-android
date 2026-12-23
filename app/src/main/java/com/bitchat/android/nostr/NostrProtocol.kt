@@ -2,6 +2,7 @@ package com.bitchat.android.nostr
 
 import android.util.Log
 import com.bitchat.android.net.PublicInternet
+import com.bitchat.core.nostrNormalizeRelayUrl
 import com.bitchat.core.protocolFitsStandardNip17Plaintext
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -436,19 +437,13 @@ object NostrProtocol {
      */
     fun normalizeRelayUrl(raw: String): String? {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
         if (!trimmed.startsWith("wss://", ignoreCase = true)) return null
         if ('?' in trimmed || '#' in trimmed) return null
-
-        val httpsEquivalent = "https://" + trimmed.substring(6)
-        val parsed = PublicInternet.httpsUrl(httpsEquivalent) ?: return null
-        if (parsed.encodedQuery != null || parsed.fragment != null) return null
-
-        val portSuffix = if (parsed.port != 443) ":${parsed.port}" else ""
-        val normalizedPath = parsed.encodedPath.let { path ->
-            if (path == "/") "" else path.trimEnd('/')
-        }
-        return "wss://${parsed.host}$portSuffix$normalizedPath"
+        val normalized = nostrNormalizeRelayUrl(trimmed, null) ?: return null
+        if (!normalized.startsWith("wss://")) return null
+        val host = normalized.removePrefix("wss://").substringBefore('/').substringBefore(':')
+        if (host.endsWith(".onion")) return null
+        return normalized
     }
 
     /**
