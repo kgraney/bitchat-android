@@ -4,12 +4,17 @@ import com.bitchat.android.model.NostrCarrierPacket
 import com.bitchat.android.nostr.NostrEvent
 import com.bitchat.android.nostr.NostrKind
 import com.bitchat.android.nostr.NostrProtocol
+import com.bitchat.core.GatewayCarrierOutcome
+import com.bitchat.core.GatewaySession as CoreGatewaySession
+import com.bitchat.core.PendingDownlinkItem as CorePendingDownlinkItem
 import com.bitchat.core.gatewayIsEventFresh
 import com.bitchat.core.gatewayValidateEventStructure
 
 /**
  * Pure, testable policy engine for Internet Gateway mode (`TO_GATEWAY=0x01`, `FROM_GATEWAY=0x02`,
- * capability bit 2).
+ * capability bit 2), backed by the shared Rust [CoreGatewaySession] state machine in `bitchat-core`
+ * (including real BIP-340 Schnorr verification before depositor quota charging, offline-island
+ * `FROM_GATEWAY` fanout, and NIP-09 kind-5 Place Feed deletion support).
  *
  * Roles:
  * - **Gateway (requires `isEnabled == true`):** accepts directed `TO_GATEWAY` signed geohash
@@ -26,8 +31,7 @@ import com.bitchat.core.gatewayValidateEventStructure
 internal class GatewayEngine(
     private val deps: Dependencies,
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val verifySignature: (NostrEvent) -> Boolean = { it.isValidSignature() },
-    scheduleTimer: (delayMs: Long, action: () -> Unit) -> Unit = { _, _ -> }
+    private val scheduleTimer: (delayMs: Long, action: () -> Unit) -> Unit = { _, _ -> }
 ) {
     interface Dependencies {
         fun publishToGeohashRelays(event: NostrEvent, geohash: String): Boolean
@@ -59,40 +63,22 @@ internal class GatewayEngine(
         }
     }
 
-    private val relay = CarrierRelayEngine(
-        config = CarrierRelayEngine.Config(
-            maxQueuedUplinks = 20,
-            maxQueuedUplinksPerDepositor = 5,
-            uplinkEventsPerMinutePerDepositor = 10,
-            downlinkEventsPerMinute = 30,
-            maxPendingDownlinks = 30,
-            maxEventAgeMs = MAX_EVENT_AGE_MS,
-            maxTrackedEventIds = 512,
-            signatureAttemptsPerMinute = 720
-        ),
-        nowMs = nowMs,
-        scheduleTimer = scheduleTimer,
-        isUplinkFresh = ::isFreshForUplink,
-        isDownlinkFresh = ::isFreshForDownlink
-    )
+    private val session = CoreGatewaySession()
+    private var downlinkDrainScheduled = false
+    private var downlinkDrainGeneration = 0L
 
-    var isEnabled: Boolean = false
-        private set
+    val isEnabled: Boolean get() = session.isEnabled()
 
-    var uplinksSent: Long = 0L
-        private set
-    var uplinksAccepted: Long = 0L
-        private set
-    var downlinksSent: Long = 0L
-        private set
-    var downlinksReceived: Long = 0L
-        private set
+    val uplinksSent: Long get() = session.counters().uplinksSent.toLong()
+    val uplinksAccepted: Long get() = session.counters().uplinksAccepted.toLong()
+    val downlinksSent: Long get() = session.counters().downlinksSent.toLong()
+    val downlinksReceived: Long get() = session.counters().downlinksReceived.toLong()
 
     fun setEnabled(enabled: Boolean) {
         if (enabled == isEnabled) return
-        isEnabled = enabled
+        session.setEnabled(enabled)
         if (!enabled) {
-            relay.clearQueuesAndRateState()
+            resetDownlinkDrainTimer()
         }
     }
 
@@ -100,22 +86,53 @@ internal class GatewayEngine(
      * Handles an incoming `NOSTR_CARRIER` packet for gateway directions.
      *
      * Returns true only after addressing, structural, freshness, kind, geohash-tag, and Schnorr
-     * signature checks succeed so malformed or forged carriers never refresh peer liveness or
-     * get relayed across the mesh.
+     * signature checks succeed inside `bitchat-core` so malformed or forged carriers never refresh
+     * peer liveness or get relayed across the mesh.
      */
     fun handleMeshCarrier(
         carrier: NostrCarrierPacket,
         fromPeerId: String,
         directedToUs: Boolean
-    ): Boolean = when (carrier.direction) {
-        NostrCarrierPacket.Direction.TO_GATEWAY -> {
-            if (!directedToUs) false else handleUplinkDeposit(carrier, fromPeerId)
+    ): Boolean {
+        return when (
+            val outcome = session.admitMeshCarrierBytes(
+                carrierBytes = carrier.encode(),
+                fromPeerId = fromPeerId,
+                directedToUs = directedToUs,
+                relaysConnected = deps.isRelaysConnected(),
+                nowMs = nowMsU64()
+            )
+        ) {
+            GatewayCarrierOutcome.Rejected -> false
+            is GatewayCarrierOutcome.AcceptedUplink -> {
+                val event = NostrEvent.fromJsonString(outcome.eventJson)
+                    ?: carrier.toNostrEvent()
+                    ?: return false
+                if (outcome.shouldPublishNow) {
+                    val published = deps.publishToGeohashRelays(event, outcome.geohash)
+                    session.recordUplinkPublishResult(
+                        depositor = fromPeerId,
+                        scope = outcome.geohash,
+                        eventId = event.id,
+                        createdAtSecs = event.createdAt.toLong(),
+                        eventJson = outcome.eventJson,
+                        published = published
+                    )
+                }
+                injectIfRelevant(event, outcome.geohash)
+                drainPendingDownlinks()
+                true
+            }
+            is GatewayCarrierOutcome.DeliverDownlink -> {
+                if (outcome.shouldInject) {
+                    val event = NostrEvent.fromJsonString(outcome.eventJson) ?: carrier.toNostrEvent()
+                    if (event != null) {
+                        injectIfRelevant(event, outcome.geohash)
+                    }
+                }
+                true
+            }
         }
-        NostrCarrierPacket.Direction.FROM_GATEWAY -> {
-            if (directedToUs) false else handleDownlinkBroadcast(carrier)
-        }
-        NostrCarrierPacket.Direction.TO_BRIDGE,
-        NostrCarrierPacket.Direction.FROM_BRIDGE -> false
     }
 
     /**
@@ -126,15 +143,8 @@ internal class GatewayEngine(
      * kinds, mismatched `#g` tags, stale timestamps, or invalid Schnorr signatures without
      * depositing, publishing, or injecting locally.
      */
-    fun verifyDirectedCarrierForRelay(carrier: NostrCarrierPacket): Boolean {
-        if (carrier.direction != NostrCarrierPacket.Direction.TO_GATEWAY) return false
-        val (_, event) = structurallyValidEvent(carrier) ?: return false
-        if (relay.isAlreadyRelayedOrKnown(event.id)) {
-            return false
-        }
-        if (!relay.allowSignatureAttempt() || !verifySignature(event)) return false
-        return relay.markRelayedDirected(event.id)
-    }
+    fun verifyDirectedCarrierForRelay(carrier: NostrCarrierPacket): Boolean =
+        session.verifyDirectedCarrierBytesForRelay(carrier.encode(), nowMsU64())
 
     /**
      * Hands a locally signed geohash event to a reachable mesh gateway peer when no Nostr relay
@@ -153,7 +163,7 @@ internal class GatewayEngine(
         if (!validateGatewayEvent(event, canonical, isDownlink = false)) {
             return false
         }
-        if (relay.hasMeshBroadcast(event.id) || relay.hasPublished(event.id)) {
+        if (session.hasSeenOutboundEvent(event.id)) {
             return false
         }
         val gatewayPeer = deps.availableGatewayPeers().firstOrNull() ?: return false
@@ -167,8 +177,7 @@ internal class GatewayEngine(
             deps.sendCarrierToPeer(encoded, gatewayPeer)
         }
         if (!sent) return false
-        relay.markPublished(event.id)
-        uplinksSent++
+        session.markUplinkSent(event.id)
         return true
     }
 
@@ -185,91 +194,72 @@ internal class GatewayEngine(
         if (!isEnabled) return
         if (liveLocationToken != null && !deps.acceptsLiveLocationToken(liveLocationToken)) return
         val canonical = GeohashValidation.canonicalize(geohash) ?: return
-        if (!validateGatewayEvent(event, canonical, isDownlink = true)) {
-            return
-        }
-        if (relay.isAlreadyHandledForDownlink(event.id)) return
-        if (!signatureAlreadyVerified) {
-            if (!relay.allowSignatureAttempt() || !verifySignature(event)) return
-        }
-        relay.enqueueDownlink(
-            scope = canonical,
-            event = event,
-            useJitter = false,
+        val enqueued = session.enqueueRelayDownlinkJson(
+            geohash = canonical,
+            eventJson = event.toJsonString(),
+            signatureAlreadyVerified = signatureAlreadyVerified,
             liveLocationToken = liveLocationToken,
-            emitBroadcast = ::emitDownlinkBroadcast
+            nowMs = nowMsU64()
         )
+        if (enqueued) {
+            drainPendingDownlinks()
+        }
     }
 
     /** Flushes uplink deposits queued while relays were temporarily unreachable. */
     fun flushQueuedUplinks() {
         if (!isEnabled || !deps.isRelaysConnected()) return
-        relay.drainQueuedUplinks { item ->
-            publishUplink(item.event, item.scope)
+        val snapshot = session.drainQueuedUplinks(nowMsU64())
+        for (raw in snapshot) {
+            val event = NostrEvent.fromJsonString(raw.eventJson) ?: continue
+            if (!isFreshForUplink(event, nowMs())) continue
+            val published = deps.publishToGeohashRelays(event, raw.scope)
+            session.recordUplinkPublishResult(
+                depositor = raw.depositor,
+                scope = raw.scope,
+                eventId = raw.eventId,
+                createdAtSecs = raw.createdAtSecs,
+                eventJson = raw.eventJson,
+                published = published
+            )
         }
     }
 
     fun wipe() {
-        isEnabled = false
-        relay.resetAll()
+        session.wipe()
+        resetDownlinkDrainTimer()
     }
 
-    internal val queuedUplinkCount: Int get() = relay.queuedUplinkCount
-    internal val pendingDownlinkCount: Int get() = relay.pendingDownlinkCount
+    internal val queuedUplinkCount: Int get() = session.queuedUplinkCount().toInt()
+    internal val pendingDownlinkCount: Int get() = session.pendingDownlinkCount().toInt()
 
-    private fun handleUplinkDeposit(carrier: NostrCarrierPacket, depositor: String): Boolean {
-        if (!isEnabled) return false
-        // Cheap structural checks first, then dedup, then Schnorr, then per-depositor rate limit
-        // so spoofed unsigned senderIDs with invalid signatures cannot exhaust a victim's quota.
-        val (canonical, event) = structurallyValidEvent(carrier) ?: return false
-        if (relay.isAlreadyHandledForUplink(event.id)) return false
-        if (!relay.allowSignatureAttempt() || !verifySignature(event)) return false
-        if (!relay.allowUplinkDeposit(depositor)) return false
-
-        val accepted = if (deps.isRelaysConnected()) {
-            publishUplink(event, canonical) ||
-                relay.enqueueUplink(CarrierRelayEngine.QueuedUplink(depositor, canonical, event))
-        } else {
-            relay.enqueueUplink(CarrierRelayEngine.QueuedUplink(depositor, canonical, event))
+    private fun drainPendingDownlinks() {
+        while (true) {
+            val raw = session.popNextDownlink(nowMsU64()) ?: break
+            val event = NostrEvent.fromJsonString(raw.eventJson) ?: continue
+            if (!isFreshForDownlink(event, nowMs())) continue
+            if (emitDownlinkBroadcast(raw, event)) {
+                session.markDownlinkEmitted(event.id, nowMsU64())
+            }
         }
-
-        if (accepted) {
-            uplinksAccepted++
-            // Only inject into our own view when accepted and we are viewing a matching channel/place.
-            injectIfRelevant(event, canonical)
-            // Broadcast once to other offline mesh peers in the same geohash channel/place while
-            // still respecting the downlink airtime budget and relay-echo loop suppression.
-            relay.enqueueDownlink(
-                scope = canonical,
-                event = event,
-                useJitter = false,
-                allowPublishedEvent = true,
-                emitBroadcast = ::emitDownlinkBroadcast
-            )
-        }
-        return true
+        scheduleDownlinkDrainIfNeeded()
     }
 
-    private fun publishUplink(event: NostrEvent, geohash: String): Boolean {
-        if (!deps.publishToGeohashRelays(event, geohash)) return false
-        relay.markPublished(event.id)
-        return true
+    private fun scheduleDownlinkDrainIfNeeded() {
+        if (session.pendingDownlinkCount() == 0u || downlinkDrainScheduled) return
+        val delayMs = session.nextDownlinkDrainDelayMs(nowMsU64())?.toLong() ?: return
+        downlinkDrainScheduled = true
+        val gen = ++downlinkDrainGeneration
+        scheduleTimer(delayMs) {
+            if (gen != downlinkDrainGeneration) return@scheduleTimer
+            downlinkDrainScheduled = false
+            drainPendingDownlinks()
+        }
     }
 
-    private fun handleDownlinkBroadcast(carrier: NostrCarrierPacket): Boolean {
-        val (canonical, event) = structurallyValidEvent(carrier) ?: return false
-        if (!relay.allowSignatureAttempt() || !verifySignature(event)) return false
-        // Mark AFTER signature verification so a forged packet cannot poison the loop cache.
-        val newlySeen = relay.markMeshBroadcast(event.id)
-        if (newlySeen) {
-            downlinksReceived++
-        }
-        // Keep meshBroadcastEventIds strictly for loop prevention; Place Feed sessions clear
-        // their timeline on close/reopen and rely on their own per-session dedup sets.
-        if (newlySeen || event.kind in PLACE_FEED_CARRIED_KINDS) {
-            injectIfRelevant(event, canonical)
-        }
-        return true
+    private fun resetDownlinkDrainTimer() {
+        downlinkDrainScheduled = false
+        downlinkDrainGeneration++
     }
 
     private fun injectIfRelevant(event: NostrEvent, canonicalGeohash: String) {
@@ -282,36 +272,20 @@ internal class GatewayEngine(
         }
     }
 
-    private fun emitDownlinkBroadcast(item: CarrierRelayEngine.PendingDownlink): Boolean {
+    private fun emitDownlinkBroadcast(
+        item: CorePendingDownlinkItem,
+        event: NostrEvent
+    ): Boolean {
         val carrier = NostrCarrierPacket.fromNostrEvent(
             NostrCarrierPacket.Direction.FROM_GATEWAY,
             item.scope,
-            item.event
+            event
         ) ?: return false
         val encoded = carrier.encode()
-        val sent = deps.runWithLiveLocationConsent(item.liveLocationToken) {
+        return deps.runWithLiveLocationConsent(item.liveLocationToken) {
             deps.broadcastCarrierToMesh(encoded)
             true
         }
-        if (!sent) return false
-        downlinksSent++
-        return true
-    }
-
-    private fun structurallyValidEvent(carrier: NostrCarrierPacket): Pair<String, NostrEvent>? {
-        if (carrier.eventJson.size > NostrCarrierPacket.MAX_EVENT_JSON_BYTES) return null
-        val canonical = GeohashValidation.canonicalize(carrier.geohash) ?: return null
-        // Wire geohash must already be lowercase canonical to prevent tag-case spoofing.
-        if (canonical != carrier.geohash) return null
-        val event = carrier.toNostrEvent() ?: return null
-        val isDownlink = when (carrier.direction) {
-            NostrCarrierPacket.Direction.TO_GATEWAY -> false
-            NostrCarrierPacket.Direction.FROM_GATEWAY -> true
-            NostrCarrierPacket.Direction.TO_BRIDGE,
-            NostrCarrierPacket.Direction.FROM_BRIDGE -> return null
-        }
-        if (!validateGatewayEvent(event, canonical, isDownlink)) return null
-        return canonical to event
     }
 
     private fun validateGatewayEvent(
@@ -332,7 +306,7 @@ internal class GatewayEngine(
             tags = event.tags,
             canonicalGeohash = canonicalGeohash,
             createdAtSecs = event.createdAt.toLong(),
-            nowMs = nowMs().coerceAtLeast(0L).toULong(),
+            nowMs = nowMsU64(),
             isDownlink = isDownlink
         )
     }
@@ -365,6 +339,8 @@ internal class GatewayEngine(
         }
         return earliest
     }
+
+    private fun nowMsU64(): ULong = nowMs().coerceAtLeast(0L).toULong()
 
     companion object {
         /** Freshness window for ephemeral geohash chat (`kind 20000`) and all `TO_GATEWAY` uplinks. */

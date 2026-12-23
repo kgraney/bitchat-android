@@ -24,7 +24,6 @@ class BridgeEngineTest {
         var bridgePeers: List<String> = listOf("1122334455667788"),
         var subscriptionOpens: Boolean = true,
         var publishSucceeds: Boolean = true,
-        var signatureValid: (NostrEvent) -> Boolean = { true },
         var livePolicyOverride: BridgeOutboundPolicy? = null,
         var liveConsentActive: Boolean = true,
         var spamPredicate: (InboundBridgeMessage) -> Boolean = { false }
@@ -124,10 +123,11 @@ class BridgeEngineTest {
                 }
             },
             nowMs = { nowMs },
-            verifySignature = { signatureValid(it) },
             scheduleTimer = { delayMs, action -> scheduledTimers += delayMs to action },
             jitterDelayMs = { 500L }
         )
+
+        fun forgedCopy(event: NostrEvent): NostrEvent = event.copy(sig = "00".repeat(64))
 
         fun remoteMeshEvent(
             content: String = "hello from remote island",
@@ -445,14 +445,12 @@ class BridgeEngineTest {
         assertEquals(1, h.engine.queuedUplinkCount)
 
         // Forged TO_BRIDGE returns false and does not enqueue.
-        h.signatureValid = { false }
-        val forgedDeposit = h.remoteMeshEvent(content = "forged bridge uplink")
+        val forgedDeposit = h.forgedCopy(h.remoteMeshEvent(content = "forged bridge uplink"))
         val forgedCarrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_BRIDGE, "u4pruy", forgedDeposit)
         )
         assertFalse(h.engine.handleMeshCarrier(forgedCarrier, "peer-mesh", directedToUs = true))
         assertEquals(1, h.engine.queuedUplinkCount)
-        h.signatureValid = { true }
 
         // Relays connect while geo-relay directory is unavailable -> publish returns false.
         h.relaysConnected = true
@@ -473,8 +471,7 @@ class BridgeEngineTest {
         assertFalse(h.engine.isEnabled)
 
         // 1. Forged FROM_BRIDGE packet while disabled never derives identity.
-        h.signatureValid = { false }
-        val forgedDisabled = h.remoteMeshEvent(content = "forged while disabled", cell = "u4pruy")
+        val forgedDisabled = h.forgedCopy(h.remoteMeshEvent(content = "forged while disabled", cell = "u4pruy"))
         val forgedDisabledCarrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.FROM_BRIDGE, "u4pruy", forgedDisabled)
         )
@@ -482,7 +479,6 @@ class BridgeEngineTest {
         assertTrue(h.derivedCells.isEmpty())
 
         // 2. Valid passive FROM_BRIDGE packet while disabled never derives identity.
-        h.signatureValid = { true }
         val validPassive = h.remoteMeshEvent(content = "valid passive downlink", cell = "u4pruy")
         val validPassiveCarrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.FROM_BRIDGE, "u4pruy", validPassive)
@@ -496,8 +492,7 @@ class BridgeEngineTest {
         h.engine.setEnabled(true)
         h.derivedCells.clear()
 
-        h.signatureValid = { false }
-        val forgedEnabled = h.remoteMeshEvent(content = "forged while enabled", cell = "u4pruy")
+        val forgedEnabled = h.forgedCopy(h.remoteMeshEvent(content = "forged while enabled", cell = "u4pruy"))
         val forgedEnabledCarrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.FROM_BRIDGE, "u4pruy", forgedEnabled)
         )
@@ -506,7 +501,6 @@ class BridgeEngineTest {
         assertTrue(h.derivedCells.isEmpty())
 
         // 4. While enabled, valid FROM_BRIDGE packets naming unrelated cells never derive identity.
-        h.signatureValid = { true }
         val unrelatedCell = "ezs42e"
         assertFalse(unrelatedCell in h.engine.activeSubscribedCells)
         val unrelatedEvent = h.remoteMeshEvent(content = "unrelated cell carrier", cell = unrelatedCell)
@@ -632,10 +626,7 @@ class BridgeEngineTest {
 
     @Test
     fun forgedDownlinkReusingPublishedEventIdIsRejectedBeforeRelay() {
-        val h = Harness(
-            relaysConnected = true,
-            signatureValid = { it.isValidSignature() }
-        )
+        val h = Harness(relaysConnected = true)
         h.engine.setEnabled(true)
 
         val policy = h.engine.currentOutboundPolicy()
@@ -660,14 +651,13 @@ class BridgeEngineTest {
 
     @Test
     fun forgedBridgeUplinksWithVictimSenderIdDoNotExhaustVictimRateBudget() {
-        var sigValid = false
-        val h = Harness(relaysConnected = true, signatureValid = { sigValid })
+        val h = Harness(relaysConnected = true)
         h.engine.setEnabled(true)
         h.published.clear()
 
         // Attacker floods 20 forged TO_BRIDGE packets claiming victim's unsigned senderID.
         repeat(20) { i ->
-            val forged = h.remoteMeshEvent(content = "forged-$i")
+            val forged = h.forgedCopy(h.remoteMeshEvent(content = "forged-$i"))
             val carrier = requireNotNull(
                 NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_BRIDGE, "u4pruy", forged)
             )
@@ -676,7 +666,6 @@ class BridgeEngineTest {
         assertTrue(h.published.isEmpty())
 
         // Legitimate victim still has their full 10/min uplink quota intact.
-        sigValid = true
         repeat(10) { i ->
             val legit = h.remoteMeshEvent(content = "legit-$i")
             val carrier = requireNotNull(
@@ -697,8 +686,7 @@ class BridgeEngineTest {
 
     @Test
     fun verifyDirectedCarrierForRelayVerifiesWithoutDepositingEvenWhenDisabled() {
-        var sigValid = true
-        val h = Harness(relaysConnected = true, signatureValid = { sigValid })
+        val h = Harness(relaysConnected = true)
         assertFalse(h.engine.isEnabled)
 
         val validEvent = h.remoteMeshEvent(content = "relay-me-bridge", cell = "u4pruy")
@@ -714,13 +702,14 @@ class BridgeEngineTest {
 
         // Invalid signature on a fresh event fails closed without poisoning dedup state.
         val badSigEvent = h.remoteMeshEvent(content = "relay-me-bridge-bad-sig", cell = "u4pruy")
-        val badSigCarrier = requireNotNull(
+        val forgedSigCarrier = requireNotNull(
+            NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_BRIDGE, "u4pruy", h.forgedCopy(badSigEvent))
+        )
+        val goodSigCarrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_BRIDGE, "u4pruy", badSigEvent)
         )
-        sigValid = false
-        assertFalse(h.engine.verifyDirectedCarrierForRelay(badSigCarrier))
-        sigValid = true
-        assertTrue(h.engine.verifyDirectedCarrierForRelay(badSigCarrier))
+        assertFalse(h.engine.verifyDirectedCarrierForRelay(forgedSigCarrier))
+        assertTrue(h.engine.verifyDirectedCarrierForRelay(goodSigCarrier))
 
         // Broadcast direction (FROM_BRIDGE) fails closed.
         val fromBridge = requireNotNull(
@@ -833,21 +822,21 @@ class BridgeEngineTest {
 
     @Test
     fun verifyDirectedCarrierForRelayDeduplicatesReplaysAndRejectsSeenMeshOrPublishedEvents() {
-        var sigValid = true
-        val h = Harness(relaysConnected = true, signatureValid = { sigValid })
+        val h = Harness(relaysConnected = true)
         h.engine.setEnabled(true)
 
         // 1. Forged event fails signature and does NOT poison relayedDirectedEventIds.
         val replayEvent = h.remoteMeshEvent(content = "directed-bridge-replay", cell = "u4pruy")
+        val forgedReplayCarrier = requireNotNull(
+            NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_BRIDGE, "u4pruy", h.forgedCopy(replayEvent))
+        )
         val replayCarrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_BRIDGE, "u4pruy", replayEvent)
         )
-        sigValid = false
-        assertFalse(h.engine.verifyDirectedCarrierForRelay(replayCarrier))
+        assertFalse(h.engine.verifyDirectedCarrierForRelay(forgedReplayCarrier))
 
         // 2. Genuine event relays ONCE; subsequent replay (e.g. mutated outer timestamp/senderID)
         // is rejected to prevent mesh replay amplification.
-        sigValid = true
         assertTrue(h.engine.verifyDirectedCarrierForRelay(replayCarrier))
         assertFalse(h.engine.verifyDirectedCarrierForRelay(replayCarrier))
 

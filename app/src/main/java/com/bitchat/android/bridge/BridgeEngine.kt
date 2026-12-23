@@ -6,13 +6,19 @@ import com.bitchat.android.model.NostrCarrierPacket
 import com.bitchat.android.nostr.NostrEvent
 import com.bitchat.android.nostr.NostrIdentity
 import com.bitchat.android.nostr.NostrProtocol
+import com.bitchat.core.BridgeCarrierOutcome
 import com.bitchat.core.BridgeClassifiedEvent
-import com.bitchat.core.BridgeTimelineTracker as CoreBridgeTimelineTracker
+import com.bitchat.core.BridgeSession as CoreBridgeSession
+import com.bitchat.core.InboundBridgeMessage as CoreInboundBridgeMessage
+import com.bitchat.core.PendingDownlinkItem as CorePendingDownlinkItem
 import com.bitchat.core.bridgeClassifyEvent
+import com.bitchat.core.carrierIsEventFresh
 
 /**
  * Pure, testable policy engine for Mesh Bridge mode (`TO_BRIDGE=0x03`, `FROM_BRIDGE=0x04`,
- * capability bit 7, announce TLV `0x06`).
+ * capability bit 7, announce TLV `0x06`), backed by the shared Rust [CoreBridgeSession] state
+ * machine in `bitchat-core` (unifying carrier relay state, Radio-Wins timeline tracking,
+ * verified-first Schnorr admission, and participant roster tracking).
  *
  * Matches iOS `BridgeService` invariants:
  * - Nothing leaves the radio unless the author opted in and did not toggle `nearbyOnly`.
@@ -27,9 +33,8 @@ import com.bitchat.core.bridgeClassifyEvent
 internal class BridgeEngine(
     private val deps: Dependencies,
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val verifySignature: (NostrEvent) -> Boolean = { it.isValidSignature() },
     private val scheduleTimer: (delayMs: Long, action: () -> Unit) -> Unit = { _, _ -> },
-    jitterDelayMs: () -> Long = { kotlin.random.Random.nextLong(200L, 1_501L) }
+    private val jitterDelayMs: () -> Long = { kotlin.random.Random.nextLong(200L, 1_501L) }
 ) {
     interface Dependencies {
         /** Publishes a signed rendezvous event to the cell's geo relays. Must never fall back to default relays. */
@@ -79,46 +84,26 @@ internal class BridgeEngine(
         data class Message(val inbound: InboundBridgeMessage) : ClassifiedEvent
     }
 
-    private val relay = CarrierRelayEngine(
-        config = CarrierRelayEngine.Config(
-            maxQueuedUplinks = 20,
-            maxQueuedUplinksPerDepositor = 5,
-            uplinkEventsPerMinutePerDepositor = 10,
-            downlinkEventsPerMinute = 20,
-            maxPendingDownlinks = 30,
-            maxEventAgeMs = MAX_EVENT_AGE_MS,
-            maxTrackedEventIds = 512,
-            signatureAttemptsPerMinute = 720
-        ),
-        nowMs = nowMs,
-        scheduleTimer = scheduleTimer,
-        jitterDelayMs = jitterDelayMs
-    )
-
-    private val timeline = CoreBridgeTimelineTracker()
+    private val session = CoreBridgeSession()
+    private var downlinkDrainScheduled = false
+    private var downlinkDrainGeneration = 0L
     private var participantPruneScheduled = false
     private var participantPruneGeneration = 0L
 
-    var isEnabled: Boolean = false
-        private set
-    var nearbyOnly: Boolean = false
-        private set
+    val isEnabled: Boolean get() = session.isEnabled()
+    val nearbyOnly: Boolean get() = session.isNearbyOnly()
+
     var activeCell: String? = null
         private set
     private var activeCellLiveToken: Long? = null
     private var subscribedCells: Set<String> = emptySet()
     private var lastPresenceAtMs: Long = Long.MIN_VALUE
 
-    var uplinksSent: Long = 0L
-        private set
-    var uplinksAccepted: Long = 0L
-        private set
-    var downlinksSent: Long = 0L
-        private set
-    var downlinksReceived: Long = 0L
-        private set
-    var rendezvousInjected: Long = 0L
-        private set
+    val uplinksSent: Long get() = session.counters().uplinksSent.toLong()
+    val uplinksAccepted: Long get() = session.counters().uplinksAccepted.toLong()
+    val downlinksSent: Long get() = session.counters().downlinksSent.toLong()
+    val downlinksReceived: Long get() = session.counters().downlinksReceived.toLong()
+    val rendezvousInjected: Long get() = session.counters().rendezvousInjected.toLong()
 
     fun currentOutboundPolicy(): BridgeOutboundPolicy {
         val enginePolicy = BridgeOutboundPolicy.capture(enabled = isEnabled, nearbyOnly = nearbyOnly)
@@ -134,19 +119,17 @@ internal class BridgeEngine(
         enabled = isEnabled,
         activeCell = activeCell,
         nearbyOnly = nearbyOnly,
-        participants = timeline.sortedParticipants().map {
+        participants = session.sortedParticipants().map {
             BridgedParticipant(it.pubkey, it.nickname, it.lastSeenMs.toLong())
         }
     )
 
     fun setEnabled(enabled: Boolean) {
         if (enabled == isEnabled) return
-        isEnabled = enabled
-        nearbyOnly = false
+        session.setEnabled(enabled)
         if (!enabled) {
             closeRendezvous()
-            relay.clearQueuesAndRateState()
-            timeline.clearOnDisable()
+            resetDownlinkDrainTimer()
             participantPruneScheduled = false
             participantPruneGeneration++
             val hadCell = activeCell != null
@@ -162,7 +145,7 @@ internal class BridgeEngine(
 
     fun setNearbyOnly(enabled: Boolean) {
         if (nearbyOnly == enabled) return
-        nearbyOnly = enabled
+        session.setNearbyOnly(enabled)
         emitState()
     }
 
@@ -220,7 +203,8 @@ internal class BridgeEngine(
     fun onLiveLocationRevoked() {
         if (activeCellLiveToken == null) return
         closeRendezvous()
-        relay.clearPendingDownlinks()
+        session.clearPendingDownlinks()
+        resetDownlinkDrainTimer()
         activeCell = null
         activeCellLiveToken = null
         deps.onActiveCellChanged(null, null)
@@ -293,8 +277,8 @@ internal class BridgeEngine(
         if (deps.isRelaysConnected() &&
             deps.publishToCellRelays(event, cell, cellLiveToken, isLocalOutbound = true)
         ) {
-            relay.markPublished(event.id)
-            timeline.markInjectedEvent(event.id) // Our own timeline already holds this message.
+            session.markPublished(event.id)
+            session.markInjectedEvent(event.id) // Our own timeline already holds this message.
             return true
         }
         // Re-check policy before mesh bridge handoff as well.
@@ -314,9 +298,7 @@ internal class BridgeEngine(
             }
         }
         if (!sent) return false
-        relay.markPublished(event.id)
-        timeline.markInjectedEvent(event.id) // Our own timeline already holds this message.
-        uplinksSent++
+        session.markUplinkSent(event.id)
         return true
     }
 
@@ -336,7 +318,7 @@ internal class BridgeEngine(
         )
         if (deps.publishToCellRelays(event, cell, activeCellLiveToken)) {
             lastPresenceAtMs = now
-            relay.markPublished(event.id)
+            session.markPublished(event.id)
         }
     }
 
@@ -344,15 +326,15 @@ internal class BridgeEngine(
     fun handleRendezvousEvent(event: NostrEvent) {
         if (!isEnabled) return
         val cell = event.tagValue("r") ?: return
-        if (cell !in subscribedCells || relay.hasPublished(event.id)) return
+        if (cell !in subscribedCells || session.hasPublished(event.id)) return
         val classified = classify(event, cell) ?: return
-        if (!relay.allowSignatureAttempt() || !verifySignature(event)) return
-        if (isOwnRendezvousEvent(event, cell)) {
-            relay.markPublished(event.id)
+        if (!session.allowSignatureAttempt(nowMsU64()) || !event.isValidSignature()) return
+        if (isOwnRendezvousEvent(event.pubkey, cell)) {
+            session.markPublished(event.id)
             return
         }
         if (deps.isSenderBlocked(event.pubkey)) return
-        if (!timeline.markReceivedEvent(event.id) || !allowInbound(event.pubkey)) return
+        if (!session.markReceivedEvent(event.id) || !session.allowInbound(event.pubkey, nowMsU64())) return
 
         when (classified) {
             ClassifiedEvent.Presence -> recordParticipant(event.pubkey, nickname = null)
@@ -360,18 +342,11 @@ internal class BridgeEngine(
                 val message = classified.inbound
                 val localRadio = message.radioMessageIdHint?.let(::radioCopyAlreadyPresent) == true
                 if (!localRadio && inject(message)) {
-                    rendezvousInjected++
+                    session.incrementRendezvousInjected()
                     recordParticipant(event.pubkey, message.participantNickname)
                 }
                 if (!localRadio) {
-                    relay.enqueueDownlink(
-                        scope = cell,
-                        event = event,
-                        useJitter = true,
-                        radioMessageIdHint = message.radioMessageIdHint,
-                        shouldSuppressAtSend = ::shouldSuppressDownlinkAtSend,
-                        emitBroadcast = ::emitDownlinkBroadcast
-                    )
+                    enqueueJitteredDownlink(cell, event, message.radioMessageIdHint)
                 }
             }
         }
@@ -384,11 +359,10 @@ internal class BridgeEngine(
      */
     fun onAuthenticatedRadioMessage(stableMessageId: String) {
         if (stableMessageId.isBlank()) return
-        val matchingEventIds = timeline.onAuthenticatedRadioMessage(stableMessageId)
+        val matchingEventIds = session.onAuthenticatedRadioMessage(stableMessageId)
         for (eventId in matchingEventIds) {
             deps.removeInjectedBridgeMessage(eventId)
         }
-        relay.removePendingDownlinksByRadioHint(stableMessageId)
     }
 
     /** Handles incoming `NOSTR_CARRIER` packets for bridge directions; fails closed before Schnorr verification. */
@@ -396,15 +370,52 @@ internal class BridgeEngine(
         carrier: NostrCarrierPacket,
         fromPeerId: String,
         directedToUs: Boolean
-    ): Boolean = when (carrier.direction) {
-        NostrCarrierPacket.Direction.TO_BRIDGE -> {
-            if (!directedToUs) false else handleUplinkDeposit(carrier, fromPeerId)
+    ): Boolean {
+        return when (
+            val outcome = session.admitMeshCarrierBytes(
+                carrierBytes = carrier.encode(),
+                fromPeerId = fromPeerId,
+                directedToUs = directedToUs,
+                relaysConnected = deps.isRelaysConnected(),
+                senderIsBlocked = false,
+                nowMs = nowMsU64()
+            )
+        ) {
+            BridgeCarrierOutcome.Rejected -> false
+            is BridgeCarrierOutcome.AcceptedUplink -> {
+                if (outcome.shouldPublishNow) {
+                    val event = NostrEvent.fromJsonString(outcome.eventJson)
+                        ?: carrier.toNostrEvent()
+                        ?: return false
+                    // Peer-deposited events belong to the depositor's cell, not our live GPS token.
+                    val published = deps.publishToCellRelays(event, outcome.cell, liveLocationToken = null)
+                    session.recordUplinkPublishResult(
+                        depositor = fromPeerId,
+                        scope = outcome.cell,
+                        eventId = event.id,
+                        createdAtSecs = event.createdAt.toLong(),
+                        eventJson = outcome.eventJson,
+                        published = published
+                    )
+                }
+                true
+            }
+            is BridgeCarrierOutcome.DeliverDownlink -> {
+                if (!outcome.shouldInjectMessage) return true
+                val msg = (outcome.classified as? BridgeClassifiedEvent.Message)?.message ?: return true
+                if (isOwnRendezvousEvent(msg.senderPubkey, outcome.cell)) {
+                    session.markPublished(outcome.eventId)
+                    return true
+                }
+                if (deps.isSenderBlocked(msg.senderPubkey)) return true
+                session.incrementDownlinksReceived()
+                val inbound = msg.toInbound()
+                if (inject(inbound)) {
+                    recordParticipant(msg.senderPubkey, inbound.participantNickname)
+                }
+                true
+            }
         }
-        NostrCarrierPacket.Direction.FROM_BRIDGE -> {
-            if (directedToUs) false else handleDownlinkBroadcast(carrier)
-        }
-        NostrCarrierPacket.Direction.TO_GATEWAY,
-        NostrCarrierPacket.Direction.FROM_GATEWAY -> false
     }
 
     /**
@@ -415,136 +426,134 @@ internal class BridgeEngine(
      * precision-6 cells, unsupported kinds, mismatched `#r` tags, stale timestamps, or invalid
      * Schnorr signatures without depositing, publishing, or injecting locally.
      */
-    fun verifyDirectedCarrierForRelay(carrier: NostrCarrierPacket): Boolean {
-        if (carrier.direction != NostrCarrierPacket.Direction.TO_BRIDGE) return false
-        val (_, event) = structurallyValidEvent(carrier) ?: return false
-        if (relay.isAlreadyRelayedOrKnown(event.id)) {
-            return false
-        }
-        if (!relay.allowSignatureAttempt() || !verifySignature(event)) return false
-        return relay.markRelayedDirected(event.id)
-    }
+    fun verifyDirectedCarrierForRelay(carrier: NostrCarrierPacket): Boolean =
+        session.verifyDirectedCarrierBytesForRelay(carrier.encode(), nowMsU64())
 
     fun flushQueuedUplinks() {
         if (!isEnabled || !deps.isRelaysConnected()) return
-        relay.drainQueuedUplinks { item ->
-            if (deps.publishToCellRelays(item.event, item.scope, liveLocationToken = null)) {
-                relay.markPublished(item.event.id)
-                true
-            } else {
-                false
-            }
+        val snapshot = session.drainQueuedUplinks(nowMsU64())
+        for (raw in snapshot) {
+            if (!carrierIsEventFresh(raw.createdAtSecs, nowMsU64(), MAX_EVENT_AGE_MS.toULong())) continue
+            val event = NostrEvent.fromJsonString(raw.eventJson) ?: continue
+            val published = deps.publishToCellRelays(event, raw.scope, liveLocationToken = null)
+            session.recordUplinkPublishResult(
+                depositor = raw.depositor,
+                scope = raw.scope,
+                eventId = raw.eventId,
+                createdAtSecs = raw.createdAtSecs,
+                eventJson = raw.eventJson,
+                published = published
+            )
         }
     }
 
     /** Immediately removes a newly blocked sender from the active bridged participant roster. */
     fun onSenderBlocked(pubkeyHex: String) {
-        if (timeline.removeParticipant(pubkeyHex)) {
+        if (session.removeParticipant(pubkeyHex)) {
             emitState()
         }
     }
 
     fun wipe() {
-        isEnabled = false
-        nearbyOnly = false
         closeRendezvous()
         val hadCell = activeCell != null
         activeCell = null
         activeCellLiveToken = null
         lastPresenceAtMs = Long.MIN_VALUE
-        relay.resetAll()
-        timeline.resetAll()
+        session.wipe()
+        resetDownlinkDrainTimer()
         participantPruneScheduled = false
         participantPruneGeneration++
         if (hadCell) deps.onActiveCellChanged(null, null)
         emitState()
     }
 
-    internal val queuedUplinkCount: Int get() = relay.queuedUplinkCount
-    internal val pendingDownlinkCount: Int get() = relay.pendingDownlinkCount
+    internal val queuedUplinkCount: Int get() = session.queuedUplinkCount().toInt()
+    internal val pendingDownlinkCount: Int get() = session.pendingDownlinkCount().toInt()
     internal val activeSubscribedCells: Set<String> get() = subscribedCells
 
-    private fun handleUplinkDeposit(carrier: NostrCarrierPacket, depositor: String): Boolean {
-        if (!isEnabled) return false
-        // Verify Schnorr before charging the per-depositor rate limit so spoofed unsigned
-        // senderIDs with invalid signatures cannot exhaust a legitimate depositor's quota.
-        val (cell, event) = structurallyValidEvent(carrier) ?: return false
-        if (relay.isAlreadyHandledForUplink(event.id)) return false
-        if (!relay.allowSignatureAttempt() || !verifySignature(event)) return false
-        if (!relay.allowUplinkDeposit(depositor)) return false
+    private fun enqueueJitteredDownlink(
+        cell: String,
+        event: NostrEvent,
+        radioMessageIdHint: String?
+    ) {
+        val queued = session.enqueueDownlink(
+            CorePendingDownlinkItem(
+                scope = cell,
+                eventId = event.id,
+                createdAtSecs = event.createdAt.toLong(),
+                eventJson = event.toJsonString(),
+                allowPublishedEvent = false,
+                liveLocationToken = null,
+                radioMessageIdHint = radioMessageIdHint
+            )
+        )
+        if (queued) {
+            scheduleDownlinkDrainIfNeeded(useJitter = true)
+        }
+    }
 
-        val accepted = if (deps.isRelaysConnected()) {
-            // Peer-deposited events belong to the depositor's cell, not our live GPS token.
-            if (deps.publishToCellRelays(event, cell, liveLocationToken = null)) {
-                relay.markPublished(event.id)
-                true
-            } else {
-                relay.enqueueUplink(CarrierRelayEngine.QueuedUplink(depositor, cell, event))
+    private fun drainPendingDownlinks() {
+        while (true) {
+            val raw = session.popNextDownlink(nowMsU64()) ?: break
+            if (!carrierIsEventFresh(raw.createdAtSecs, nowMsU64(), MAX_EVENT_AGE_MS.toULong())) continue
+            val event = NostrEvent.fromJsonString(raw.eventJson) ?: continue
+            if (shouldSuppressDownlinkAtSend(raw.scope, event)) continue
+            if (emitDownlinkBroadcast(raw.scope, event)) {
+                session.markDownlinkEmitted(event.id, nowMsU64())
             }
+        }
+        scheduleDownlinkDrainIfNeeded(useJitter = false)
+    }
+
+    private fun scheduleDownlinkDrainIfNeeded(useJitter: Boolean) {
+        if (session.pendingDownlinkCount() == 0u || downlinkDrainScheduled) return
+        val delayMs = if (useJitter) {
+            jitterDelayMs().coerceAtLeast(1L)
         } else {
-            relay.enqueueUplink(CarrierRelayEngine.QueuedUplink(depositor, cell, event))
+            session.nextDownlinkDrainDelayMs(nowMsU64())?.toLong() ?: return
         }
-        if (accepted) uplinksAccepted++
-        return true
+        downlinkDrainScheduled = true
+        val gen = ++downlinkDrainGeneration
+        scheduleTimer(delayMs) {
+            if (gen != downlinkDrainGeneration) return@scheduleTimer
+            downlinkDrainScheduled = false
+            drainPendingDownlinks()
+        }
     }
 
-    private fun handleDownlinkBroadcast(carrier: NostrCarrierPacket): Boolean {
-        // Passive radio reception: deliberately NOT gated on isEnabled.
-        val (cell, event) = structurallyValidEvent(carrier) ?: return false
-        if (!relay.allowSignatureAttempt() || !verifySignature(event)) return false
-        // Check publishedEventIds AFTER Schnorr verification so an attacker reusing a known
-        // published event ID with bogus content/signature cannot be relayed across the mesh.
-        if (relay.hasPublished(event.id)) {
-            return true
-        }
-        // Mark AFTER signature verification so forged copies never poison loop suppression.
-        val firstMeshArrival = relay.markMeshBroadcast(event.id)
-        if (!firstMeshArrival || !timeline.markReceivedEvent(event.id) || !allowInbound(event.pubkey)) {
-            return true
-        }
-        if (isOwnRendezvousEvent(event, cell)) {
-            relay.markPublished(event.id)
-            return true
-        }
-        if (deps.isSenderBlocked(event.pubkey)) return true
-        val classified = classify(event, cell) as? ClassifiedEvent.Message ?: return true
-        downlinksReceived++
-        if (inject(classified.inbound)) {
-            recordParticipant(event.pubkey, classified.inbound.participantNickname)
-        }
-        return true
+    private fun resetDownlinkDrainTimer() {
+        downlinkDrainScheduled = false
+        downlinkDrainGeneration++
     }
 
-    private fun shouldSuppressDownlinkAtSend(pending: CarrierRelayEngine.PendingDownlink): Boolean {
-        if (!isEnabled || pending.scope !in subscribedCells) return true
-        val classified = classify(pending.event, pending.scope) as? ClassifiedEvent.Message
+    private fun shouldSuppressDownlinkAtSend(scope: String, event: NostrEvent): Boolean {
+        if (!isEnabled || scope !in subscribedCells) return true
+        val classified = classify(event, scope) as? ClassifiedEvent.Message
             ?: return true
         return classified.inbound.radioMessageIdHint?.let(::radioCopyAlreadyPresent) == true
     }
 
-    private fun emitDownlinkBroadcast(pending: CarrierRelayEngine.PendingDownlink): Boolean {
-        if (!isEnabled || pending.scope !in subscribedCells) return false
+    private fun emitDownlinkBroadcast(scope: String, event: NostrEvent): Boolean {
+        if (!isEnabled || scope !in subscribedCells) return false
         val carrier = NostrCarrierPacket.fromNostrEvent(
             NostrCarrierPacket.Direction.FROM_BRIDGE,
-            pending.scope,
-            pending.event
+            scope,
+            event
         ) ?: return false
         val encoded = carrier.encode()
-        val sent = deps.runWithLiveLocationConsent(activeCellLiveToken) {
-            if (!isEnabled || pending.scope !in subscribedCells) {
+        return deps.runWithLiveLocationConsent(activeCellLiveToken) {
+            if (!isEnabled || scope !in subscribedCells) {
                 false
             } else {
                 deps.broadcastCarrierToMesh(encoded)
                 true
             }
         }
-        if (!sent) return false
-        downlinksSent++
-        return true
     }
 
     private fun inject(message: InboundBridgeMessage): Boolean {
-        if (!timeline.markInjectedEvent(message.messageID)) return false
+        if (!session.markInjectedEvent(message.messageID)) return false
         if (message.radioMessageIdHint?.let(::radioCopyAlreadyPresent) == true) return false
         if (!deps.injectInboundBridgeMessage(message)) return false
         message.radioMessageIdHint?.let { recordRadioAlias(message.messageID, it) }
@@ -552,11 +561,11 @@ internal class BridgeEngine(
     }
 
     private fun radioCopyAlreadyPresent(stableMessageId: String): Boolean =
-        timeline.hasObservedRadioMessage(stableMessageId) ||
+        session.hasObservedRadioMessage(stableMessageId) ||
             deps.isRadioMessagePresent(stableMessageId)
 
     private fun recordRadioAlias(eventId: String, radioMessageId: String) {
-        val candidates = timeline.recordRadioAlias(eventId, radioMessageId)
+        val candidates = session.recordRadioAlias(eventId, radioMessageId)
         if (candidates.isEmpty()) return
         var overflow = candidates.size - MAX_TRACKED_RADIO_ALIASES
         val dead = ArrayList<String>()
@@ -568,7 +577,7 @@ internal class BridgeEngine(
             }
         }
         if (dead.isNotEmpty()) {
-            timeline.evictRadioAliases(dead)
+            session.evictRadioAliases(dead)
         }
     }
 
@@ -587,15 +596,6 @@ internal class BridgeEngine(
         subscribedCells = emptySet()
     }
 
-    private fun structurallyValidEvent(carrier: NostrCarrierPacket): Pair<String, NostrEvent>? {
-        if (carrier.eventJson.size > NostrCarrierPacket.MAX_EVENT_JSON_BYTES) return null
-        val cell = GeohashValidation.canonicalBridgeCell(carrier.geohash) ?: return null
-        if (cell != carrier.geohash) return null
-        val event = carrier.toNostrEvent() ?: return null
-        if (classify(event, cell) == null) return null
-        return cell to event
-    }
-
     private fun classify(event: NostrEvent, cell: String): ClassifiedEvent? {
         if (event.kind < 0) return null
         return when (
@@ -607,43 +607,40 @@ internal class BridgeEngine(
                 content = event.content,
                 tags = event.tags,
                 cell = cell,
-                nowMs = nowMs().coerceAtLeast(0L).toULong()
+                nowMs = nowMsU64()
             )
         ) {
             BridgeClassifiedEvent.Invalid -> null
             BridgeClassifiedEvent.Presence -> ClassifiedEvent.Presence
-            is BridgeClassifiedEvent.Message -> ClassifiedEvent.Message(
-                InboundBridgeMessage(
-                    messageID = res.message.messageId,
-                    radioMessageIdHint = res.message.radioMessageIdHint,
-                    senderNickname = res.message.senderNickname,
-                    participantNickname = res.message.participantNickname,
-                    senderPubkey = res.message.senderPubkey,
-                    content = res.message.content,
-                    timestampMs = res.message.timestampMs
-                )
-            )
+            is BridgeClassifiedEvent.Message -> ClassifiedEvent.Message(res.message.toInbound())
         }
     }
 
-    private fun isOwnRendezvousEvent(event: NostrEvent, cell: String): Boolean {
+    private fun CoreInboundBridgeMessage.toInbound(): InboundBridgeMessage = InboundBridgeMessage(
+        messageID = messageId,
+        radioMessageIdHint = radioMessageIdHint,
+        senderNickname = senderNickname,
+        participantNickname = participantNickname,
+        senderPubkey = senderPubkey,
+        content = content,
+        timestampMs = timestampMs
+    )
+
+    private fun isOwnRendezvousEvent(pubkeyHex: String, cell: String): Boolean {
         if (cell != activeCell && cell !in subscribedCells) return false
         val own = deps.deriveBridgeIdentity(cell) ?: return false
-        return own.publicKeyHex.equals(event.pubkey, ignoreCase = true)
+        return own.publicKeyHex.equals(pubkeyHex, ignoreCase = true)
     }
 
-    private fun allowInbound(signerPubkey: String): Boolean =
-        timeline.allowInbound(signerPubkey, nowMs().coerceAtLeast(0L).toULong())
-
     private fun recordParticipant(pubkey: String, nickname: String?) {
-        timeline.recordParticipant(pubkey, nickname, nowMs().coerceAtLeast(0L).toULong())
+        session.recordParticipant(pubkey, nickname, nowMsU64())
         scheduleParticipantPruneIfNeeded()
         emitState()
     }
 
     private fun scheduleParticipantPruneIfNeeded() {
         if (participantPruneScheduled) return
-        val delayMs = timeline.nextParticipantPruneDelayMs(nowMs().coerceAtLeast(0L).toULong())?.toLong()
+        val delayMs = session.nextParticipantPruneDelayMs(nowMsU64())?.toLong()
             ?: return
         participantPruneScheduled = true
         val gen = ++participantPruneGeneration
@@ -656,12 +653,14 @@ internal class BridgeEngine(
     }
 
     private fun pruneParticipants() {
-        if (timeline.pruneParticipants(nowMs().coerceAtLeast(0L).toULong())) emitState()
+        if (session.pruneParticipants(nowMsU64())) emitState()
     }
 
     private fun emitState() {
         deps.onStateChanged(uiState())
     }
+
+    private fun nowMsU64(): ULong = nowMs().coerceAtLeast(0L).toULong()
 
     private fun NostrEvent.tagValue(name: String): String? =
         tags.firstOrNull { it.size >= 2 && it[0] == name }?.get(1)
