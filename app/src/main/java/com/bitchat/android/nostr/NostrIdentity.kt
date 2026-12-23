@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.bitchat.android.favorites.FavoritesPersistenceService
 import com.bitchat.android.identity.SecureIdentityStateManager
+import com.bitchat.core.nostrDeriveBridgeIdentity
+import com.bitchat.core.nostrDeriveGeohashIdentity
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -122,7 +124,8 @@ object NostrIdentityBridge {
     /**
      * Lock-free lookup of an already-derived geohash identity (safe to call on the main thread).
      */
-    fun getCachedIdentity(forGeohash: String): NostrIdentity? = geohashIdentityCache[forGeohash]
+    fun getCachedIdentity(forGeohash: String): NostrIdentity? =
+        geohashIdentityCache[forGeohash.lowercase()]
 
     /**
      * Get or create the current Nostr identity
@@ -159,66 +162,64 @@ object NostrIdentityBridge {
 
     /**
      * Derive a deterministic, unlinkable Nostr identity for a mesh-bridge rendezvous cell.
-     * Matches iOS `deriveIdentity(forBridgeRendezvous:)`: `"bridge|" + cell`.
+     * Delegated to shared Rust `bitchat-core` (`"bridge|" + cell.lowercase()`).
      */
-    fun deriveBridgeIdentity(cell: String, context: Context): NostrIdentity =
-        deriveIdentity("bridge|${cell.lowercase()}", context)
+    fun deriveBridgeIdentity(cell: String, context: Context): NostrIdentity {
+        val cacheKey = "bridge|${cell.lowercase()}"
+        geohashIdentityCache[cacheKey]?.let { return it }
+
+        return identityLock.read {
+            geohashIdentityCache[cacheKey]?.let { return@read it }
+
+            val stateManager = SecureIdentityStateManager(context)
+            val seed = getOrCreateDeviceSeed(stateManager)
+            val kp = nostrDeriveBridgeIdentity(seed, cell)
+            val npub = Bech32.encode("npub", kp.publicKeyHex.hexToByteArray())
+            val identity = NostrIdentity(
+                privateKeyHex = kp.privateKeyHex,
+                publicKeyHex = kp.publicKeyHex,
+                npub = npub,
+                createdAt = System.currentTimeMillis()
+            )
+            geohashIdentityCache[cacheKey] = identity
+            Log.d(TAG, "Derived bridge identity via bitchat-core")
+            identity
+        }
+    }
 
     /**
-     * Derive a deterministic, unlinkable Nostr identity for a given geohash
-     * Uses HMAC-SHA256(deviceSeed, geohash) as private key material with fallback rehashing
-     * if the candidate is not a valid secp256k1 private key.
+     * Derive a deterministic, unlinkable Nostr identity for a given geohash via shared Rust
+     * `bitchat-core` (`HMAC-SHA256(deviceSeed, lowercased_geohash || iteration_be32)` with
+     * SHA-256 fallback, matching iOS).
      *
      * Cached for UI responsiveness.
      */
     fun deriveIdentity(forGeohash: String, context: Context): NostrIdentity {
+        val cacheKey = forGeohash.lowercase()
         // Lock-free fast path on cache hit
-        geohashIdentityCache[forGeohash]?.let { cachedIdentity ->
+        geohashIdentityCache[cacheKey]?.let { cachedIdentity ->
             return cachedIdentity
         }
 
         // Hold shared readLock so concurrent cold derivations never block one another,
         // while panic wipe (writeLock) remains strictly serialized against cold loads.
         return identityLock.read {
-            geohashIdentityCache[forGeohash]?.let { return@read it }
+            geohashIdentityCache[cacheKey]?.let { return@read it }
 
             val stateManager = SecureIdentityStateManager(context)
             val seed = getOrCreateDeviceSeed(stateManager)
-
-            val geohashBytes = forGeohash.toByteArray(Charsets.UTF_8)
-
-            // Try a few iterations to ensure a valid key can be formed (exactly like iOS)
-            for (i in 0 until 10) {
-                val candidateKey = candidateKey(seed, geohashBytes, i.toUInt())
-                val candidateKeyHex = candidateKey.toHexString()
-
-                if (NostrCrypto.isValidPrivateKey(candidateKeyHex)) {
-                    val identity = NostrIdentity.fromPrivateKey(candidateKeyHex)
-                    geohashIdentityCache[forGeohash] = identity
-                    Log.d(TAG, "Derived geohash identity")
-                    return@read identity
-                }
-            }
-
-            // As a final fallback, hash the seed+msg and try again (exactly like iOS)
-            val combined = seed + geohashBytes
-            val digest = MessageDigest.getInstance("SHA-256")
-            val fallbackKey = digest.digest(combined)
-
-            val fallbackIdentity = NostrIdentity.fromPrivateKey(fallbackKey.toHexString())
-            geohashIdentityCache[forGeohash] = fallbackIdentity
-
-            Log.d(TAG, "Used fallback geohash identity derivation")
-            fallbackIdentity
+            val kp = nostrDeriveGeohashIdentity(seed, forGeohash)
+            val npub = Bech32.encode("npub", kp.publicKeyHex.hexToByteArray())
+            val identity = NostrIdentity(
+                privateKeyHex = kp.privateKeyHex,
+                publicKeyHex = kp.publicKeyHex,
+                npub = npub,
+                createdAt = System.currentTimeMillis()
+            )
+            geohashIdentityCache[cacheKey] = identity
+            Log.d(TAG, "Derived geohash identity via bitchat-core")
+            identity
         }
-    }
-    
-    /**
-     * Generate candidate key for a specific iteration (matches iOS implementation)
-     */
-    private fun candidateKey(seed: ByteArray, message: ByteArray, iteration: UInt): ByteArray {
-        val input = message + iteration.toLittleEndianBytes()
-        return hmacSha256(seed, input)
     }
     
     /**
@@ -268,7 +269,7 @@ object NostrIdentityBridge {
     }
 
     fun clearGeohashIdentityCache(geohashes: Collection<String>) {
-        geohashes.forEach(geohashIdentityCache::remove)
+        geohashes.forEach { geohashIdentityCache.remove(it.lowercase()) }
     }
     
     // MARK: - Private Methods
@@ -323,20 +324,4 @@ object NostrIdentityBridge {
             throw e
         }
     }
-    
-    private fun hmacSha256(key: ByteArray, message: ByteArray): ByteArray {
-        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
-        val secretKeySpec = javax.crypto.spec.SecretKeySpec(key, "HmacSHA256")
-        mac.init(secretKeySpec)
-        return mac.doFinal(message)
-    }
-}
-
-private fun UInt.toLittleEndianBytes(): ByteArray {
-    val bytes = ByteArray(4)
-    bytes[0] = (this and 0xFFu).toByte()
-    bytes[1] = ((this shr 8) and 0xFFu).toByte()
-    bytes[2] = ((this shr 16) and 0xFFu).toByte()
-    bytes[3] = ((this shr 24) and 0xFFu).toByte()
-    return bytes
 }
