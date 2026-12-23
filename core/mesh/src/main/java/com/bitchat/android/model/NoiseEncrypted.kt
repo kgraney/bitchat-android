@@ -30,7 +30,9 @@ enum class NoisePayloadType(val value: UByte) {
     VERIFY_RESPONSE(0x11u),     // Verification response
     FILE_TRANSFER(0x20u),
     /** Authenticated capabilities + Ed25519 binding for the current Noise generation. */
-    PEER_STATE(0x21u);
+    PEER_STATE(0x21u),
+    /** Cross-key signed Nostr route exchange inside an authenticated Noise session. */
+    NOSTR_ROUTE_EXCHANGE(0x22u);
 
     internal fun toCore(): CoreNoisePayloadType = when (this) {
         PRIVATE_MESSAGE -> CoreNoisePayloadType.PRIVATE_MESSAGE
@@ -43,6 +45,7 @@ enum class NoisePayloadType(val value: UByte) {
         VERIFY_RESPONSE -> CoreNoisePayloadType.VERIFY_RESPONSE
         FILE_TRANSFER -> CoreNoisePayloadType.PRIVATE_FILE
         PEER_STATE -> CoreNoisePayloadType.AUTHENTICATED_PEER_STATE
+        NOSTR_ROUTE_EXCHANGE -> CoreNoisePayloadType.NOSTR_ROUTE_EXCHANGE
     }
 
     companion object {
@@ -70,6 +73,7 @@ enum class NoisePayloadType(val value: UByte) {
             CoreNoisePayloadType.VERIFY_RESPONSE -> VERIFY_RESPONSE
             CoreNoisePayloadType.PRIVATE_FILE -> FILE_TRANSFER
             CoreNoisePayloadType.AUTHENTICATED_PEER_STATE -> PEER_STATE
+            CoreNoisePayloadType.NOSTR_ROUTE_EXCHANGE -> NOSTR_ROUTE_EXCHANGE
             else -> null
         }
     }

@@ -108,18 +108,24 @@ class NostrDirectMessageHandler(
     fun onGiftWrap(giftWrap: NostrEvent, geohash: String, identity: NostrIdentity) {
         scope.launch {
             try {
-                // Do not consume dedupe budget for gift wraps not addressed to this identity.
+                // Do not consume dedupe budget for gift wraps not addressed to this identity
+                // or lacking a valid outer BIP-340 Schnorr signature (prevents cache poisoning).
                 if (!NostrProtocol.isGiftWrapAddressed(giftWrap, identity.publicKeyHex)) {
+                    return@launch
+                }
+                if (seen.contains(giftWrap.id)) return@launch
+                if (!giftWrap.isValidSignature()) {
+                    Log.w(TAG, "Dropping gift wrap with invalid outer signature before dedupe")
                     return@launch
                 }
                 if (dedupe(giftWrap.id)) return@launch
 
                 if (decryptionDispatcher != null) {
                     processingOrderMutex.withLock {
-                        processGiftWrap(giftWrap, geohash, identity)
+                        processGiftWrap(giftWrap, geohash, identity, outerSignatureAlreadyVerified = true)
                     }
                 } else {
-                    processGiftWrap(giftWrap, geohash, identity)
+                    processGiftWrap(giftWrap, geohash, identity, outerSignatureAlreadyVerified = true)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "onGiftWrap error: ${e.message}")
@@ -127,7 +133,12 @@ class NostrDirectMessageHandler(
         }
     }
 
-    private suspend fun processGiftWrap(giftWrap: NostrEvent, geohash: String, identity: NostrIdentity) {
+    private suspend fun processGiftWrap(
+        giftWrap: NostrEvent,
+        geohash: String,
+        identity: NostrIdentity,
+        outerSignatureAlreadyVerified: Boolean = false
+    ) {
         val nowSec = clockSeconds()
         if (!NostrTimestampPolicy.isAcceptableGiftWrapTimestamp(giftWrap.createdAt, nowSec)) {
             Log.v(TAG, "Ignoring gift wrap with implausible created_at")
@@ -136,10 +147,18 @@ class NostrDirectMessageHandler(
 
         val decrypted = if (decryptionDispatcher != null) {
             withContext(decryptionDispatcher) {
-                NostrProtocol.decryptPrivateMessageDetailed(giftWrap, identity)
+                NostrProtocol.decryptPrivateMessageDetailed(
+                    giftWrap = giftWrap,
+                    recipientIdentity = identity,
+                    outerSignatureAlreadyVerified = outerSignatureAlreadyVerified
+                )
             }
         } else {
-            NostrProtocol.decryptPrivateMessageDetailed(giftWrap, identity)
+            NostrProtocol.decryptPrivateMessageDetailed(
+                giftWrap = giftWrap,
+                recipientIdentity = identity,
+                outerSignatureAlreadyVerified = outerSignatureAlreadyVerified
+            )
         }
         if (decrypted == null) {
             Log.w(TAG, "Failed to decrypt Nostr message")
@@ -455,20 +474,23 @@ class NostrDirectMessageHandler(
             NoisePayloadType.PRIVATE_MESSAGE -> {
                 val pm = PrivateMessagePacket.decode(payload.data) ?: return
 
-                val favoriteControl = FavoriteControlMessage.parse(pm.content)
-                if (favoriteControl != null) {
-                    val admitted = handleFavoriteControl(
-                        favoriteControl,
-                        conversationID,
-                        senderNickname,
-                        timestamp,
-                        senderPubkey
-                    )
-                    if (!admitted) return
-                    if (!seenStore.hasDelivered(pm.messageID)) {
-                        sendDeliveryAck(pm.messageID, senderPubkey, recipientIdentity, isGeohashDm)
-                        seenStore.markDelivered(pm.messageID)
+                if (FavoriteControlMessage.isControlContent(pm.content)) {
+                    // Never allow Geohash DMs to mutate account-level Favorites, never leak
+                    // malformed favorite controls into chat text, and never emit kind-1059
+                    // DELIVERED ACKs for favorite control frames (matches iOS).
+                    if (isGeohashDm) {
+                        Log.w(TAG, "Rejecting favorite control received over Geohash DM")
+                        return
                     }
+                    val favoriteControl = FavoriteControlMessage.parse(pm.content) ?: return
+                    handleFavoriteControl(
+                        rawContent = pm.content,
+                        control = favoriteControl,
+                        conversationID = conversationID,
+                        senderNickname = senderNickname,
+                        timestamp = timestamp,
+                        senderPubkey = senderPubkey
+                    )
                     return
                 }
 
@@ -622,7 +644,8 @@ class NostrDirectMessageHandler(
             NoisePayloadType.GROUP_INVITE, // Group states are handled in onGiftWrap.
             NoisePayloadType.GROUP_KEY_UPDATE,
             NoisePayloadType.VOICE_FRAME,
-            NoisePayloadType.PEER_STATE -> Unit
+            NoisePayloadType.PEER_STATE,
+            NoisePayloadType.NOSTR_ROUTE_EXCHANGE -> Unit
         }
     }
 
@@ -655,6 +678,7 @@ class NostrDirectMessageHandler(
     }
 
     private suspend fun handleFavoriteControl(
+        rawContent: String,
         control: FavoriteControlMessage,
         conversationID: String,
         senderNickname: String,
@@ -662,21 +686,49 @@ class NostrDirectMessageHandler(
         senderPubkey: String
     ): Boolean {
         return try {
-            val senderNpub = control.npub ?: ContactIdentityResolver.npubFromHex(senderPubkey)
-            val noiseKey = senderNpub?.let { FavoritesPersistenceService.shared.findNoiseKey(it) }
-                ?: FavoritesPersistenceService.shared.findNoiseKey(senderPubkey)
+            val favs = FavoritesPersistenceService.shared
+            // Resolve Noise key strictly from the NIP-17 authenticated sender pubkey, never from
+            // an unauthenticated npub token inside the message body.
+            val resolvedNoiseKey = favs.findNoiseKey(senderPubkey)
+            val existingOwner = favs.findNoiseKey(senderPubkey)
+            val targetNoiseForLookup = resolvedNoiseKey ?: control.noisePublicKey
+            val existingStoredNpub = targetNoiseForLookup?.let { favs.getFavoriteStatus(it)?.peerNostrPublicKey }
+            val isKnownContact = targetNoiseForLookup != null && favs.getFavoriteStatus(targetNoiseForLookup) != null
 
-            if (noiseKey == null) {
-                Log.w(TAG, "Favorite notification from Nostr sender without known Noise key: ${senderPubkey.take(16)}...")
+            val admission = com.bitchat.core.nostrEvaluateInboundFavoriteControl(
+                com.bitchat.core.FavoriteControlAdmissionInputFfi(
+                    content = rawContent,
+                    transport = com.bitchat.core.FavoriteControlTransportFfi.NostrAccountDm(
+                        authenticatedSenderPubkeyHex = senderPubkey,
+                        resolvedNoisePublicKey = resolvedNoiseKey
+                    ),
+                    localNoisePublicKey = MeshServiceHolder.unifiedMeshService
+                        ?.getStaticNoisePublicKey()
+                        ?: ByteArray(32),
+                    isSenderBlocked = dataManager.isGeohashUserBlocked(senderPubkey) ||
+                        privateChatManager.isPeerBlocked(conversationID),
+                    storesLoaded = true,
+                    existingNpubOwnerNoiseKey = existingOwner,
+                    existingStoredNostrPubkeyForTarget = existingStoredNpub,
+                    isLocallyKnownContact = isKnownContact,
+                    pinnedSigningKey = null,
+                    authenticatedNoiseSigningKey = null
+                )
+            )
+            if (admission !is com.bitchat.core.FavoriteControlAdmissionFfi.Admit) {
+                Log.w(TAG, "Rejected Nostr favorite control from ${senderPubkey.take(16)}...: $admission")
                 return false
             }
 
-            val changed = FavoritesPersistenceService.shared.updatePeerFavoritedUs(noiseKey, control.isFavorite)
-            senderNpub?.let { FavoritesPersistenceService.shared.updateNostrPublicKey(noiseKey, it) }
+            val noiseKey = admission.noisePublicKey
+            val changed = favs.updatePeerFavoritedUs(noiseKey, admission.isFavorite)
+            admission.bindNostrNpub?.let { verifiedNpub ->
+                favs.updateNostrPublicKey(noiseKey, verifiedNpub)
+            }
             if (!changed) return true
             val targetConversationID = ContactDirectory.canonicalConversationId(conversationID)
 
-            val relationship = FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
+            val relationship = favs.getFavoriteStatus(noiseKey)
             val displayName = relationship
                 ?.peerNickname
                 ?.takeUnless { it.equals("Unknown", ignoreCase = true) }
@@ -697,7 +749,7 @@ class NostrDirectMessageHandler(
                     origin = PrivateMessageOrigin.NOSTR
                 )
             }
-            if (admitted && control.isFavorite && isRecentForNotification(timestamp)) {
+            if (admitted && admission.isFavorite && isRecentForNotification(timestamp)) {
                 onNotifyFavorite(
                     targetConversationID,
                     displayName,

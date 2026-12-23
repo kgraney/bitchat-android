@@ -1,11 +1,8 @@
 package com.bitchat.android.nostr
 
-import android.util.Base64
 import android.util.Log
 import com.bitchat.android.mesh.MeshPacketUtils
 import com.bitchat.android.model.NoisePayloadType
-import com.bitchat.android.model.RemoteMediaReference
-import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.util.toHexString
@@ -13,8 +10,10 @@ import com.bitchat.core.NoisePayloadType as CoreNoisePayloadType
 import com.bitchat.core.NostrException
 import com.bitchat.core.nostrEncodeAckEmbedded
 import com.bitchat.core.nostrEncodeAckEmbeddedNoRecipient
+import com.bitchat.core.nostrEncodeGroupPayloadEmbedded
 import com.bitchat.core.nostrEncodePmEmbedded
 import com.bitchat.core.nostrEncodePmEmbeddedNoRecipient
+import com.bitchat.core.protocolAllowsExtendedEncodingOverNostr
 
 /**
  * BitChat-over-Nostr Adapter backed by shared Rust `bitchat-core`.
@@ -40,7 +39,7 @@ object NostrEmbeddedBitChat {
                 recipientPeerIdHex = toWirePeerIdHex(normalizeRecipientPeerID(recipientPeerID)),
                 senderPeerIdHex = toWirePeerIdHex(senderPeerID),
                 timestampMillis = System.currentTimeMillis().toULong(),
-                allowExtendedContent = RemoteMediaReference.parse(content) != null
+                allowExtendedContent = protocolAllowsExtendedEncodingOverNostr(content)
             )
         } catch (e: NostrException) {
             Log.e(TAG, "Failed to encode PM for Nostr: ${e.message}")
@@ -115,7 +114,7 @@ object NostrEmbeddedBitChat {
                 content = content,
                 messageId = messageID,
                 timestampMillis = System.currentTimeMillis().toULong(),
-                allowExtendedContent = RemoteMediaReference.parse(content) != null
+                allowExtendedContent = protocolAllowsExtendedEncodingOverNostr(content)
             )
         } catch (e: NostrException) {
             Log.e(TAG, "Failed to encode PM for Nostr (no recipient): ${e.message}")
@@ -158,16 +157,13 @@ object NostrEmbeddedBitChat {
         recipientPubkeyHex: String,
         senderPeerID: String
     ): String? = try {
-        BitchatPacket(
-            version = if (payload.size > 0xffff) 2u else 1u,
-            type = type.value,
-            senderID = MeshPacketUtils.hexStringToByteArray(senderPeerID),
-            recipientID = MeshPacketUtils.hexStringToByteArray(recipientPubkeyHex.take(2 * SENDER_ID_SIZE)),
-            timestamp = System.currentTimeMillis().toULong(),
+        nostrEncodeGroupPayloadEmbedded(
+            packetType = type.value,
             payload = payload,
-            signature = null,
-            ttl = com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS
-        ).toBinaryData()?.let { "bitchat1:" + base64URLEncode(it) }
+            senderPeerIdHex = toWirePeerIdHex(senderPeerID),
+            recipientPubkeyOrPeerIdHex = recipientPubkeyHex.take(2 * SENDER_ID_SIZE),
+            timestampMillis = System.currentTimeMillis().toULong()
+        )
     } catch (e: Exception) {
         Log.e(TAG, "Failed to encode group payload for Nostr: ${e.message}")
         null
@@ -193,16 +189,5 @@ object NostrEmbeddedBitChat {
             ContactIdentityResolver.isMeshPeerId(clean) -> clean
             else -> recipientPeerID
         }
-    }
-
-    /**
-     * Base64url encode without padding (matches iOS implementation)
-     */
-    private fun base64URLEncode(data: ByteArray): String {
-        val b64 = Base64.encodeToString(data, Base64.NO_WRAP)
-        return b64
-            .replace("+", "-")
-            .replace("/", "_")
-            .replace("=", "")
     }
 }

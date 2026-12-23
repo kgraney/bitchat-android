@@ -89,4 +89,54 @@ class FavoriteRelationshipTest {
         favoritedAt = Date(10L),
         lastUpdated = Date(20L)
     )
+
+    @Test
+    fun `signed favorite control message fits legacy BLE TLV and FriendInvite codec round-trips`() {
+        val kp = com.bitchat.core.nostrGenerateKeypair()
+        val pubBytes = ByteArray(32) { idx ->
+            kp.publicKeyHex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+        }
+        val npub = com.bitchat.core.nostrEncodeNpub(pubBytes)
+        val noiseKey = ByteArray(32) { 0x11 }
+        val signingKey = ByteArray(32) { 0x22 }
+
+        val bleSigned = FavoriteControlMessage.encodeSigned(
+            nostrPrivateKeyHex = kp.privateKeyHex,
+            nostrNpub = npub,
+            noisePublicKey = noiseKey,
+            signingPublicKey = signingKey
+        )!!
+        assertEquals(250, bleSigned.toByteArray(Charsets.UTF_8).size)
+        val parsed = FavoriteControlMessage.parse(bleSigned)!!
+        assertTrue(parsed.isFavorite)
+        assertTrue(parsed.hasVerifiedBinding)
+        assertEquals(npub, parsed.npub)
+        assertTrue(parsed.noisePublicKey!!.contentEquals(noiseKey))
+
+        // Prose starting with "[FAVORITED] " must never be misclassified.
+        assertEquals(null, FavoriteControlMessage.parse("[FAVORITED] hello"))
+
+        // FriendInvite URL & QR deep link round-trip via bitchat-core.
+        val invite = FriendInviteCodec.createSigned("Alice", noiseKey, signingKey, kp.privateKeyHex)!!
+        val url = FriendInviteCodec.toUniversalUrl(invite)!!
+        val qr = FriendInviteCodec.toDeepLinkUrl(invite)!!
+        val parsedUrl = FriendInviteCodec.parseFromText("Add me: ($url)!")!!
+        val parsedQr = FriendInviteCodec.parseFromText(qr)!!
+        for (decodedInvite in listOf(parsedUrl, parsedQr)) {
+            assertEquals(invite.nickname, decodedInvite.nickname)
+            assertEquals(invite.nostrNpub, decodedInvite.nostrNpub)
+            assertEquals(invite.nostrPubkeyHex, decodedInvite.nostrPubkeyHex)
+            assertTrue(invite.noisePublicKey.contentEquals(decodedInvite.noisePublicKey))
+            assertTrue(invite.signingPublicKey.contentEquals(decodedInvite.signingPublicKey))
+            assertTrue(invite.bindingSignature.contentEquals(decodedInvite.bindingSignature))
+        }
+
+        // NoisePayloadType.NOSTR_ROUTE_EXCHANGE (0x22) round-trips cleanly.
+        val routePayload = com.bitchat.android.model.NoisePayload(
+            com.bitchat.android.model.NoisePayloadType.NOSTR_ROUTE_EXCHANGE,
+            bleSigned.toByteArray(Charsets.UTF_8)
+        )
+        val decoded = com.bitchat.android.model.NoisePayload.decode(routePayload.encode())!!
+        assertEquals(com.bitchat.android.model.NoisePayloadType.NOSTR_ROUTE_EXCHANGE, decoded.type)
+    }
 }

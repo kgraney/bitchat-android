@@ -125,12 +125,27 @@ class UnifiedMeshService(
     }
 
     override fun sendFavoriteNotification(peerID: String, isFavorite: Boolean) {
-        val myNpub = try {
-            com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)?.npub
+        val myIdentity = try {
+            com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)
         } catch (_: Exception) {
             null
         }
-        val content = FavoriteControlMessage.encode(isFavorite, myNpub)
+        val content = if (isFavorite && myIdentity != null) {
+            val staticKey = getStaticNoisePublicKey()?.takeIf { it.size == 32 }
+            val signingKey = getSigningPublicKey()?.takeIf { it.size == 32 }
+            if (staticKey != null && signingKey != null) {
+                FavoriteControlMessage.encodeSigned(
+                    nostrPrivateKeyHex = myIdentity.privateKeyHex,
+                    nostrNpub = myIdentity.npub,
+                    noisePublicKey = staticKey,
+                    signingPublicKey = signingKey
+                ) ?: FavoriteControlMessage.encode(true, myIdentity.npub)
+            } else {
+                FavoriteControlMessage.encode(true, myIdentity.npub)
+            }
+        } else {
+            FavoriteControlMessage.encode(isFavorite, myIdentity?.npub)
+        }
         val nickname = getPeerNicknames()[peerID] ?: peerID
         if (hasEstablishedSession(peerID)) {
             sendPrivateMessage(content, peerID, nickname, java.util.UUID.randomUUID().toString())

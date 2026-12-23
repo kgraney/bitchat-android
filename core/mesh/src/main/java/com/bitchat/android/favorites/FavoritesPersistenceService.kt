@@ -176,11 +176,16 @@ class FavoritesPersistenceService private constructor(
 
     /** Update Nostr public key for a peer (indexed by Noise key) */
     fun updateNostrPublicKey(noisePublicKey: ByteArray, nostrPubkey: String) {
+        if (noisePublicKey.size != 32) return
         val keyHex = ContactIdentityResolver.noiseKeyHex(noisePublicKey)
-        val normalizedNpub = ContactIdentityResolver.nostrPubkeyHex(nostrPubkey)
-            ?.let { ContactIdentityResolver.npubFromHex(it) }
-            ?: nostrPubkey
+        val targetHex = ContactIdentityResolver.nostrPubkeyHex(nostrPubkey) ?: return
+        val normalizedNpub = ContactIdentityResolver.npubFromHex(targetHex) ?: return
         synchronized(dataLock) {
+            val existingOwner = findNoiseKeyLocked(targetHex)
+            if (existingOwner != null && !existingOwner.contentEquals(noisePublicKey)) {
+                Log.w(TAG, "Refusing to rebind npub already owned by another Noise key")
+                return
+            }
             val existing = favorites[keyHex]
 
             if (existing != null) {

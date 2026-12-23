@@ -228,6 +228,35 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                         )
                     }
                 }
+
+                com.bitchat.android.model.NoisePayloadType.NOSTR_ROUTE_EXCHANGE -> {
+                    val peerInfo = delegate?.getPeerInfo(peerID)
+                    val noiseKey = peerInfo?.noisePublicKey
+                    if (noiseKey != null && noiseKey.size == 32) {
+                        val payloadText = String(noisePayload.data, Charsets.UTF_8)
+                        val parsed = FavoriteControlMessage.parse(payloadText)
+                        val existingOwner = parsed?.npub?.let {
+                            com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNoiseKey(it)
+                        }
+                        val hasConsent = com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                            .getFavoriteStatus(noiseKey) != null
+                        val admission = com.bitchat.core.nostrEvaluateRouteExchangeInbound(
+                            payloadUtf8 = payloadText,
+                            senderNoisePublicKey = noiseKey,
+                            localNoisePublicKey = ByteArray(32),
+                            allowNostrRouteExchange = true,
+                            hasLocalConsent = hasConsent,
+                            isSenderOrNostrBlocked = false,
+                            existingNpubOwnerNoiseKey = existingOwner
+                        )
+                        if (admission is com.bitchat.core.NostrRouteExchangeAdmissionFfi.Admit) {
+                            com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                                .updateNostrPublicKey(noiseKey, admission.nostrNpub)
+                            com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                                .updateNostrPublicKeyForPeerID(peerID, admission.nostrNpub)
+                        }
+                    }
+                }
                 
                 com.bitchat.android.model.NoisePayloadType.DELIVERED -> {
                     // Handle delivery ACK exactly like iOS
@@ -903,8 +932,8 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
     }
 
     /**
-     * Handle favorite/unfavorite notification received over mesh as a private message.
-     * Content format: "[FAVORITED]:npub..." or "[UNFAVORITED]:npub..."
+     * Handle favorite/unfavorite notification received over mesh as a private message,
+     * enforcing `bitchat-core` cross-key binding admission (never binds unsigned bare `npub` over BLE).
      */
     private fun handleFavoriteNotificationFromMesh(content: String, fromPeerID: String) {
         try {
@@ -912,16 +941,40 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
 
             val peerInfo = delegate?.getPeerInfo(fromPeerID)
             val noiseKey = peerInfo?.noisePublicKey
-            if (noiseKey != null) {
-                val changed = com.bitchat.android.favorites.FavoritesPersistenceService.shared.updatePeerFavoritedUs(noiseKey, control.isFavorite)
-                if (control.npub != null) {
-                    com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKey(noiseKey, control.npub)
-                    com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(fromPeerID, control.npub)
+            if (noiseKey != null && noiseKey.size == 32) {
+                val favs = com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                val existingOwner = control.npub?.let { favs.findNoiseKey(it) }
+                val existingStoredNpub = favs.getFavoriteStatus(noiseKey)?.peerNostrPublicKey
+                val admission = com.bitchat.core.nostrEvaluateInboundFavoriteControl(
+                    com.bitchat.core.FavoriteControlAdmissionInputFfi(
+                        content = content,
+                        transport = com.bitchat.core.FavoriteControlTransportFfi.BleMesh(
+                            senderNoisePublicKey = noiseKey
+                        ),
+                        localNoisePublicKey = ByteArray(32),
+                        isSenderBlocked = false,
+                        storesLoaded = true,
+                        existingNpubOwnerNoiseKey = existingOwner,
+                        existingStoredNostrPubkeyForTarget = existingStoredNpub,
+                        isLocallyKnownContact = true,
+                        pinnedSigningKey = peerInfo.signingPublicKey,
+                        authenticatedNoiseSigningKey = null
+                    )
+                )
+                if (admission !is com.bitchat.core.FavoriteControlAdmissionFfi.Admit) {
+                    Log.w(TAG, "Rejected mesh favorite control from ${fromPeerID.take(8)}: $admission")
+                    return
+                }
+
+                val changed = favs.updatePeerFavoritedUs(noiseKey, admission.isFavorite)
+                admission.bindNostrNpub?.let { verifiedNpub ->
+                    favs.updateNostrPublicKey(noiseKey, verifiedNpub)
+                    favs.updateNostrPublicKeyForPeerID(fromPeerID, verifiedNpub)
                 }
                 // A repeated control (e.g. re-sent on reconnect) changes nothing worth announcing.
                 if (!changed) return
 
-                val rel = com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
+                val rel = favs.getFavoriteStatus(noiseKey)
                 val notice = control.notice(peerInfo.nickname, weFavoriteThem = rel?.isFavorite == true)
                 val sys = com.bitchat.android.model.BitchatMessage(
                     sender = "system",
@@ -944,7 +997,7 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                         senderPeerID = conversationID
                     )
                     delegate?.onMessageReceived(sysPrivate)
-                    if (control.isFavorite) {
+                    if (admission.isFavorite) {
                         delegate?.onPeerFavoritedUs(
                             conversationID = conversationID,
                             senderNickname = peerInfo.nickname,
