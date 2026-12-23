@@ -236,7 +236,7 @@ object BinaryProtocol {
     
     private val androidLimits = androidCompatDecodeLimits()
 
-    private fun toCorePacket(packet: BitchatPacket): CoreBitchatPacket {
+    internal fun toCorePacket(packet: BitchatPacket): CoreBitchatPacket {
         val wire = packet.wirePayload
         val coreWire = if (wire != null && wire.forPayload.contentEquals(packet.payload)) {
             if (wire.compressed) {
@@ -262,7 +262,7 @@ object BinaryProtocol {
         )
     }
 
-    private fun fromCorePacket(core: CoreBitchatPacket): BitchatPacket {
+    internal fun fromCorePacket(core: CoreBitchatPacket): BitchatPacket {
         val wirePayload = when (val wp = core.wirePayload) {
             is CoreWirePayloadEncoding.Compressed -> WirePayload(
                 bytes = wp.bytes,

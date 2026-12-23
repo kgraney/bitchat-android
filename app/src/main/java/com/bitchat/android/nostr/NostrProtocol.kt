@@ -2,6 +2,7 @@ package com.bitchat.android.nostr
 
 import android.util.Log
 import com.bitchat.android.net.PublicInternet
+import com.bitchat.core.protocolFitsStandardNip17Plaintext
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonArray
@@ -71,7 +72,7 @@ object NostrProtocol {
     const val MAX_STANDARD_NIP17_PLAINTEXT_BYTES = 16_384
 
     fun fitsStandardNip17Plaintext(content: String): Boolean =
-        content.toByteArray(Charsets.UTF_8).size <= MAX_STANDARD_NIP17_PLAINTEXT_BYTES
+        protocolFitsStandardNip17Plaintext(content)
 
     enum class EnvelopeFormat {
         LEGACY_V2,

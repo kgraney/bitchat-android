@@ -1,11 +1,16 @@
 package com.bitchat.android.mesh
 
+import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
-import com.bitchat.android.protocol.SpecialRecipients
+import com.bitchat.core.protocolBroadcastMaxAgeMs
+import com.bitchat.core.protocolBroadcastPacketExpiresAtMs
+import com.bitchat.core.protocolIsBroadcastPacket
+import com.bitchat.core.protocolIsFreshBroadcastPacket
 
 /**
- * Shared freshness policy for public broadcast packets across ingress, relay, and gossip sync.
+ * Shared freshness policy for public broadcast packets across ingress, relay, and gossip sync,
+ * backed by `bitchat-core`.
  *
  * Matches iOS retention windows:
  * - Broadcast MESSAGE and GROUP_MESSAGE: 6 hours old, up to 2 minutes future skew.
@@ -17,33 +22,21 @@ object BroadcastPacketPolicy {
     const val PUBLIC_PACKET_FUTURE_SKEW_MS: Long = 2 * 60 * 1000L   // 2 minutes
 
     fun isBroadcast(packet: BitchatPacket): Boolean =
-        packet.recipientID == null || packet.recipientID.contentEquals(SpecialRecipients.BROADCAST)
+        protocolIsBroadcastPacket(BinaryProtocol.toCorePacket(packet))
 
-    fun maxAgeMs(type: MessageType): Long? = when (type) {
-        MessageType.MESSAGE -> PUBLIC_MESSAGE_MAX_AGE_MS
-        MessageType.GROUP_MESSAGE -> GroupMessagePacketPolicy.MAX_AGE_MS
-        MessageType.FRAGMENT, MessageType.FILE_TRANSFER -> SHORT_PACKET_MAX_AGE_MS
-        else -> null
-    }
+    fun maxAgeMs(type: MessageType): Long? =
+        protocolBroadcastMaxAgeMs(type.value)?.toLong()
 
     /**
      * Returns true when [packet] is within the allowed broadcast freshness window (or is not a
      * broadcast packet subject to broadcast age bounds).
      */
-    fun isFreshBroadcast(packet: BitchatPacket, nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (!isBroadcast(packet)) return true
-        val type = MessageType.fromValue(packet.type) ?: return true
-        val maxAge = maxAgeMs(type) ?: return true
-        if (packet.timestamp > Long.MAX_VALUE.toULong()) return false
-        val ts = packet.timestamp.toLong()
-        return ts <= nowMs + PUBLIC_PACKET_FUTURE_SKEW_MS && ts >= nowMs - maxAge
-    }
+    fun isFreshBroadcast(packet: BitchatPacket, nowMs: Long = System.currentTimeMillis()): Boolean =
+        protocolIsFreshBroadcastPacket(
+            BinaryProtocol.toCorePacket(packet),
+            nowMs.coerceAtLeast(0L).toULong()
+        )
 
-    fun expiresAtMs(packet: BitchatPacket): Long? {
-        val type = MessageType.fromValue(packet.type) ?: return null
-        val maxAge = maxAgeMs(type) ?: return null
-        if (packet.timestamp > Long.MAX_VALUE.toULong()) return null
-        val ts = packet.timestamp.toLong()
-        return if (ts > Long.MAX_VALUE - maxAge) Long.MAX_VALUE else ts + maxAge
-    }
+    fun expiresAtMs(packet: BitchatPacket): Long? =
+        protocolBroadcastPacketExpiresAtMs(BinaryProtocol.toCorePacket(packet))?.toLong()
 }

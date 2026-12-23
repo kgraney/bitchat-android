@@ -17,6 +17,7 @@ import com.bitchat.android.core.ui.component.paper.PaperDivider
 import com.bitchat.android.core.ui.component.paper.PaperSpacing
 import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.util.DistributionInfoProvider.DistributionInfo
+import com.bitchat.core.BitchatCoreBuildInfo
 
 /** This build and its spam filter. */
 internal fun LazyListScope.debugAppTab(info: DistributionInfo?) {
@@ -34,6 +35,12 @@ private fun InstallInfoSection(info: DistributionInfo?) {
             return@DebugCard
         }
         DebugValueRow("Version", "${info.versionName} (${info.versionCode})")
+        if (BitchatCoreBuildInfo.shortCommitHash.isNotBlank()) {
+            DebugValueRow(
+                "Core",
+                "${BitchatCoreBuildInfo.version} (${BitchatCoreBuildInfo.shortCommitHash})"
+            )
+        }
         PaperDivider(startInset = PaperSpacing.Card)
         DebugValueRow("Source", info.installSource)
         info.installerPackage?.let { DebugValueRow("Installer", it) }

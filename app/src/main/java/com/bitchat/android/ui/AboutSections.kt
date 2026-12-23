@@ -43,6 +43,7 @@ import com.bitchat.android.core.ui.component.paper.PaperSpacing
 import com.bitchat.android.core.ui.icon.BitChatIcon
 import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.ui.theme.PaperType
+import com.bitchat.core.BitchatCoreBuildInfo
 
 /**
  * Building blocks for the About sheet, plus a few sheet primitives other sheets share.
@@ -168,6 +169,7 @@ internal fun SheetCardDivider() {
 @Composable
 internal fun AboutHero(
     versionName: String,
+    coreCommit: String = BitchatCoreBuildInfo.shortCommitHash,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalPaperPalette.current
@@ -209,21 +211,42 @@ internal fun AboutHero(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (versionName.isNotBlank()) {
-                // Version is a machine value: mono, set in a sunken pill. Not upper-cased, since
-                // `V1.2.3` reads worse than `v1.2.3`.
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Top)
-                        .background(palette.sunken, PaperShapes.Chip)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+            if (versionName.isNotBlank() || coreCommit.isNotBlank()) {
+                // Version and core commit are machine values: mono, set in sunken pills. Not
+                // upper-cased, since `V1.2.3` reads worse than `v1.2.3`.
+                Column(
+                    modifier = Modifier.align(Alignment.Top),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = stringResource(R.string.version_prefix, versionName),
-                        style = PaperType.monoLabel,
-                        color = palette.inkMuted,
-                        maxLines = 1
-                    )
+                    if (versionName.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .background(palette.sunken, PaperShapes.Chip)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.version_prefix, versionName),
+                                style = PaperType.monoLabel,
+                                color = palette.inkMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (coreCommit.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .background(palette.sunken, PaperShapes.Chip)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "core $coreCommit",
+                                style = PaperType.monoLabel,
+                                color = palette.inkMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
