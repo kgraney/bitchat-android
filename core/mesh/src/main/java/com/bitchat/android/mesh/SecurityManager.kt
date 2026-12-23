@@ -9,6 +9,9 @@ import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.noise.AuthenticatedNoiseSession
 import com.bitchat.android.noise.NoiseDecryptionResult
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.protocolIsFreshDirectAnnounceDuplicateAllowed
+import com.bitchat.core.protocolPacketRequiresSignature
+import com.bitchat.core.protocolValidatePacketTimestamp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.util.*
@@ -28,13 +31,6 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         private const val MAX_PROCESSED_MESSAGES = com.bitchat.android.util.AppConstants.Security.MAX_PROCESSED_MESSAGES
         private const val MAX_PROCESSED_KEY_EXCHANGES = com.bitchat.android.util.AppConstants.Security.MAX_PROCESSED_KEY_EXCHANGES
         private const val KEY_EXCHANGE_DEDUP_TIMEOUT = com.bitchat.android.util.AppConstants.Security.KEY_EXCHANGE_DEDUP_TIMEOUT_MS
-        private val SIGNED_MESSAGE_TYPES = setOf(
-            MessageType.ANNOUNCE,
-            MessageType.MESSAGE,
-            MessageType.FILE_TRANSFER,
-            MessageType.VOICE_FRAME,
-            MessageType.LEAVE
-        )
     }
     
     // Security tracking
@@ -70,43 +66,16 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         val currentTime = clockMs()
         val messageType = MessageType.fromValue(packet.type)
 
-        // A signed packet's timestamp is authenticated as the sender's choice, not sanity-checked,
-        // and it survives into every downstream ordering decision. GossipSyncManager builds its
-        // sync filter from `sortByDescending { it.timestamp }`, so future-dated broadcasts take
-        // every advertised slot and crowd real traffic out of gossip sync across the mesh; the
-        // public timeline orders on the same field. Only ANNOUNCE was bounded, in
-        // AnnouncementIdentityValidator.
-        //
-        // Bound the future direction for every type, at the same allowance that admits the peer's
-        // announcement — a device skewed further than this already cannot be verified, so nothing
-        // that works today starts failing. The past stays open: store-and-forward replays packets
-        // cached for up to twelve hours.
+        // Timestamp bounds enforced via shared bitchat-core policy:
+        // - Future direction bounded to MAX_CLOCK_SKEW_MS (10 min) for every packet type.
+        // - LEAVE also bounded symmetrically to 5 min so stale departures cannot be replayed.
         val nowForSkew = currentTime.coerceAtLeast(0).toULong()
-        if (packet.timestamp > nowForSkew &&
-            packet.timestamp - nowForSkew >
-            AnnouncementIdentityValidator.MAX_CLOCK_SKEW_MS.toULong()
-        ) {
+        if (!protocolValidatePacketTimestamp(packet.type, packet.timestamp, nowForSkew)) {
             Log.w(
                 TAG,
-                "Dropping future-dated ${messageType?.name ?: packet.type} from $peerID"
+                "Dropping out-of-window ${messageType?.name ?: packet.type} from $peerID"
             )
             return false
-        }
-
-        // LEAVE mutates presence immediately and cannot be safely replayed after the in-memory
-        // duplicate cache expires (or after an app restart). Bound it to the same five-minute
-        // security window used for duplicate retention while tolerating symmetric clock skew.
-        if (messageType == MessageType.LEAVE) {
-            val now = currentTime.coerceAtLeast(0).toULong()
-            val clockSkew = if (packet.timestamp >= now) {
-                packet.timestamp - now
-            } else {
-                now - packet.timestamp
-            }
-            if (clockSkew > MESSAGE_TIMEOUT.toULong()) {
-                Log.w(TAG, "Dropping stale or future-dated LEAVE from $peerID")
-                return false
-            }
         }
 
         // Duplicate detection
@@ -116,8 +85,11 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             // Check for ANNOUNCE exception: allow if it looks like a direct neighbor (max TTL)
             // This ensures we observe the same peer on a new direct transport connection,
             // while still dropping looped/relayed duplicates.
-            val isFreshAnnounce = messageType == MessageType.ANNOUNCE &&
-                    packet.ttl >= com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS
+            val isFreshAnnounce = protocolIsFreshDirectAnnounceDuplicateAllowed(
+                packetType = packet.type,
+                ttl = packet.ttl,
+                maxTtl = com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS
+            )
 
             if (!isFreshAnnounce) {
                 return false
@@ -276,7 +248,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             // Public packets that mutate identity, presence, or user-visible state must prove the
             // signing key learned from a verified announcement. LEAVE is included so an attacker
             // cannot evict a claimed peer or amplify a forged departure through relay.
-            if (msgType !in SIGNED_MESSAGE_TYPES) {
+            if (!protocolPacketRequiresSignature(packet.type)) {
                 return true
             }
 

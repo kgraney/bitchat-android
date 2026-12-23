@@ -55,7 +55,10 @@ data class IdentityAnnouncement(
             } catch (_: WireException) {
                 return null
             }
+            return fromCore(decoded)
+        }
 
+        internal fun fromCore(decoded: CoreAnnouncementPacket): IdentityAnnouncement {
             val unknownTLVs = ArrayList<UnknownAnnouncementTLV>(
                 decoded.unknownTlvs.size + if (decoded.directNeighbors != null) 1 else 0
             )

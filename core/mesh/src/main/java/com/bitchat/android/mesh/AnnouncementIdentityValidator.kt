@@ -1,13 +1,12 @@
 package com.bitchat.android.mesh
 
 import com.bitchat.android.model.IdentityAnnouncement
-import com.bitchat.android.noise.NoisePeerIdentity
+import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.util.AppConstants
-import com.bitchat.android.util.toHexString
+import com.bitchat.core.protocolPreflightAnnouncementIdentity
 
-/** Canonical, side-effect-free preflight for a self-signed mesh announcement. */
+/** Canonical, side-effect-free preflight for a self-signed mesh announcement via `bitchat-core`. */
 object AnnouncementIdentityValidator {
     /**
      * Clock skew tolerated on a signed announcement. Shared with [SecurityManager] so no packet
@@ -31,21 +30,16 @@ object AnnouncementIdentityValidator {
         allowHistorical: Boolean = false,
         verifyEd25519: (signature: ByteArray, data: ByteArray, publicKey: ByteArray) -> Boolean
     ): IdentityAnnouncement? {
-        if (packet.type != MessageType.ANNOUNCE.value) return null
-        if (packet.timestamp > Long.MAX_VALUE.toULong()) return null
-        val ts = packet.timestamp.toLong()
-        if (ts > nowMs + MAX_CLOCK_SKEW_MS) return null
-        val maxPastAgeMs = if (allowHistorical) HISTORICAL_MAX_AGE_MS else MAX_CLOCK_SKEW_MS
-        if (ts < nowMs - maxPastAgeMs) return null
-        val announcement = IdentityAnnouncement.decode(packet.payload) ?: return null
-        if (announcement.signingPublicKey.size != 32) return null
-
-        val derivedPeerID = NoisePeerIdentity.derivePeerID(announcement.noisePublicKey) ?: return null
-        if (packet.senderID.toHexString() != derivedPeerID || claimedPeerID != derivedPeerID) return null
-
+        if (nowMs < 0L) return null
         val signature = packet.signature ?: return null
-        val canonicalData = packet.toBinaryDataForSigning() ?: return null
-        return if (verifyEd25519(signature, canonicalData, announcement.signingPublicKey)) {
+        val preflight = protocolPreflightAnnouncementIdentity(
+            packet = BinaryProtocol.toCorePacket(packet),
+            claimedPeerId = claimedPeerID,
+            nowMs = nowMs.toULong(),
+            allowHistorical = allowHistorical
+        ) ?: return null
+        val announcement = IdentityAnnouncement.fromCore(preflight.announcement)
+        return if (verifyEd25519(signature, preflight.canonicalSigningBytes, announcement.signingPublicKey)) {
             announcement
         } else {
             null

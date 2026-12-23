@@ -1,8 +1,11 @@
 package com.bitchat.android.mesh
 
+import com.bitchat.core.LinkAuthState as CoreLinkAuthState
+import com.bitchat.core.RevalidationReservation as CoreRevalidationReservation
+
 /**
- * Per-link Noise authentication state for direct transport links, mirroring the iOS link
- * authentication and reconnect revalidation policy.
+ * Per-link Noise authentication state for direct transport links, backed by shared Rust
+ * `bitchat-core` (`LinkAuthState`) to guarantee identical behavior across Android and iOS.
  *
  * A peer-level Noise session can outlive the physical link that established it, for example when
  * the peer restarts and loses its keys while this side still holds the old session. This state
@@ -14,72 +17,59 @@ package com.bitchat.android.mesh
 class NoiseLinkAuthState(
     private val minimumRetryIntervalMs: Long = MINIMUM_RETRY_INTERVAL_MS
 ) {
-    private data class Owner(val peerID: String, val relayAddress: String)
-
-    private data class Attempt(val peerID: String, val timestampMs: Long)
-
     /**
      * In-flight revalidation reservation returned by [reserveRevalidation]. Callers that end up
      * not starting or not transmitting a reconnect handshake pass it to [releaseRevalidation] so
      * the link's cooldown is not consumed by a skipped or failed attempt.
      */
     class RevalidationReservation internal constructor(
-        internal val linkID: String,
-        internal val peerID: String,
-        internal val timestampMs: Long,
-        internal val previousPeerID: String?,
-        internal val previousTimestampMs: Long?
-    )
-
-    private val authenticatedOwners = HashMap<String, Owner>()
-    private val lastAttempts = HashMap<String, Attempt>()
-
-    /** Record that [peerID]'s current session completed its handshake on this exact link. */
-    @Synchronized
-    fun markAuthenticated(linkID: String, relayAddress: String, peerID: String) {
-        authenticatedOwners[linkID] = Owner(peerID, relayAddress)
-        lastAttempts.remove(linkID)
+        internal val core: CoreRevalidationReservation
+    ) {
+        internal val linkID: String get() = core.linkId
+        internal val peerID: String get() = core.peerId
+        internal val timestampMs: Long get() = core.timestampMs.toLong()
+        internal val previousPeerID: String? get() = core.previousPeerId
+        internal val previousTimestampMs: Long? get() = core.previousTimestampMs?.toLong()
     }
 
-    @Synchronized
+    private val core = CoreLinkAuthState(minimumRetryIntervalMs.coerceAtLeast(0L).toULong())
+
+    /** Record that [peerID]'s current session completed its handshake on this exact link. */
+    fun markAuthenticated(linkID: String, relayAddress: String, peerID: String) {
+        core.markAuthenticated(linkID, relayAddress, peerID)
+    }
+
     fun isAuthenticated(linkID: String, peerID: String): Boolean =
-        authenticatedOwners[linkID]?.peerID == peerID
+        core.isAuthenticated(linkID, peerID)
 
     /** Forget a link's proof and revalidation attempts, for example after it disconnected. */
-    @Synchronized
     fun retireLink(linkID: String) {
-        authenticatedOwners.remove(linkID)
-        lastAttempts.remove(linkID)
+        core.retireLink(linkID)
     }
 
     /**
      * Forget link proofs belonging to [peerID]'s previous session generation without clearing
      * active per-link revalidation rate limits.
      */
-    @Synchronized
     fun retirePeerProofs(peerID: String) {
-        authenticatedOwners.entries.removeAll { it.value.peerID == peerID }
+        core.retirePeerProofs(peerID)
     }
 
     /** Forget every proof and revalidation attempt owned by a departed peer. */
-    @Synchronized
     fun retireLinks(ownedBy: String) {
-        authenticatedOwners.entries.removeAll { it.value.peerID == ownedBy }
-        lastAttempts.entries.removeAll { it.value.peerID == ownedBy }
+        core.retireLinksOwnedBy(ownedBy)
     }
 
-    @Synchronized
     fun removeAll() {
-        authenticatedOwners.clear()
-        lastAttempts.clear()
+        core.clearAllIncludingCooldowns()
     }
 
     /**
      * Reserve a revalidation attempt when a verified direct ANNOUNCE from [peerID] on [linkID]
      * warrants revalidating the cached session. Returns null when no revalidation should run.
      *
-     * Evaluates [isCurrentPeerLink] outside this object's monitor so callers never invoke
-     * transport state lookups while holding the [NoiseLinkAuthState] lock.
+     * Evaluates [isCurrentPeerLink] outside any lock so callers never invoke transport state
+     * lookups while holding the [NoiseLinkAuthState] monitor or Rust mutex.
      *
      * @param isCurrentPeerLink whether a recorded link is still connected and bound to the peer.
      */
@@ -91,53 +81,27 @@ class NoiseLinkAuthState(
         isCurrentPeerLink: (linkID: String, relayAddress: String, peerID: String) -> Boolean
     ): RevalidationReservation? {
         if (!hasEstablishedSession) return null
-        val candidates = synchronized(this) {
-            if (authenticatedOwners[linkID]?.peerID == peerID) return null
-            authenticatedOwners.entries
-                .filter { it.value.peerID == peerID }
-                .map { it.key to it.value.relayAddress }
-        }
-        val coveringLinkID = candidates.firstOrNull { (ownedLinkID, relayAddress) ->
-            isCurrentPeerLink(ownedLinkID, relayAddress, peerID)
-        }?.first
-        return synchronized(this) {
-            if (authenticatedOwners[linkID]?.peerID == peerID) return null
-            if (coveringLinkID != null && authenticatedOwners[coveringLinkID]?.peerID == peerID) {
-                return null
-            }
-            val previous = lastAttempts[linkID]
-            if (previous != null && nowMs - previous.timestampMs < minimumRetryIntervalMs) {
-                return null
-            }
-            val current = Attempt(peerID, nowMs)
-            lastAttempts[linkID] = current
-            RevalidationReservation(
-                linkID = linkID,
-                peerID = peerID,
-                timestampMs = nowMs,
-                previousPeerID = previous?.peerID,
-                previousTimestampMs = previous?.timestampMs
-            )
-        }
+        if (core.isAuthenticated(linkID, peerID)) return null
+        val candidates = core.authenticatedLinksForPeer(peerID)
+        val coveringLinkID = candidates.firstOrNull { candidate ->
+            isCurrentPeerLink(candidate.linkId, candidate.relayAddress, peerID)
+        }?.linkId
+        val reservation = core.reserveRevalidation(
+            linkId = linkID,
+            peerId = peerID,
+            hasEstablishedSession = hasEstablishedSession,
+            coveringLinkId = coveringLinkID,
+            nowMs = nowMs.coerceAtLeast(0L).toULong()
+        ) ?: return null
+        return RevalidationReservation(reservation)
     }
 
     /**
      * Release an unused [reservation] (for example when a replacement handshake was already in
      * progress or the packet could not be broadcast), restoring any earlier attempt timestamp.
      */
-    @Synchronized
     fun releaseRevalidation(reservation: RevalidationReservation) {
-        val current = lastAttempts[reservation.linkID] ?: return
-        if (current.peerID != reservation.peerID || current.timestampMs != reservation.timestampMs) {
-            return
-        }
-        val previousPeerID = reservation.previousPeerID
-        val previousTimestampMs = reservation.previousTimestampMs
-        if (previousPeerID != null && previousTimestampMs != null) {
-            lastAttempts[reservation.linkID] = Attempt(previousPeerID, previousTimestampMs)
-        } else {
-            lastAttempts.remove(reservation.linkID)
-        }
+        core.releaseRevalidation(reservation.core)
     }
 
     /**
