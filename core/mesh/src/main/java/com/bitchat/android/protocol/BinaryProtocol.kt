@@ -7,6 +7,7 @@ import com.bitchat.core.androidCompatDecodeLimits
 import com.bitchat.core.decodePacketWithLimits
 import com.bitchat.core.encodePacket
 import com.bitchat.core.encodePacketForSigning
+import com.bitchat.core.signingPreimagesForVerification as coreSigningPreimagesForVerification
 import com.bitchat.core.BitchatPacket as CoreBitchatPacket
 import com.bitchat.core.WirePayloadEncoding as CoreWirePayloadEncoding
 import kotlinx.parcelize.IgnoredOnParcel
@@ -326,6 +327,24 @@ object BinaryProtocol {
         } catch (e: Exception) {
             Log.e("BinaryProtocol", "Error encoding signing preimage for type ${packet.type}: ${e.message}")
             null
+        }
+    }
+
+    /**
+     * Returns all valid signing preimages (legacy and optimal block sizes) for verifying an
+     * inbound Ed25519 signature across BitChat protocol versions.
+     */
+    fun signingPreimagesForVerification(packet: BitchatPacket): List<ByteArray> {
+        return try {
+            val maxPayloadLength = com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
+            if (packet.payload.size > maxPayloadLength) return emptyList()
+            coreSigningPreimagesForVerification(toCorePacket(packet))
+        } catch (e: WireException) {
+            Log.w("BinaryProtocol", "Error encoding signing preimages for type ${packet.type}: ${e.message}")
+            emptyList()
+        } catch (e: Exception) {
+            Log.e("BinaryProtocol", "Error encoding signing preimages for type ${packet.type}: ${e.message}")
+            emptyList()
         }
     }
 

@@ -1,8 +1,7 @@
 package com.bitchat.android.mesh
 
 import android.util.Log
-import com.bitchat.android.util.toHexString
-import java.security.MessageDigest
+import com.bitchat.core.publicKeyFingerprintHex
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -204,13 +203,8 @@ class PeerFingerprintManager private constructor() {
      * @param publicKey The peer's static public key
      * @return The hex-encoded SHA-256 hash
      */
-    private val sha256ThreadLocal = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
-
-    private fun calculateFingerprint(publicKey: ByteArray): String {
-        val digest = sha256ThreadLocal.get()!!
-        digest.reset()
-        return digest.digest(publicKey).toHexString()
-    }
+    private fun calculateFingerprint(publicKey: ByteArray): String =
+        publicKeyFingerprintHex(publicKey)
     
     /**
      * Get debug information about current fingerprint mappings

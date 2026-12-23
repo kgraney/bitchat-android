@@ -488,6 +488,28 @@ class SpamFilterTest {
         assertEquals(SpamVerdict.MESSAGE_RATE, filter.check(reaction("flood", "f6"), "flood"))
     }
 
+    @Test
+    fun `bloated or mention-spoofed reaction syntax is not exempt from text spam rules`() {
+        // Combining-mark bloated reaction (> 80 Unicode scalars) must be treated as text, not reaction-exempt.
+        val bloated = "[react:abcd1234:a" + "\u0301".repeat(90) + "]"
+        val verdicts = (0 until 5).map { idx ->
+            filter.check(
+                BitchatMessage(
+                    id = "bloat-$idx",
+                    sender = "p$idx",
+                    content = bloated,
+                    timestamp = java.util.Date(now),
+                    senderPeerID = "p$idx"
+                ),
+                "p$idx"
+            )
+        }
+        assertTrue(
+            "Bloated reaction spoof must be flagged as spam rather than exempted",
+            verdicts.any { it.isSpam }
+        )
+    }
+
     private fun reaction(sender: String, id: String) = BitchatMessage(
         id = id,
         sender = sender,

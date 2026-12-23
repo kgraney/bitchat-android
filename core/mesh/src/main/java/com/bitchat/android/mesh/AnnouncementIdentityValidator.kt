@@ -39,7 +39,12 @@ object AnnouncementIdentityValidator {
             allowHistorical = allowHistorical
         ) ?: return null
         val announcement = IdentityAnnouncement.fromCore(preflight.announcement)
-        return if (verifyEd25519(signature, preflight.canonicalSigningBytes, announcement.signingPublicKey)) {
+        val signingPreimages = BinaryProtocol.signingPreimagesForVerification(packet)
+            .ifEmpty { listOf(preflight.canonicalSigningBytes) }
+        return if (signingPreimages.any { preimage ->
+                verifyEd25519(signature, preimage, announcement.signingPublicKey)
+            }
+        ) {
             announcement
         } else {
             null

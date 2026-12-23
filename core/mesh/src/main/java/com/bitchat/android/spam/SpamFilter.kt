@@ -2,12 +2,13 @@ package com.bitchat.android.spam
 
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.BitchatMessageType
-import com.bitchat.android.model.MessageReactionCodec
 import com.bitchat.core.RepetitionConfig as CoreRepetitionConfig
 import com.bitchat.core.SpamFilter as CoreSpamFilter
 import com.bitchat.core.SpamFilterConfig as CoreSpamFilterConfig
 import com.bitchat.core.SpamVerdict as CoreSpamVerdict
 import com.bitchat.core.TokenBucketConfig as CoreTokenBucketConfig
+import com.bitchat.core.spamDefaultConfig
+import com.bitchat.core.spamIsReactionControl
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -99,8 +100,9 @@ class SpamFilter(
         content = message.content,
         timestampMs = message.timestamp.time,
         // A reaction has no prose of its own and the same few repeat across many people, so only
-        // the message rate applies to it.
-        isText = message.type == BitchatMessageType.Message && !MessageReactionCodec.isReaction(message)
+        // the message rate applies to it. Uses bitchat-core's hardened spam_is_reaction_control
+        // (combining-mark cap + mention/control-char spoof rejection).
+        isText = message.type == BitchatMessageType.Message && !spamIsReactionControl(message.content)
     )
 
     fun check(
@@ -128,8 +130,7 @@ class SpamFilter(
 
     companion object {
         private const val MAX_FLAGGED = 500
-        private const val CROSS_USER_MAX_COMPARISONS = 64u
-        private const val CROSS_USER_MAX_ALIGNMENTS = 8u
+        private val CORE_DEFAULTS: CoreSpamFilterConfig by lazy { spamDefaultConfig() }
 
         /** Process-wide filter shared by every transport and geohash handler. */
         val shared = SpamFilter()
@@ -162,8 +163,8 @@ class SpamFilter(
                 crossUserAllowedRepeats = repetition.crossUserAllowedRepeats.coerceAtLeast(0).toUInt(),
                 crossUserMinLength = repetition.crossUserMinLength.coerceAtLeast(0).toUInt(),
                 crossUserHistorySize = repetition.crossUserHistorySize.coerceAtLeast(0).toUInt(),
-                crossUserMaxComparisons = CROSS_USER_MAX_COMPARISONS,
-                crossUserMaxAlignments = CROSS_USER_MAX_ALIGNMENTS,
+                crossUserMaxComparisons = CORE_DEFAULTS.repetition.crossUserMaxComparisons,
+                crossUserMaxAlignments = CORE_DEFAULTS.repetition.crossUserMaxAlignments,
                 historySize = repetition.historySize.coerceAtLeast(0).toUInt(),
                 historyWindowMs = repetition.historyWindowMs,
                 maxAnalyzedLength = repetition.maxAnalyzedLength.coerceAtLeast(0).toUInt(),

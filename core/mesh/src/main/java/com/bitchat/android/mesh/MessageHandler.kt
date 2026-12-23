@@ -22,6 +22,7 @@ import com.bitchat.core.cryptoClassifyNoiseDecryptFailure
 import com.bitchat.core.protocolEvaluateAnnounceTrust
 import com.bitchat.core.protocolIsFileTransferSelfEcho
 import com.bitchat.core.protocolPlanIncomingFileDelivery
+import com.bitchat.core.protocolValidateAnnouncementTimestamp
 import kotlinx.coroutines.*
 import java.util.*
 
@@ -81,6 +82,12 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             return true
         }
 
+        // Enforce per-peer and global sliding-window Noise message rate limit before AEAD decrypt.
+        if (!isDeferredRetry && delegate?.isNoiseMessageRateLimited(peerID) == true) {
+            Log.w(TAG, "Rate-limited NOISE_ENCRYPTED message from ${peerID.take(8)}")
+            return false
+        }
+
         try {
             // Decrypt the message using the Noise service (typed failure when available, falling back
             // to decryptFromPeer for minimal test delegates).
@@ -134,7 +141,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                         // Handle favorite/unfavorite notifications embedded as PMs
                         val pmContent = privateMessage.content
                         if (FavoriteControlMessage.parse(pmContent) != null) {
-                            handleFavoriteNotificationFromMesh(pmContent, peerID)
+                            handleFavoriteNotificationFromMesh(
+                                content = pmContent,
+                                fromPeerID = peerID,
+                                authenticatedRemoteStaticKey = decryption.authenticatedSession.remoteStaticKey
+                            )
                             // Acknowledge delivery for UX parity
                             sendDeliveryAck(privateMessage.messageID, peerID)
                             return true
@@ -238,8 +249,9 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 }
 
                 com.bitchat.android.model.NoisePayloadType.NOSTR_ROUTE_EXCHANGE -> {
-                    val peerInfo = delegate?.getPeerInfo(peerID)
-                    val noiseKey = peerInfo?.noisePublicKey
+                    val noiseKey = decryption.authenticatedSession.remoteStaticKey
+                        .takeIf { it.size == 32 }
+                        ?: delegate?.getPeerInfo(peerID)?.noisePublicKey
                     if (noiseKey != null && noiseKey.size == 32) {
                         val payloadText = String(noisePayload.data, Charsets.UTF_8)
                         val parsed = FavoriteControlMessage.parse(payloadText)
@@ -248,13 +260,18 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                         }
                         val hasConsent = com.bitchat.android.favorites.FavoritesPersistenceService.shared
                             .getFavoriteStatus(noiseKey) != null
+                        val localNoiseKey = delegate?.getLocalNoisePublicKey()
+                            ?.takeIf { it.size == 32 }
+                            ?: ByteArray(32)
+                        val blocked = delegate?.isPeerBlocked(peerID, noiseKey) == true ||
+                            (parsed?.npub != null && delegate?.isPeerBlocked(parsed.npub, null) == true)
                         val admission = com.bitchat.core.nostrEvaluateRouteExchangeInbound(
                             payloadUtf8 = payloadText,
                             senderNoisePublicKey = noiseKey,
-                            localNoisePublicKey = ByteArray(32),
+                            localNoisePublicKey = localNoiseKey,
                             allowNostrRouteExchange = true,
                             hasLocalConsent = hasConsent,
-                            isSenderOrNostrBlocked = false,
+                            isSenderOrNostrBlocked = blocked,
                             existingNpubOwnerNoiseKey = existingOwner
                         )
                         if (admission is com.bitchat.core.NostrRouteExchangeAdmissionFfi.Admit) {
@@ -502,18 +519,15 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         }
         val now = clockMs()
         val packetTs = packet.timestamp.toLong()
-        val ageMs = now - packetTs
-        val isHistoricalSyncAnnounce =
-            packet.ttl == com.bitchat.android.util.AppConstants.SYNC_TTL_HOPS &&
-                ageMs > com.bitchat.android.util.AppConstants.Mesh.STALE_PEER_TIMEOUT_MS &&
-                ageMs <= AnnouncementIdentityValidator.HISTORICAL_MAX_AGE_MS
-        if (!isHistoricalSyncAnnounce) {
-            val clockSkewMs = kotlin.math.abs(ageMs)
-            if (clockSkewMs > ANNOUNCE_CLOCK_SKEW_TOLERANCE_MS) {
-                Log.w(TAG, "Ignoring ANNOUNCE from ${peerID.take(8)} with excessive clock skew (${clockSkewMs}ms > ${ANNOUNCE_CLOCK_SKEW_TOLERANCE_MS}ms)")
-                return AnnounceHandlingResult.Rejected
-            }
+        val nowU = now.coerceAtLeast(0L).toULong()
+        val isSyncPacket = packet.ttl == com.bitchat.android.util.AppConstants.SYNC_TTL_HOPS
+        if (!protocolValidateAnnouncementTimestamp(packet.timestamp, nowU, allowHistorical = isSyncPacket)) {
+            Log.w(TAG, "Ignoring ANNOUNCE from ${peerID.take(8)} outside allowed timestamp window")
+            return AnnounceHandlingResult.Rejected
         }
+        val isHistoricalSyncAnnounce = isSyncPacket &&
+            nowU >= packet.timestamp &&
+            (nowU - packet.timestamp) > com.bitchat.android.util.AppConstants.Mesh.STALE_PEER_TIMEOUT_MS.toULong()
         
         val cached = packet.cachedVerifiedAnnouncement
         val announcement = if (
@@ -965,30 +979,41 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
      * Handle favorite/unfavorite notification received over mesh as a private message,
      * enforcing `bitchat-core` cross-key binding admission (never binds unsigned bare `npub` over BLE).
      */
-    private fun handleFavoriteNotificationFromMesh(content: String, fromPeerID: String) {
+    private fun handleFavoriteNotificationFromMesh(
+        content: String,
+        fromPeerID: String,
+        authenticatedRemoteStaticKey: ByteArray? = null
+    ) {
         try {
             val control = FavoriteControlMessage.parse(content) ?: return
 
             val peerInfo = delegate?.getPeerInfo(fromPeerID)
-            val noiseKey = peerInfo?.noisePublicKey
+            val noiseKey = authenticatedRemoteStaticKey?.takeIf { it.size == 32 }
+                ?: peerInfo?.noisePublicKey
             if (noiseKey != null && noiseKey.size == 32) {
                 val favs = com.bitchat.android.favorites.FavoritesPersistenceService.shared
                 val existingOwner = control.npub?.let { favs.findNoiseKey(it) }
                 val existingStoredNpub = favs.getFavoriteStatus(noiseKey)?.peerNostrPublicKey
+                val localNoiseKey = delegate?.getLocalNoisePublicKey()
+                    ?.takeIf { it.size == 32 }
+                    ?: ByteArray(32)
+                val blocked = delegate?.isPeerBlocked(fromPeerID, noiseKey) == true ||
+                    (control.npub != null && delegate?.isPeerBlocked(control.npub, null) == true)
+                val authenticatedSigningKey = delegate?.getAuthenticatedSigningKey(noiseKey)
                 val admission = com.bitchat.core.nostrEvaluateInboundFavoriteControl(
                     com.bitchat.core.FavoriteControlAdmissionInputFfi(
                         content = content,
                         transport = com.bitchat.core.FavoriteControlTransportFfi.BleMesh(
                             senderNoisePublicKey = noiseKey
                         ),
-                        localNoisePublicKey = ByteArray(32),
-                        isSenderBlocked = false,
+                        localNoisePublicKey = localNoiseKey,
+                        isSenderBlocked = blocked,
                         storesLoaded = true,
                         existingNpubOwnerNoiseKey = existingOwner,
                         existingStoredNostrPubkeyForTarget = existingStoredNpub,
                         isLocallyKnownContact = true,
-                        pinnedSigningKey = peerInfo.signingPublicKey,
-                        authenticatedNoiseSigningKey = null
+                        pinnedSigningKey = peerInfo?.signingPublicKey,
+                        authenticatedNoiseSigningKey = authenticatedSigningKey
                     )
                 )
                 if (admission !is com.bitchat.core.FavoriteControlAdmissionFfi.Admit) {
@@ -1005,7 +1030,8 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 if (!changed) return
 
                 val rel = favs.getFavoriteStatus(noiseKey)
-                val notice = control.notice(peerInfo.nickname, weFavoriteThem = rel?.isFavorite == true)
+                val peerNickname = peerInfo?.nickname ?: delegate?.getPeerNickname(fromPeerID) ?: fromPeerID
+                val notice = control.notice(peerNickname, weFavoriteThem = rel?.isFavorite == true)
                 val sys = com.bitchat.android.model.BitchatMessage(
                     sender = "system",
                     content = notice,
@@ -1030,7 +1056,7 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                     if (admission.isFavorite) {
                         delegate?.onPeerFavoritedUs(
                             conversationID = conversationID,
-                            senderNickname = peerInfo.nickname,
+                            senderNickname = peerNickname,
                             isMutual = rel?.isFavorite == true
                         )
                     }
@@ -1084,6 +1110,8 @@ interface MessageHandlerDelegate {
     fun getBroadcastRecipient(): ByteArray
     
     // Cryptographic operations
+    fun getLocalNoisePublicKey(): ByteArray? = null
+    fun isNoiseMessageRateLimited(peerID: String): Boolean = false
     fun verifySignature(packet: BitchatPacket, peerID: String): Boolean
     fun encryptForPeer(data: ByteArray, recipientPeerID: String): ByteArray?
     fun decryptFromPeer(

@@ -2,6 +2,7 @@ package com.bitchat.android.mesh
 
 import android.util.Log
 import com.bitchat.android.crypto.EncryptionService
+import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.sync.PacketIdUtil
 import com.bitchat.android.protocol.MessageType
@@ -231,6 +232,14 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
     }
     
     /**
+     * Checks per-peer and global sliding-window rate limits for inbound NOISE_ENCRYPTED messages.
+     */
+    fun allowNoiseMessage(peerID: String): Boolean {
+        val nowMs = clockMs().coerceAtLeast(0L).toULong()
+        return noiseRateLimiter?.allowMessage(peerID, nowMs) ?: true
+    }
+
+    /**
      * Decrypt payload from specific peer
      */
     fun decryptFromPeer(encryptedData: ByteArray, senderPeerID: String): NoiseDecryptionResult? =
@@ -351,20 +360,22 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
                 return false
             }
             
-            // 3. Get Canonical Data
-            val packetDataForSigning = packet.toBinaryDataForSigning()
-            if (packetDataForSigning == null) {
+            // 3. Get Canonical Signing Preimages (supports both legacy and optimal block sizes)
+            val signingPreimages = BinaryProtocol.signingPreimagesForVerification(packet)
+            if (signingPreimages.isEmpty()) {
                 Log.w(TAG, "Signature check for $peerID: ENCODING_ERROR (packet type ${packet.type})")
                 return false
             }
             
-            // 4. Verify Signature
+            // 4. Verify Signature against any valid candidate preimage
             val signature = packet.signature!!
-            val isSignatureValid = encryptionService.verifyEd25519Signature(
-                signature,
-                packetDataForSigning,
-                signingPublicKey
-            )
+            val isSignatureValid = signingPreimages.any { preimage ->
+                encryptionService.verifyEd25519Signature(
+                    signature,
+                    preimage,
+                    signingPublicKey
+                )
+            }
             
             if (isSignatureValid) {
                 if (historicalPeerInfo != null) {

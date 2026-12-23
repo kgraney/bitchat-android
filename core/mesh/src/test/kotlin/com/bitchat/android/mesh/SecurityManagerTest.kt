@@ -947,6 +947,64 @@ class SecurityManagerTest {
         )
     }
 
+    @Test
+    fun `verifySignature accepts both legacy and optimal-block-size signing preimages`() {
+        setupKnownPeer(otherPeerID, otherSigningKey)
+        // Incompressible 500-byte payload produces an unsigned frame in [497..768] where
+        // optimal_block_size differs from legacy signing_block_size, yielding two distinct preimages.
+        val incompressible = ByteArray(500).also { java.util.Random(42L).nextBytes(it) }
+        val packet = BitchatPacket(
+            type = MessageType.MESSAGE.value,
+            ttl = 7u,
+            senderID = otherPeerID,
+            payload = incompressible
+        ).also { it.signature = validSignature }
+
+        val preimages = com.bitchat.android.protocol.BinaryProtocol.signingPreimagesForVerification(packet)
+        assertTrue("Expected dual signing preimages for 241..256 byte band", preimages.size == 2)
+        assertFalse(preimages[0].contentEquals(preimages[1]))
+
+        // Verify SecurityManager accepts a signature valid only over the second (optimal) preimage.
+        val altSig = ByteArray(64) { 0x55 }
+        val customEncryption = object : FakeEncryptionService() {
+            override fun verifyEd25519Signature(signature: ByteArray, data: ByteArray, publicKeyBytes: ByteArray): Boolean {
+                return signature.contentEquals(altSig) && data.contentEquals(preimages[1])
+            }
+        }
+        val altManager = SecurityManager(customEncryption, myPeerID).also { it.delegate = mockDelegate }
+        packet.signature = altSig
+        assertTrue(
+            "Packet signed with iOS optimal-block preimage must verify on Android",
+            altManager.verifySignature(packet, otherPeerID)
+        )
+        altManager.shutdown()
+    }
+
+    @Test
+    fun `allowNoiseMessage enforces per-peer sliding window rate limit`() {
+        var now = 1_700_000_000_000L
+        securityManager.clockMs = { now }
+        repeat(100) {
+            assertTrue("Message #$it within per-peer 1s budget must be allowed", securityManager.allowNoiseMessage(otherPeerID))
+        }
+        assertFalse("101st message within 1s must be rate-limited", securityManager.allowNoiseMessage(otherPeerID))
+        now += 1_001L
+        assertTrue("Window reset after 1s must allow traffic again", securityManager.allowNoiseMessage(otherPeerID))
+    }
+
+    @Test
+    fun `SecureIdentityStateManager rejects RFC 7748 low-order X25519 public keys`() {
+        val prefs = org.mockito.kotlin.mock<android.content.SharedPreferences>()
+        val mgr = com.bitchat.android.identity.SecureIdentityStateManager(prefs, testOnly = true)
+        // RFC 7748 low-order point: u = 1 (0x01, 0x00, ..., 0x00)
+        val lowOrderOne = ByteArray(32).also { it[0] = 0x01 }
+        assertFalse("Low-order X25519 point u=1 must be rejected", mgr.validatePublicKey(lowOrderOne))
+        assertFalse("All-zero private key must be rejected", mgr.validatePrivateKey(ByteArray(32)))
+        val kp = com.bitchat.core.cryptoGenerateX25519Keypair()
+        assertTrue("Valid generated public key must be accepted", mgr.validatePublicKey(kp.publicKey))
+        assertTrue("Valid generated private key must be accepted", mgr.validatePrivateKey(kp.privateKey))
+    }
+
     private fun String.hexToByteArrayForTest(): ByteArray =
         chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }

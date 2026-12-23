@@ -8,7 +8,9 @@ import androidx.security.crypto.MasterKey
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
-import java.security.MessageDigest
+import com.bitchat.core.cryptoValidateX25519PublicKey
+import com.bitchat.core.cryptoX25519DerivePublicKey
+import com.bitchat.core.publicKeyFingerprintHex
 import android.util.Base64
 import android.util.Log
 import com.bitchat.android.model.AuthenticatedPeerState
@@ -78,8 +80,6 @@ class SecureIdentityStateManager {
         // EncryptedSharedPreferences instance. Test-only plain SharedPreferences bypass this
         // cache so injected preference counters and isolated test stores observe direct calls.
         private val encryptedStringSetCache = mutableMapOf<String, Set<String>>()
-
-        private val sha256ThreadLocal = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
 
         private fun isHex64(value: String, lowercaseOnly: Boolean = false): Boolean {
             if (value.length != 64) return false
@@ -299,12 +299,8 @@ class SecureIdentityStateManager {
     /**
      * Generate fingerprint from public key (SHA-256 hash)
      */
-    fun generateFingerprint(publicKeyData: ByteArray): String {
-        val digest = sha256ThreadLocal.get()!!
-        digest.reset()
-        val hash = digest.digest(publicKeyData)
-        return hash.hexEncodedString()
-    }
+    fun generateFingerprint(publicKeyData: ByteArray): String =
+        publicKeyFingerprintHex(publicKeyData)
     
     /**
      * Validate fingerprint format
@@ -527,41 +523,20 @@ class SecureIdentityStateManager {
     // MARK: - Identity Validation
     
     /**
-     * Validate that a public key is valid for Curve25519
+     * Validate that a public key is valid for Curve25519 via `bitchat-core`
+     * (constant-time RFC 7748 low-order point rejection + clamped scalar check).
      */
-    fun validatePublicKey(publicKey: ByteArray): Boolean {
-        if (publicKey.size != 32) return false
-        
-        // Check for all-zero key (invalid point)
-        if (publicKey.all { it == 0.toByte() }) return false
-        
-        // Check for other known invalid points
-        val invalidPoints = setOf(
-            ByteArray(32) { 0x00.toByte() }, // All zeros
-            ByteArray(32) { 0xFF.toByte() }, // All ones
-            // Add other known invalid Curve25519 points if needed
-        )
-        
-        return !invalidPoints.any { it.contentEquals(publicKey) }
-    }
+    fun validatePublicKey(publicKey: ByteArray): Boolean =
+        cryptoValidateX25519PublicKey(publicKey)
     
     /**
-     * Validate that a private key is valid for Curve25519
+     * Validate that a private key is valid for Curve25519 via `bitchat-core`.
      */
     fun validatePrivateKey(privateKey: ByteArray): Boolean {
-        if (privateKey.size != 32) return false
-        
-        // Check for all-zero key
-        if (privateKey.all { it == 0.toByte() }) return false
-        
-        // Check that clamping bits are correct for Curve25519
-        val clampedKey = privateKey.clone()
-        clampedKey[0] = (clampedKey[0].toInt() and 248).toByte()
-        clampedKey[31] = (clampedKey[31].toInt() and 127).toByte()
-        clampedKey[31] = (clampedKey[31].toInt() or 64).toByte()
-        
-        // After clamping, the key should not be all zeros
-        return !clampedKey.all { it == 0.toByte() }
+        if (privateKey.size != 32 || privateKey.all { it == 0.toByte() }) return false
+        return runCatching {
+            cryptoValidateX25519PublicKey(cryptoX25519DerivePublicKey(privateKey))
+        }.getOrDefault(false)
     }
     
     // MARK: - Debug Information

@@ -7,6 +7,7 @@ import com.bitchat.android.mesh.PeerManager
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.IdentityAnnouncement
 import com.bitchat.android.model.PeerNickname
+import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.services.AppStateStore
@@ -117,8 +118,8 @@ class GossipArchiveRestoreCoordinator(
                     ?: peerManager.getHistoricalPeerInfo(sender)?.signingPublicKey
             } ?: continue
 
-            val canonicalData = packet.toBinaryDataForSigning() ?: continue
-            if (!verifyEd25519(signature, canonicalData, signingKey)) continue
+            val preimages = BinaryProtocol.signingPreimagesForVerification(packet)
+            if (preimages.isEmpty() || !preimages.any { verifyEd25519(signature, it, signingKey) }) continue
 
             validMessages.add(packet)
             validSenders.add(sender)

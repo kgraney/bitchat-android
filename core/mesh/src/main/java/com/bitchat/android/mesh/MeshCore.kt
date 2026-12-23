@@ -447,6 +447,12 @@ class MeshCore(
                 return SpecialRecipients.BROADCAST
             }
 
+            override fun getLocalNoisePublicKey(): ByteArray? =
+                encryptionService.getStaticPublicKey()
+
+            override fun isNoiseMessageRateLimited(peerID: String): Boolean =
+                !securityManager.allowNoiseMessage(peerID)
+
             override fun verifySignature(packet: BitchatPacket, peerID: String): Boolean {
                 return securityManager.verifySignature(packet, peerID)
             }

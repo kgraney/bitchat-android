@@ -3,7 +3,7 @@ package com.bitchat.android.services
 import com.bitchat.android.nostr.Bech32
 import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
-import java.security.MessageDigest
+import com.bitchat.core.publicKeyFingerprintHex
 
 object ContactIdentityResolver {
     private const val CONTACT_PREFIX = "contact_"
@@ -20,10 +20,8 @@ object ContactIdentityResolver {
 
     fun noiseKeyHex(noisePublicKey: ByteArray): String = noisePublicKey.hexEncodedString()
 
-    fun fingerprintHex(noisePublicKey: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(noisePublicKey)
-        return digest.hexEncodedString()
-    }
+    fun fingerprintHex(noisePublicKey: ByteArray): String =
+        publicKeyFingerprintHex(noisePublicKey)
 
     fun contactConversationIdForNoiseKey(noisePublicKey: ByteArray): String =
         CONTACT_PREFIX + fingerprintHex(noisePublicKey)
