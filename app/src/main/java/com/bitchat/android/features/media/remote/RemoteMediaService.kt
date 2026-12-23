@@ -23,6 +23,8 @@ import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.services.MessageRouter
+import com.bitchat.core.mediaMimeMatchesMagicBytes
+import com.bitchat.core.mediaParseAllowedMime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -254,6 +256,11 @@ class RemoteMediaService internal constructor(
             maxBytes = reference.sizeBytes + RemoteMediaCipher.OVERHEAD_BYTES
         )
         val content = RemoteMediaCipher.open(blob, reference)
+        val allowedMime = mediaParseAllowedMime(reference.mimeType)
+            ?: throw RemoteMediaException(Reason.UNSUPPORTED_TYPE)
+        if (!mediaMimeMatchesMagicBytes(allowedMime, content)) {
+            throw RemoteMediaException(Reason.FAILED_SAFETY_CHECK)
+        }
         val imageBounds = if (reference.messageType == BitchatMessageType.Image) requireSafeImage(content) else null
 
         // A saved file must end up either owned by its message or deleted, even during a panic wipe.

@@ -4,6 +4,7 @@ import com.bitchat.core.RemoteMediaDescriptor
 import com.bitchat.core.RemoteMediaKind
 import com.bitchat.core.decodeRemoteMediaKey
 import com.bitchat.core.encodeRemoteMediaDescriptor
+import com.bitchat.core.nostrParseRemoteMediaStrictHttps
 import com.bitchat.core.parseRemoteMediaDescriptor
 import com.bitchat.core.remoteMediaKind
 import com.bitchat.core.remoteMediaLocalFileName
@@ -71,17 +72,26 @@ data class RemoteMediaReference(
 
         /** Returns null unless [content] is exactly one well-formed reference. */
         fun parse(content: String): RemoteMediaReference? =
-            parseRemoteMediaDescriptor(content)?.let { desc ->
-                RemoteMediaReference(
-                    url = desc.url,
-                    key = desc.key,
-                    cipherSha256 = desc.cipherSha256,
-                    plainSha256 = desc.plainSha256,
-                    mimeType = desc.mimeType,
-                    fileName = desc.fileName,
-                    sizeBytes = desc.sizeBytes.toInt()
-                )
-            }
+            parseRemoteMediaDescriptor(content)?.let(::fromCore)
+
+        /**
+         * Strict parser that additionally enforces public-internet HTTPS URL safety via
+         * `bitchat-core` (`nostrParseRemoteMediaStrictHttps`), rejecting cleartext `http://`
+         * and private/loopback hosts at parse time.
+         */
+        fun parseStrictHttps(content: String): RemoteMediaReference? =
+            nostrParseRemoteMediaStrictHttps(content)?.let(::fromCore)
+
+        private fun fromCore(desc: RemoteMediaDescriptor): RemoteMediaReference =
+            RemoteMediaReference(
+                url = desc.url,
+                key = desc.key,
+                cipherSha256 = desc.cipherSha256,
+                plainSha256 = desc.plainSha256,
+                mimeType = desc.mimeType,
+                fileName = desc.fileName,
+                sizeBytes = desc.sizeBytes.toInt()
+            )
     }
 }
 

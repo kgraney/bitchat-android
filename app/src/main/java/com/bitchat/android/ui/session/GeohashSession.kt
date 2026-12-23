@@ -290,10 +290,15 @@ class GeohashSession @Inject constructor(
     fun isPersonTeleported(pubkeyHex: String): Boolean = repo.isPersonTeleported(pubkeyHex)
 
     fun startGeohashDM(pubkeyHex: String, onStartPrivateChat: (String) -> Unit) {
-        val convKey = "nostr_${pubkeyHex.take(16)}"
-        repo.putNostrKeyMapping(convKey, pubkeyHex)
         val current = state.selectedLocationChannel.value
         val gh = (current as? ChannelID.Location)?.channel?.geohash
+        val convKey = if (!gh.isNullOrEmpty()) {
+            com.bitchat.android.nostr.NostrProtocol.geoDmConversationKey(pubkeyHex, gh)
+        } else {
+            "nostr_${pubkeyHex.take(16)}"
+        }
+        repo.putNostrKeyMapping(convKey, pubkeyHex)
+        GeohashAliasRegistry.put(convKey, pubkeyHex)
         if (!gh.isNullOrEmpty()) {
             repo.setConversationGeohash(convKey, gh)
             GeohashConversationRegistry.set(convKey, gh)
@@ -331,6 +336,11 @@ class GeohashSession @Inject constructor(
             com.bitchat.android.services.MessageRouter.tryGetInstance()?.let { router ->
                 router.cancelOutboxFor(pubkey)
                 router.cancelOutboxFor("nostr_${pubkey.take(16)}")
+                GeohashAliasRegistry.snapshot().forEach { (alias, mappedPubkey) ->
+                    if (mappedPubkey.equals(pubkey, ignoreCase = true)) {
+                        router.cancelOutboxFor(alias)
+                    }
+                }
             }
         }
         messageManager.removeGeohashMessagesFromSender(pubkey)

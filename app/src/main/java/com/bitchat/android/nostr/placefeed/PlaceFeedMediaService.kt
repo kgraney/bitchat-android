@@ -26,7 +26,7 @@ object PlaceFeedMediaService {
     private const val MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024 // 4 MiB
     private const val JPEG_QUALITY = 84
 
-    private val blossomClient = BlossomClient()
+    private val blossomClient = BlossomClient.forPublicMedia(contentType = "image/jpeg")
 
     /** In-memory decoded bytes LRU cache keyed by SHA-256 hex; wiped on panic. */
     private const val MAX_CACHE_BYTES = 12 * 1024 * 1024

@@ -619,6 +619,47 @@ class NostrDirectMessageHandlerTest {
     }
 
     @Test
+    fun `geohash DM uses domain-separated conversation key that never collides with account DM`() {
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val handler = handlerWithContactNames(state) { "Cedar" }
+        val sender = NostrIdentity.generate()
+        val recipient = NostrIdentity.generate()
+        val now = (System.currentTimeMillis() / 1000).toInt()
+        val accountWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient("from account", "acct-iso-1")
+            ),
+            sender = sender,
+            recipient = recipient,
+            rumorCreatedAt = now - 30,
+            giftWrapCreatedAt = now - 5
+        )
+        val geoWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient("from geohash", "geo-iso-1")
+            ),
+            sender = sender,
+            recipient = recipient,
+            rumorCreatedAt = now - 25,
+            giftWrapCreatedAt = now - 4
+        )
+
+        handler.onGiftWrap(accountWrap, "", recipient)
+        handler.onGiftWrap(geoWrap, "u4pru", recipient)
+        waitForMessage(state, "acct-iso-1")
+        waitForMessage(state, "geo-iso-1")
+
+        val expectedAccountKey = "nostr_${sender.publicKeyHex.take(16)}"
+        val expectedGeoKey = NostrProtocol.geoDmConversationKey(sender.publicKeyHex, "u4pru")
+        org.junit.Assert.assertTrue(expectedAccountKey != expectedGeoKey)
+        val chats = state.getPrivateChatsValue()
+        org.junit.Assert.assertTrue("Account DM must live under account key", chats[expectedAccountKey]?.any { it.id == "acct-iso-1" } == true)
+        org.junit.Assert.assertTrue("Geohash DM must live under geohash-scoped key", chats[expectedGeoKey]?.any { it.id == "geo-iso-1" } == true)
+        assertEquals("u4pru", GeohashConversationRegistry.get(expectedGeoKey))
+        assertEquals(null, GeohashConversationRegistry.get(expectedAccountKey))
+    }
+
+    @Test
     fun `forged outer gift wrap signature does not poison dedupe for valid event with same id`() {
         val recipient = NostrIdentity.generate()
         val state = ChatState(scope).apply { setNickname("recipient") }

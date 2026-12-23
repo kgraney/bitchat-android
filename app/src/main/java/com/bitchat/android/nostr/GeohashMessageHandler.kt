@@ -60,21 +60,10 @@ class GeohashMessageHandler(
         PoWPreferenceManager.init(application)
     }
 
-    // Simple event deduplication
-    private val processedIds = ArrayDeque<String>()
-    private val seen = HashSet<String>()
-    private val max = 2000
+    // Thread-safe LRU event deduplication backed by bitchat-core.
+    private val eventDeduplicator = NostrEventDeduplicator(2000)
 
-    private fun dedupe(id: String): Boolean {
-        if (seen.contains(id)) return true
-        seen.add(id)
-        processedIds.addLast(id)
-        if (processedIds.size > max) {
-            val old = processedIds.removeFirst()
-            seen.remove(old)
-        }
-        return false
-    }
+    private fun dedupe(id: String): Boolean = eventDeduplicator.isDuplicate(id)
 
     fun onEvent(event: NostrEvent, subscribedGeohash: String) {
         scope.launch {
@@ -110,8 +99,10 @@ class GeohashMessageHandler(
                 
                 event.tags.find { it.size >= 2 && it[0] == "n" }?.let { repo.cacheNickname(pubkey, it[1]) }
                 event.tags.find { it.size >= 2 && it[0] == "t" && it[1] == "teleport" }?.let { repo.markTeleported(pubkey) }
-                // Register a geohash DM alias for this participant so MessageRouter can route DMs via Nostr
+                // Register geohash-scoped DM alias (plus legacy prefix lookup) so MessageRouter can route DMs via Nostr
                 try {
+                    val scopedAlias = NostrProtocol.geoDmConversationKey(pubkey, subscribedGeohash)
+                    com.bitchat.android.nostr.GeohashAliasRegistry.put(scopedAlias, pubkey)
                     com.bitchat.android.nostr.GeohashAliasRegistry.put("nostr_${pubkey.take(16)}", pubkey)
                 } catch (_: Exception) { }
 

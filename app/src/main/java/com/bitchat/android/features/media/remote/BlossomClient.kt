@@ -4,11 +4,14 @@ import com.bitchat.android.features.media.remote.RemoteMediaException.Reason
 import com.bitchat.android.net.ArtiTorManager
 import com.bitchat.android.net.OkHttpProvider
 import com.bitchat.android.net.PublicInternet
+import com.bitchat.core.BlossomMediaPool
 import com.bitchat.core.BlossomServerPool
 import com.bitchat.core.NostrException
 import com.bitchat.core.blossomBuildUploadAuthHeader
+import com.bitchat.core.blossomDefaultPublicMediaServers
 import com.bitchat.core.blossomDefaultServers
 import com.bitchat.core.blossomParseUploadResponse
+import com.bitchat.core.blossomResolveUploadTargets
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -37,10 +40,13 @@ internal class BlossomClient(
         ArtiTorManager.getInstance().awaitSelectedRoute(ROUTE_TIMEOUT_MS)
     },
     private val validateUrl: (String) -> HttpUrl? = PublicInternet::httpsUrl,
-    private val dns: Dns = PublicInternet.dns
+    private val dns: Dns = PublicInternet.dns,
+    private val contentType: String = OCTET_STREAM_CONTENT_TYPE,
+    private val isCustomServer: Boolean = false
 ) {
     /** Shared cooldown & sticky-server ordering delegated to `bitchat-core`. */
     private val serverPool = BlossomServerPool.withDefaults()
+    private val uploadMediaType = contentType.toMediaType()
 
     /** Uploads [blob] to the first server that accepts it and returns its download URL. */
     suspend fun upload(
@@ -52,21 +58,21 @@ internal class BlossomClient(
         var lastError: IOException? = null
         val candidates = serverPool.orderedCandidates(
             baseUrls = servers,
-            contentType = OCTET_STREAM_CONTENT_TYPE,
-            isCustomServer = false,
+            contentType = contentType,
+            isCustomServer = isCustomServer,
             preferLastWorking = true,
             nowSecs = System.currentTimeMillis() / 1000L
         )
         for (server in candidates) {
             try {
                 return uploadTo(http, server, blob, sha256, onProgress).also {
-                    serverPool.recordSuccess(server, OCTET_STREAM_CONTENT_TYPE, isCustomServer = false)
+                    serverPool.recordSuccess(server, contentType, isCustomServer = isCustomServer)
                 }
             } catch (error: IOException) {
                 serverPool.recordFailure(
                     baseUrl = server,
-                    contentType = OCTET_STREAM_CONTENT_TYPE,
-                    isCustomServer = false,
+                    contentType = contentType,
+                    isCustomServer = isCustomServer,
                     nowSecs = System.currentTimeMillis() / 1000L
                 )
                 lastError = error
@@ -128,7 +134,7 @@ internal class BlossomClient(
         val request = Request.Builder()
             .url("$server/upload")
             .header("Authorization", uploadAuthorization(sha256))
-            .put(BlobBody(blob, onProgress))
+            .put(BlobBody(blob, uploadMediaType, onProgress))
             .build()
         return http.execute(request) { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
@@ -169,9 +175,10 @@ internal class BlossomClient(
 
     private class BlobBody(
         private val blob: ByteArray,
+        private val mediaType: okhttp3.MediaType,
         private val onProgress: (Long) -> Unit
     ) : RequestBody() {
-        override fun contentType() = OCTET_STREAM
+        override fun contentType() = mediaType
         override fun contentLength() = blob.size.toLong()
         override fun writeTo(sink: BufferedSink) {
             var offset = 0
@@ -188,8 +195,28 @@ internal class BlossomClient(
     companion object {
         /** Public servers known to accept `application/octet-stream`. Same list and order as iOS. */
         val DEFAULT_SERVERS: List<String> by lazy { blossomDefaultServers() }
+        /** Public servers for unencrypted Place Feed media (e.g. `image/jpeg`). Same list as iOS. */
+        val PUBLIC_MEDIA_SERVERS: List<String> by lazy { blossomDefaultPublicMediaServers() }
+
+        /** Creates a Tor-aware client targeting `bitchat-core`'s public media Blossom server pool. */
+        fun forPublicMedia(
+            contentType: String = "image/jpeg",
+            customServer: String? = null,
+            allowOnion: Boolean = false
+        ): BlossomClient {
+            val targets = blossomResolveUploadTargets(
+                customServerUrl = customServer,
+                pool = BlossomMediaPool.PUBLIC_MEDIA,
+                allowOnion = allowOnion
+            )
+            return BlossomClient(
+                servers = targets.servers,
+                contentType = contentType,
+                isCustomServer = targets.isCustomServer
+            )
+        }
+
         private const val OCTET_STREAM_CONTENT_TYPE = "application/octet-stream"
-        private val OCTET_STREAM = OCTET_STREAM_CONTENT_TYPE.toMediaType()
         private const val MAX_REDIRECTS = 3
         private const val MAX_UPLOAD_RESPONSE_BYTES = 64 * 1024
         private const val UPLOAD_CHUNK_BYTES = 16 * 1024

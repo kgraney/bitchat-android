@@ -91,21 +91,12 @@ class NostrDirectMessageHandler(
     private val seenStore by lazy(seenStoreProvider)
     private val processingOrderMutex = Mutex()
 
-    // Simple event deduplication matching NostrEventDeduplicator capacity.
-    private val processedIds = ArrayDeque<String>()
-    private val seen = HashSet<String>()
-    private val max = com.bitchat.android.util.AppConstants.Nostr.DEFAULT_DEDUP_CAPACITY
+    // Thread-safe LRU event deduplication backed by bitchat-core.
+    private val eventDeduplicator = NostrEventDeduplicator(
+        com.bitchat.android.util.AppConstants.Nostr.DEFAULT_DEDUP_CAPACITY
+    )
 
-    private fun dedupe(id: String): Boolean {
-        if (seen.contains(id)) return true
-        seen.add(id)
-        processedIds.addLast(id)
-        if (processedIds.size > max) {
-            val old = processedIds.removeFirst()
-            seen.remove(old)
-        }
-        return false
-    }
+    private fun dedupe(id: String): Boolean = eventDeduplicator.isDuplicate(id)
 
     fun onGiftWrap(giftWrap: NostrEvent, geohash: String, identity: NostrIdentity) {
         scope.launch {
@@ -115,7 +106,7 @@ class NostrDirectMessageHandler(
                 if (!NostrProtocol.isGiftWrapAddressed(giftWrap, identity.publicKeyHex)) {
                     return@launch
                 }
-                if (seen.contains(giftWrap.id)) return@launch
+                if (eventDeduplicator.contains(giftWrap.id)) return@launch
                 if (!giftWrap.isValidSignature()) {
                     Log.w(TAG, "Dropping gift wrap with invalid outer signature before dedupe")
                     return@launch
@@ -191,7 +182,11 @@ class NostrDirectMessageHandler(
             return
         }
 
-        val convKey = "nostr_${senderPubkey.take(16)}"
+        val convKey = if (geohash.isEmpty()) {
+            "nostr_${senderPubkey.take(16)}"
+        } else {
+            NostrProtocol.geoDmConversationKey(senderPubkey, geohash)
+        }
 
         if (geohash.isEmpty()) {
             handleAccountDm(

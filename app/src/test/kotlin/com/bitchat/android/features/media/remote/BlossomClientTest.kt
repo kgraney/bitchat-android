@@ -172,6 +172,22 @@ class BlossomClientTest {
         assertEquals(0, first.requestCount)
     }
 
+    @Test
+    fun `public media client sends image jpeg content type and resolves public pool`(): Unit = runBlocking {
+        assertTrue(BlossomClient.PUBLIC_MEDIA_SERVERS.contains("https://blossom.primal.net"))
+        first.enqueue(uploaded())
+        val jpegClient = BlossomClient(
+            servers = listOf(first.url("/").toString().removeSuffix("/")),
+            sharedHttpClient = { OkHttpClient() },
+            awaitRoute = { true },
+            validateUrl = { url -> url.toHttpUrlOrNull() },
+            dns = Dns.SYSTEM,
+            contentType = "image/jpeg"
+        )
+        assertEquals(storedUrl, jpegClient.upload(blob, hash) {})
+        assertEquals("image/jpeg", first.takeRequest().headers["Content-Type"])
+    }
+
     private val storedUrl = "https://media.example.com/stored"
 
     private fun uploaded() =
