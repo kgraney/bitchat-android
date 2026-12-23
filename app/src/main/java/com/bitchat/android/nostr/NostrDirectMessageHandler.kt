@@ -72,7 +72,10 @@ class NostrDirectMessageHandler(
         senderNickname: String,
         isMutual: Boolean
     ) -> Unit = { _, _, _ -> },
-    private val decryptionDispatcher: CoroutineDispatcher? = null
+    private val decryptionDispatcher: CoroutineDispatcher? = null,
+    private val localContactIdentity: (noisePublicKey: ByteArray) -> LocalContactIdentity = {
+        LocalContactIdentity.lookup(application, it)
+    }
 ) {
     companion object {
         private const val TAG = "NostrDirectMessageHandler"
@@ -697,7 +700,7 @@ class NostrDirectMessageHandler(
             val existingOwner = favs.findNoiseKey(senderPubkey)
             val targetNoiseForLookup = resolvedNoiseKey ?: control.noisePublicKey
             val existingStoredNpub = targetNoiseForLookup?.let { favs.getFavoriteStatus(it)?.peerNostrPublicKey }
-            val isKnownContact = targetNoiseForLookup != null && favs.getFavoriteStatus(targetNoiseForLookup) != null
+            val localIdentity = targetNoiseForLookup?.let(localContactIdentity)
 
             val admission = com.bitchat.core.nostrEvaluateInboundFavoriteControl(
                 com.bitchat.core.FavoriteControlAdmissionInputFfi(
@@ -711,12 +714,12 @@ class NostrDirectMessageHandler(
                         ?: ByteArray(32),
                     isSenderBlocked = dataManager.isGeohashUserBlocked(senderPubkey) ||
                         privateChatManager.isPeerBlocked(conversationID),
-                    storesLoaded = true,
+                    storesLoaded = localIdentity?.storesLoaded ?: true,
                     existingNpubOwnerNoiseKey = existingOwner,
                     existingStoredNostrPubkeyForTarget = existingStoredNpub,
-                    isLocallyKnownContact = isKnownContact,
-                    pinnedSigningKey = null,
-                    authenticatedNoiseSigningKey = null
+                    isLocallyKnownContact = localIdentity?.isKnown == true,
+                    pinnedSigningKey = localIdentity?.pinnedSigningKey,
+                    authenticatedNoiseSigningKey = localIdentity?.authenticatedSigningKey
                 )
             )
             if (admission !is com.bitchat.core.FavoriteControlAdmissionFfi.Admit) {
@@ -727,7 +730,11 @@ class NostrDirectMessageHandler(
             val noiseKey = admission.noisePublicKey
             val changed = favs.updatePeerFavoritedUs(noiseKey, admission.isFavorite)
             admission.bindNostrNpub?.let { verifiedNpub ->
-                favs.updateNostrPublicKey(noiseKey, verifiedNpub)
+                favs.updateNostrPublicKey(
+                    noiseKey,
+                    verifiedNpub,
+                    authenticatedOverNoise = admission.authenticatedOverNoise
+                )
             }
             if (!changed) return true
             val targetConversationID = ContactDirectory.canonicalConversationId(conversationID)

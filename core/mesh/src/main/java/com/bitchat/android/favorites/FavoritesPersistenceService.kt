@@ -188,8 +188,15 @@ class FavoritesPersistenceService private constructor(
         return null
     }
 
-    /** Update Nostr public key for a peer (indexed by Noise key) */
-    fun updateNostrPublicKey(noisePublicKey: ByteArray, nostrPubkey: String) {
+    /**
+     * Update Nostr public key for a peer (indexed by Noise key). Pass [authenticatedOverNoise] false
+     * for a key learned over Nostr: it then never replaces a different key we already have.
+     */
+    fun updateNostrPublicKey(
+        noisePublicKey: ByteArray,
+        nostrPubkey: String,
+        authenticatedOverNoise: Boolean = true
+    ) {
         if (noisePublicKey.size != 32) return
         val keyHex = ContactIdentityResolver.noiseKeyHex(noisePublicKey)
         val targetHex = ContactIdentityResolver.nostrPubkeyHex(nostrPubkey) ?: return
@@ -201,6 +208,12 @@ class FavoritesPersistenceService private constructor(
                 Log.w(TAG, "Refusing to rebind npub already owned by another Noise key")
                 return@synchronized false
             }
+            val storedHex = getRelationshipLocked(noisePublicKey)?.peerNostrPublicKey
+                ?.let(ContactIdentityResolver::nostrPubkeyHex)
+            if (!authenticatedOverNoise && storedHex != null && !storedHex.equals(targetHex, ignoreCase = true)) {
+                Log.w(TAG, "Refusing to replace a stored npub from an unauthenticated channel")
+                return@synchronized false
+            }
             val nickname = coreStore.get(noisePublicKey)?.peerNickname
                 ?: routeStore.routeForNoiseKey(noisePublicKey)?.peerNickname
                 ?: "Unknown"
@@ -210,7 +223,7 @@ class FavoritesPersistenceService private constructor(
                 nostrPubkeyOrNpub = normalizedNpub,
                 peerNickname = nickname,
                 nowMs = nowMs,
-                authenticatedOverNoise = true
+                authenticatedOverNoise = authenticatedOverNoise
             )
             saveFavoritesLocked()
             true

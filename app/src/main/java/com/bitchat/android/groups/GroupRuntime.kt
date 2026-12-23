@@ -107,6 +107,8 @@ class GroupRuntime private constructor(private val context: Context) {
     }
 
     val groups: StateFlow<List<BitchatGroup>> get() = store.groups
+    /** False until the saved groups have been read. */
+    val isReady: Boolean get() = store.isReady
     val unseenGroupIDs: StateFlow<Set<String>> get() = store.unseenGroupIDs
     val groupAddedAtMs: StateFlow<Map<String, Long>> get() = store.groupAddedAtMs
 

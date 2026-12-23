@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -811,6 +812,62 @@ class NostrDirectMessageHandlerTest {
         )
         verify(nostrTransport, never()).sendDeliveryAckAccount(any(), any(), any())
         verify(nostrTransport, never()).sendDeliveryAckGeohash(any(), any(), any())
+    }
+
+    @Test
+    fun `signed favorite naming the noise key of a peer we met does not bind the sender npub`() {
+        assertEquals(null, npubBoundAfterSignedFavorite(peerIsKnown = true))
+    }
+
+    @Test
+    fun `signed favorite from a stranger binds the sender npub`() {
+        assertNotNull(npubBoundAfterSignedFavorite(peerIsKnown = false))
+    }
+
+    /** A signed favorite control for a Noise key whose owner we met on the mesh, or never met. */
+    private fun npubBoundAfterSignedFavorite(peerIsKnown: Boolean): String? {
+        val app = RuntimeEnvironment.getApplication()
+        val identities = com.bitchat.android.identity.SecureIdentityStateManager(
+            app.getSharedPreferences("identity-${UUID.randomUUID()}", android.content.Context.MODE_PRIVATE),
+            testOnly = true
+        )
+        val favorites = com.bitchat.android.favorites.FavoritesPersistenceService
+        favorites.initializeForTesting(identities)
+        val directory = com.bitchat.android.services.ContactDirectory
+        val previousProvider = directory.identityManagerProvider
+        directory.identityManagerProvider = { identities }
+        try {
+            val noiseKey = ByteArray(32) { 0x66 }
+            if (peerIsKnown) {
+                val resolver = com.bitchat.android.services.ContactIdentityResolver
+                identities.cachePeerFingerprint(resolver.peerIdForNoiseKey(noiseKey), resolver.fingerprintHex(noiseKey))
+            }
+            val sender = NostrIdentity.generate()
+            val recipient = NostrIdentity.generate()
+            val control = requireNotNull(
+                com.bitchat.android.favorites.FavoriteControlMessage.encodeSigned(
+                    nostrPrivateKeyHex = sender.privateKeyHex,
+                    nostrNpub = sender.npub,
+                    noisePublicKey = noiseKey,
+                    signingPublicKey = ByteArray(32) { 0x67 }
+                )
+            )
+            val now = (System.currentTimeMillis() / 1000).toInt()
+            val giftWrap = privateMessageGiftWrap(
+                content = requireNotNull(
+                    NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content = control, messageID = "signed-fav")
+                ),
+                sender = sender,
+                recipient = recipient,
+                rumorCreatedAt = now - 30,
+                giftWrapCreatedAt = now - 5
+            )
+            handlerWithContactNames(state = ChatState(scope).apply { setNickname("recipient") }) { null }
+                .onGiftWrap(giftWrap, "", recipient)
+            return favorites.shared.getFavoriteStatus(noiseKey)?.peerNostrPublicKey
+        } finally {
+            directory.identityManagerProvider = previousProvider
+        }
     }
 
     private fun handlerWithContactNames(
