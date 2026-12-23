@@ -345,6 +345,7 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             override fun onPeerRemoved(peerID: String) {
                 noiseDirectLink.onPeerRemoved(peerID)
                 authenticatedPeerState.clear(peerID)
+                messageHandler.clearDeferredCiphertexts(peerID)
                 try { gossipSyncManager.removeAnnouncementForPeer(peerID) } catch (_: Exception) { }
                 // Remove from mesh graph topology to prevent routing through stale peers
                 try { com.bitchat.android.services.meshgraph.MeshGraphService.getInstance().removePeer(peerID) } catch (_: Exception) { }
@@ -373,8 +374,9 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                     authenticatedSessionToken
                 )
                 noiseDirectLink.onKeyExchangeCompleted(peerID, directRelayAddress, ingressLinkID)
-                // Send announcement after key exchange
+                // Drain early ciphertexts buffered during handshake, then send announcement
                 serviceScope.launch {
+                    messageHandler.drainDeferredCiphertexts(peerID)
                     delay(100)
                     sendAnnouncementToPeer(peerID)
                 }
@@ -518,6 +520,12 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             ): com.bitchat.android.noise.NoiseDecryptionResult? {
                 return securityManager.decryptFromPeer(encryptedData, senderPeerID)
             }
+
+            override fun decryptFromPeerOrFailure(
+                encryptedData: ByteArray,
+                senderPeerID: String
+            ): Pair<com.bitchat.android.noise.NoiseDecryptionResult?, String?> =
+                securityManager.decryptFromPeerOrFailure(encryptedData, senderPeerID)
             
             override fun verifyEd25519Signature(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
                 return encryptionService.verifyEd25519Signature(signature, data, publicKey)
@@ -530,6 +538,12 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             override fun hasNoiseSession(peerID: String): Boolean {
                 return encryptionService.hasEstablishedSession(peerID)
             }
+
+            override fun hasAnyNoiseSession(peerID: String): Boolean =
+                encryptionService.hasAnySession(peerID)
+
+            override fun isAwaitingResponderHandshakeCompletion(peerID: String): Boolean =
+                encryptionService.isAwaitingResponderHandshakeCompletion(peerID)
 
             override fun hasOtherTransportNoiseSession(peerID: String): Boolean =
                 TransportBridgeService.hasOtherTransportSession("BLE", peerID)

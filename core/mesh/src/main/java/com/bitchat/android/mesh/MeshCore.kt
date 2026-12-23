@@ -299,6 +299,7 @@ class MeshCore(
             override fun onPeerRemoved(peerID: String) {
                 directPeers.remove(peerID)
                 authenticatedPeerState.clear(peerID)
+                messageHandler.clearDeferredCiphertexts(peerID)
                 try { gossipSyncManager.removeAnnouncementForPeer(peerID) } catch (_: Exception) { }
                 try { encryptionService.removePeer(peerID) } catch (_: Exception) { }
                 try { peerManager.refreshPeerList() } catch (_: Exception) { }
@@ -319,6 +320,7 @@ class MeshCore(
                     authenticatedSessionToken
                 )
                 scope.launch {
+                    messageHandler.drainDeferredCiphertexts(peerID)
                     delay(100)
                     sendAnnouncementToPeer(peerID)
                 }
@@ -452,6 +454,12 @@ class MeshCore(
                 return securityManager.decryptFromPeer(encryptedData, senderPeerID)
             }
 
+            override fun decryptFromPeerOrFailure(
+                encryptedData: ByteArray,
+                senderPeerID: String
+            ): Pair<com.bitchat.android.noise.NoiseDecryptionResult?, String?> =
+                securityManager.decryptFromPeerOrFailure(encryptedData, senderPeerID)
+
             override fun verifyEd25519Signature(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
                 return encryptionService.verifyEd25519Signature(signature, data, publicKey)
             }
@@ -462,6 +470,12 @@ class MeshCore(
             override fun hasNoiseSession(peerID: String): Boolean {
                 return encryptionService.hasEstablishedSession(peerID)
             }
+
+            override fun hasAnyNoiseSession(peerID: String): Boolean =
+                encryptionService.hasAnySession(peerID)
+
+            override fun isAwaitingResponderHandshakeCompletion(peerID: String): Boolean =
+                encryptionService.isAwaitingResponderHandshakeCompletion(peerID)
 
             override fun hasOtherTransportNoiseSession(peerID: String): Boolean =
                 TransportBridgeService.hasOtherTransportSession(transport.id, peerID)

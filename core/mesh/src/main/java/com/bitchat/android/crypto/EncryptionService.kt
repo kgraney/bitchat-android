@@ -187,6 +187,11 @@ open class EncryptionService(private val context: Context) {
         return noiseService.decryptWithSession(data, peerID)
             ?: throw Exception("Failed generation-bound decryption from $peerID")
     }
+
+    fun decryptWithSessionOrFailure(
+        data: ByteArray,
+        peerID: String
+    ): Pair<NoiseDecryptionResult?, String?> = noiseService.decryptWithSessionOrFailure(data, peerID)
     
     // MARK: - Noise Protocol Interface
     
@@ -196,6 +201,11 @@ open class EncryptionService(private val context: Context) {
     fun hasEstablishedSession(peerID: String): Boolean {
         return noiseService.hasEstablishedSession(peerID)
     }
+
+    fun hasAnySession(peerID: String): Boolean = noiseService.hasAnySession(peerID)
+
+    fun isAwaitingResponderHandshakeCompletion(peerID: String): Boolean =
+        noiseService.isAwaitingResponderHandshakeCompletion(peerID)
     
     /**
      * Get session state for a peer (for UI state display)

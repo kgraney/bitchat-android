@@ -14,7 +14,10 @@ import com.bitchat.android.util.toHexString
 import com.bitchat.android.features.voice.LiveVoiceManager
 import com.bitchat.android.features.voice.LiveVoiceScope
 import com.bitchat.android.features.voice.VoiceBurstPacket
+import com.bitchat.core.EarlyCiphertextBuffer
 import com.bitchat.core.IncomingFileValidationResult
+import com.bitchat.core.NoiseDecryptFailureAction
+import com.bitchat.core.cryptoClassifyNoiseDecryptFailure
 import com.bitchat.core.protocolIsFileTransferSelfEcho
 import com.bitchat.core.protocolPlanIncomingFileDelivery
 import kotlinx.coroutines.*
@@ -35,7 +38,6 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
     companion object {
         private const val TAG = "MessageHandler"
         private const val ANNOUNCE_CLOCK_SKEW_TOLERANCE_MS = 10 * 60 * 1000L
-        private const val MAX_CONSECUTIVE_DECRYPT_FAILURES = 3
     }
 
     // Delegate for callbacks
@@ -50,9 +52,9 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
     // Coroutines
     private val handlerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // Consecutive decrypt failures per verified peer; repeated failures mean the established
-    // session is stale (peer re-handshaked elsewhere).
-    private val consecutiveDecryptFailures = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    // Bounded early-ciphertext buffer from bitchat-core (4/peer, 32 global, 10 s TTL) for
+    // Noise transport frames that race slightly ahead of responder Message 3 completion.
+    private val earlyCiphertextBuffer = EarlyCiphertextBuffer()
 
     /**
      * Handle Noise encrypted transport message - SIMPLIFIED iOS-compatible version
@@ -61,7 +63,10 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
      * Returns false when the payload could not be decrypted, so callers can treat the
      * packet as not liveness-proving (no lastSeen refresh, no relay).
      */
-    suspend fun handleNoiseEncrypted(routed: RoutedPacket): Boolean {
+    suspend fun handleNoiseEncrypted(
+        routed: RoutedPacket,
+        isDeferredRetry: Boolean = false
+    ): Boolean {
         val packet = routed.packet
         val peerID = routed.peerID ?: "unknown"
 
@@ -75,14 +80,29 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         }
 
         try {
-            // Decrypt the message using the Noise service
-            val decryption = delegate?.decryptFromPeer(packet.payload, peerID)
+            // Decrypt the message using the Noise service (typed failure when available, falling back
+            // to decryptFromPeer for minimal test delegates).
+            val typedOutcome = delegate?.decryptFromPeerOrFailure(packet.payload, peerID)
+            val (decryption, errorKind) = if (typedOutcome != null) {
+                typedOutcome
+            } else {
+                val legacy = delegate?.decryptFromPeer(packet.payload, peerID)
+                if (legacy != null) {
+                    legacy to null
+                } else {
+                    val fallbackErr = if (delegate?.hasNoiseSession(peerID) == true) {
+                        "DecryptionFailed"
+                    } else {
+                        "SessionNotFound"
+                    }
+                    null to fallbackErr
+                }
+            }
             if (decryption == null) {
-                Log.w(TAG, "Failed to decrypt Noise message from $peerID - may need handshake")
-                registerDecryptFailure(peerID, packet)
+                Log.w(TAG, "Failed to decrypt Noise message from $peerID ($errorKind)")
+                registerDecryptFailure(peerID, packet, errorKind ?: "DecryptionFailed", isDeferredRetry)
                 return false
             }
-            consecutiveDecryptFailures.remove(peerID)
             val decryptedData = decryption.plaintext
 
             if (decryptedData.isEmpty()) {
@@ -253,21 +273,21 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
     }
 
     /**
-     * Handle a decrypt failure from a verified peer. Only packets from verified peers — and with
-     * a valid Ed25519 signature whenever one is attached — may mutate Noise session state, so
-     * unauthenticated or spoofed NOISE_ENCRYPTED frames cannot allocate handshakes or reset an
-     * established session. Relayed/bridged frames (TTL < max) are also ignored when another local
-     * transport already holds an established Noise session with [peerID].
-     *
-     * Without a session, the peer still holds one we lost, for example after a restart or a
-     * handshake whose reply never arrived. Start a handshake, as iOS does; the session manager
-     * ignores the request while one is already in progress.
-     *
-     * With an established session, repeated failures mean our keys are stale, so destroy the
-     * session and start a fresh handshake; the peer's side will finish via the responder-candidate
-     * path and evict its own stale session.
+     * Handle a decrypt failure from a verified peer using shared `bitchat-core` policy
+     * (`cryptoClassifyNoiseDecryptFailure`, formally proven in Kani):
+     * - Forged, corrupted, or replayed ciphertexts against an established session are strictly
+     *   `DropOnly` (eliminating unauthenticated session-teardown DoS).
+     * - Early ciphertexts arriving while a responder handshake is awaiting Message 3 are buffered
+     *   in [earlyCiphertextBuffer] and replayed when [drainDeferredCiphertexts] runs.
+     * - Missing sessions for verified peers initiate a handshake; expired/exhausted sessions reset
+     *   and re-handshake.
      */
-    private fun registerDecryptFailure(peerID: String, packet: BitchatPacket) {
+    private fun registerDecryptFailure(
+        peerID: String,
+        packet: BitchatPacket,
+        errorKind: String,
+        isDeferredRetry: Boolean
+    ) {
         if (peerID == "unknown" || peerID == myPeerID) return
         val peerInfo = delegate?.getPeerInfo(peerID)
         if (peerInfo == null || !peerInfo.isVerifiedNickname) return
@@ -285,25 +305,77 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         ) {
             return
         }
-        if (delegate?.hasNoiseSession(peerID) != true) {
-            try { delegate?.initiateNoiseHandshake(peerID) } catch (e: Exception) {
-                Log.w(TAG, "Failed to initiate handshake with $peerID: ${e.message}")
+        val awaitingResponder = delegate?.isAwaitingResponderHandshakeCompletion(peerID) == true
+        val hasAnySession =
+            (delegate?.hasAnyNoiseSession(peerID) == true) || (delegate?.hasNoiseSession(peerID) == true)
+        when (
+            cryptoClassifyNoiseDecryptFailure(
+                errorKind = errorKind,
+                awaitingResponderCompletion = awaitingResponder,
+                isDeferredRetry = isDeferredRetry,
+                hasAnySession = hasAnySession
+            )
+        ) {
+            NoiseDecryptFailureAction.DROP_ONLY -> Unit
+            NoiseDecryptFailureAction.DEFER_EARLY_CIPHERTEXT -> {
+                val nowMs = clockMs().coerceAtLeast(0L).toULong()
+                earlyCiphertextBuffer.defer(
+                    peerId = peerID,
+                    packetTimestampMs = packet.timestamp,
+                    payload = packet.payload,
+                    nowMs = nowMs
+                )
             }
-            return
+            NoiseDecryptFailureAction.INITIATE_HANDSHAKE -> {
+                try {
+                    delegate?.initiateNoiseHandshake(peerID)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to initiate handshake with $peerID: ${e.message}")
+                }
+            }
+            NoiseDecryptFailureAction.CLEAR_SESSION_AND_REHANDSHAKE -> {
+                Log.w(TAG, "Noise session with $peerID expired/exhausted ($errorKind); resetting and re-handshaking")
+                try {
+                    delegate?.removeNoiseSession(peerID)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to reset Noise session for $peerID: ${e.message}")
+                }
+                try {
+                    delegate?.initiateNoiseHandshake(peerID)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to re-initiate handshake with $peerID: ${e.message}")
+                }
+            }
         }
-        val failures = (consecutiveDecryptFailures[peerID] ?: 0) + 1
-        if (failures >= MAX_CONSECUTIVE_DECRYPT_FAILURES) {
-            consecutiveDecryptFailures.remove(peerID)
-            Log.w(TAG, "Noise session with $peerID stale after $failures decrypt failures; resetting and re-handshaking")
-            try { delegate?.removeNoiseSession(peerID) } catch (e: Exception) {
-                Log.w(TAG, "Failed to reset Noise session for $peerID: ${e.message}")
-            }
-            try { delegate?.initiateNoiseHandshake(peerID) } catch (e: Exception) {
-                Log.w(TAG, "Failed to re-initiate handshake with $peerID: ${e.message}")
-            }
-        } else {
-            consecutiveDecryptFailures[peerID] = failures
+    }
+
+    /**
+     * Drains and replays early ciphertexts buffered for [peerID] once its Noise handshake completes.
+     */
+    suspend fun drainDeferredCiphertexts(peerID: String) {
+        val nowMs = clockMs().coerceAtLeast(0L).toULong()
+        val deferred = earlyCiphertextBuffer.drainForPeer(peerID, nowMs)
+        if (deferred.isEmpty()) return
+        val senderBytes = hexStringToByteArray(peerID)
+        val recipientBytes = hexStringToByteArray(myPeerID)
+        for (item in deferred) {
+            val packet = BitchatPacket(
+                version = 1u,
+                type = MessageType.NOISE_ENCRYPTED.value,
+                senderID = senderBytes,
+                recipientID = recipientBytes,
+                timestamp = item.packetTimestampMs,
+                payload = item.payload,
+                signature = null,
+                ttl = com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS
+            )
+            handleNoiseEncrypted(RoutedPacket(packet, peerID), isDeferredRetry = true)
         }
+    }
+
+    /** Clears any buffered early ciphertexts when [peerID] disconnects or resets. */
+    fun clearDeferredCiphertexts(peerID: String) {
+        earlyCiphertextBuffer.clearPeer(peerID)
     }
 
     /** Returns false for packets that must be neither stored, relayed nor counted as liveness. */
@@ -838,6 +910,7 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
      * Shutdown the handler
      */
     fun shutdown() {
+        earlyCiphertextBuffer.clear()
         handlerScope.cancel()
     }
 
@@ -944,11 +1017,17 @@ interface MessageHandlerDelegate {
         encryptedData: ByteArray,
         senderPeerID: String
     ): com.bitchat.android.noise.NoiseDecryptionResult?
+    fun decryptFromPeerOrFailure(
+        encryptedData: ByteArray,
+        senderPeerID: String
+    ): Pair<com.bitchat.android.noise.NoiseDecryptionResult?, String?>? = null
     fun verifyEd25519Signature(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean
     fun getAuthenticatedSigningKey(noisePublicKey: ByteArray): ByteArray? = null
     
     // Noise protocol operations
     fun hasNoiseSession(peerID: String): Boolean
+    fun hasAnyNoiseSession(peerID: String): Boolean = hasNoiseSession(peerID)
+    fun isAwaitingResponderHandshakeCompletion(peerID: String): Boolean = false
     fun hasOtherTransportNoiseSession(peerID: String): Boolean = false
     fun initiateNoiseHandshake(peerID: String)
     fun removeNoiseSession(peerID: String) {}

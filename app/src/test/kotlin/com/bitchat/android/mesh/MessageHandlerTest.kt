@@ -525,17 +525,29 @@ class MessageHandlerTest {
     }
 
     @Test
-    fun `repeated decrypt failures reset stale session and re-handshake`() = runBlocking {
+    fun `forged or corrupt decrypt failures never tear down an established session`() = runBlocking {
         whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
-        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(null)
+        whenever(delegate.decryptFromPeerOrFailure(any(), eq(peerID))).thenReturn(null to "DecryptionFailed")
         whenever(delegate.hasNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.hasAnyNoiseSession(peerID)).thenReturn(true)
         val packet = encryptedPacket()
 
-        repeat(2) {
+        // Even sustained forged/replayed decrypt failures against an established session are
+        // strictly DropOnly (verified by bitchat-core Kani proof), eliminating teardown DoS.
+        repeat(10) {
             assertFalse(handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link")))
         }
         verify(delegate, never()).removeNoiseSession(any())
         verify(delegate, never()).initiateNoiseHandshake(any())
+    }
+
+    @Test
+    fun `expired or exhausted session errors reset session and re-handshake`() = runBlocking {
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
+        whenever(delegate.hasNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.hasAnyNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.decryptFromPeerOrFailure(any(), eq(peerID))).thenReturn(null to "SessionExpired")
+        val packet = encryptedPacket()
 
         assertFalse(handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link")))
         verify(delegate).removeNoiseSession(peerID)
@@ -543,24 +555,32 @@ class MessageHandlerTest {
     }
 
     @Test
-    fun `successful decrypt resets the failure counter`() = runBlocking {
+    fun `early ciphertext arriving during responder handshake is buffered and drained after auth`() = runBlocking {
+        val nowMs = 1_700_000_000_000L
+        handler.clockMs = { nowMs }
+        val earlyPayload = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val ackPlaintext = NoisePayload(NoisePayloadType.DELIVERED, "early-msg-1".toByteArray()).encode()
+
         whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
-        whenever(delegate.hasNoiseSession(peerID)).thenReturn(true)
-        val plaintext = NoisePayload(NoisePayloadType.DELIVERED, "id-1".toByteArray()).encode()
-        whenever(delegate.decryptFromPeer(any(), eq(peerID)))
-            .thenReturn(null)
-            .thenReturn(null)
-            .thenReturn(NoiseDecryptionResult(plaintext, authenticatedSession))
-            .thenReturn(null)
-            .thenReturn(null)
-        val packet = encryptedPacket()
+        whenever(delegate.hasNoiseSession(peerID)).thenReturn(false)
+        whenever(delegate.hasAnyNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.isAwaitingResponderHandshakeCompletion(peerID)).thenReturn(true)
+        whenever(delegate.decryptFromPeerOrFailure(eq(earlyPayload), eq(peerID)))
+            .thenReturn(null to "NotEstablished")
 
-        repeat(5) {
-            handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link"))
-        }
-
-        verify(delegate, never()).removeNoiseSession(any())
+        val packet = encryptedPacket().copy(payload = earlyPayload)
+        assertFalse(handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link")))
         verify(delegate, never()).initiateNoiseHandshake(any())
+        verify(delegate, never()).onDeliveryAckReceived(any(), any())
+
+        // Once handshake completes, draining the early-ciphertext buffer decrypts and delivers it.
+        whenever(delegate.hasNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.isAwaitingResponderHandshakeCompletion(peerID)).thenReturn(false)
+        whenever(delegate.decryptFromPeerOrFailure(eq(earlyPayload), eq(peerID)))
+            .thenReturn(NoiseDecryptionResult(ackPlaintext, authenticatedSession) to null)
+
+        handler.drainDeferredCiphertexts(peerID)
+        verify(delegate).onDeliveryAckReceived("early-msg-1", peerID)
     }
 
     @Test

@@ -93,6 +93,10 @@ class NoiseSession(
     fun getLastHandshakeActivityMs(): Long? = lastHandshakeActivityMs
 
     internal fun getHandshakeMessage1(): ByteArray? = handshakeMessage1?.clone()
+
+    internal fun updateViewState(newState: NoiseSessionState) {
+        state = newState
+    }
     
     init {
         try {

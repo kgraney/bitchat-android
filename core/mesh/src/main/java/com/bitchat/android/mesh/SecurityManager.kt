@@ -224,12 +224,18 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
     /**
      * Decrypt payload from specific peer
      */
-    fun decryptFromPeer(encryptedData: ByteArray, senderPeerID: String): NoiseDecryptionResult? {
+    fun decryptFromPeer(encryptedData: ByteArray, senderPeerID: String): NoiseDecryptionResult? =
+        decryptFromPeerOrFailure(encryptedData, senderPeerID).first
+
+    fun decryptFromPeerOrFailure(
+        encryptedData: ByteArray,
+        senderPeerID: String
+    ): Pair<NoiseDecryptionResult?, String?> {
         return try {
-            encryptionService.decryptWithSession(encryptedData, senderPeerID)
+            encryptionService.decryptWithSessionOrFailure(encryptedData, senderPeerID)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to decrypt from $senderPeerID: ${e.message}")
-            null
+            null to com.bitchat.android.noise.noiseDecryptErrorKind(e)
         }
     }
     

@@ -257,6 +257,17 @@ class NoiseEncryptionService(private val context: Context) {
     fun hasEstablishedSession(peerID: String): Boolean {
         return sessionManager.hasEstablishedSession(peerID)
     }
+
+    /**
+     * Check if any session (handshaking, established, or candidate) exists for a peer.
+     */
+    fun hasAnySession(peerID: String): Boolean = sessionManager.hasAnySession(peerID)
+
+    /**
+     * True when a responder handshake for [peerID] is waiting for Message 3.
+     */
+    fun isAwaitingResponderHandshakeCompletion(peerID: String): Boolean =
+        sessionManager.isAwaitingResponderHandshakeCompletion(peerID)
     
     /**
      * Get session state for a peer (for UI state display)
@@ -310,11 +321,17 @@ class NoiseEncryptionService(private val context: Context) {
     }
 
     fun decryptWithSession(encryptedData: ByteArray, peerID: String): NoiseDecryptionResult? =
+        decryptWithSessionOrFailure(encryptedData, peerID).first
+
+    fun decryptWithSessionOrFailure(
+        encryptedData: ByteArray,
+        peerID: String
+    ): Pair<NoiseDecryptionResult?, String?> =
         try {
-            sessionManager.decryptWithSession(encryptedData, peerID)
+            sessionManager.decryptWithSession(encryptedData, peerID) to null
         } catch (e: Exception) {
             Log.e(TAG, "Failed generation-bound decryption from $peerID: ${e.message}")
-            null
+            null to noiseDecryptErrorKind(e)
         }
     
     // MARK: - Peer Management
