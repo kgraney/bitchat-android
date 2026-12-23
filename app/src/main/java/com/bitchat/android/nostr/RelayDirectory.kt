@@ -37,8 +37,12 @@ object RelayDirectory {
     private const val DOWNLOADED_FILE = "nostr_relays_latest.csv"
     private const val PREFS_NAME = "relay_directory_prefs"
     private const val KEY_LAST_UPDATE_MS = "last_update_ms"
+    private const val HELD_FILE = "nostr_relays_held.csv"
+    private const val KEY_HELD_SINCE_MS = "held_since_ms"
     internal const val MAX_CSV_BYTES = 512 * 1024
     private val ONE_DAY_MS = TimeUnit.DAYS.toMillis(1)
+    /** How long a list that shares too little with ours must stay published before we adopt it. */
+    internal val HOLD_PERIOD_MS = TimeUnit.DAYS.toMillis(3)
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient: OkHttpClient
@@ -203,11 +207,25 @@ object RelayDirectory {
                 return false
             }
             val baseline = synchronized(relaysLock) { relays.toList() }
-            val parsed = validateRemoteCsv(csvBytes, baseline)
-            if (parsed.isNullOrEmpty()) {
-                Log.w(TAG, "Downloaded relay CSV failed strict anti-eclipse validation; keeping current list")
-                tmpFile.delete()
-                return false
+            val decision = decideRemoteCsv(
+                csvBytes = csvBytes,
+                trusted = listOf(baseline, bundledRelays(application)),
+                held = loadHeldList(application),
+                nowMs = System.currentTimeMillis()
+            )
+            val parsed = when (decision) {
+                is RemoteDecision.Accept -> decision.relays
+                is RemoteDecision.Hold -> {
+                    Log.w(TAG, "Downloaded relay CSV differs too much from the current list; holding it")
+                    saveHeldList(application, csvBytes, decision.sinceMs)
+                    tmpFile.delete()
+                    return false
+                }
+                RemoteDecision.Reject -> {
+                    Log.w(TAG, "Downloaded relay CSV failed strict validation; keeping current list")
+                    tmpFile.delete()
+                    return false
+                }
             }
 
             val dest = getDownloadedFile(application)
@@ -234,7 +252,11 @@ object RelayDirectory {
                 relays.addAll(parsed)
             }
 
-            getPrefs(application).edit().putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
+            File(application.filesDir, HELD_FILE).delete()
+            getPrefs(application).edit()
+                .putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis())
+                .remove(KEY_HELD_SINCE_MS)
+                .apply()
 
             Log.i(TAG, "✅ Using downloaded relay list (${dest.absolutePath}), entries=$entries, sha256=$hash, updatedAtMs=${getPrefs(application).getLong(KEY_LAST_UPDATE_MS, 0L)}")
             notifyRefreshed()
@@ -364,6 +386,74 @@ object RelayDirectory {
             Log.w(TAG, "Rejected remote relay directory CSV: $e")
             null
         }
+    }
+
+    /** A downloaded list waiting out [HOLD_PERIOD_MS], first seen at [sinceMs]. */
+    internal data class HeldList(val relays: List<RelayInfo>, val sinceMs: Long)
+
+    internal sealed interface RemoteDecision {
+        data class Accept(val relays: List<RelayInfo>) : RemoteDecision
+        data class Hold(val sinceMs: Long) : RemoteDecision
+        data object Reject : RemoteDecision
+    }
+
+    /**
+     * Relays come and go fast enough that a list a few weeks old fails the 50% anti-eclipse
+     * retention against today's, and then against every later one. So a valid list that only fails
+     * retention is held, and adopted once lists continuous with it were published for
+     * [HOLD_PERIOD_MS]. A hijacked list would have to stay up unnoticed that long, while a sudden
+     * swap still changes nothing.
+     */
+    internal fun decideRemoteCsv(
+        csvBytes: ByteArray,
+        trusted: List<List<RelayInfo>>,
+        held: HeldList?,
+        nowMs: Long
+    ): RemoteDecision {
+        val baselines = trusted.filter { it.isNotEmpty() }
+        val relays = validateRemoteCsv(csvBytes, emptyList()) ?: return RemoteDecision.Reject
+        if (baselines.isEmpty() || baselines.any { validateRemoteCsv(csvBytes, it) != null }) {
+            return RemoteDecision.Accept(relays)
+        }
+        // A start in the future means the clock was set back, so the wait begins again.
+        val since = held
+            ?.takeIf { it.sinceMs <= nowMs && it.relays.isNotEmpty() }
+            ?.takeIf { validateRemoteCsv(csvBytes, it.relays) != null }
+            ?.sinceMs
+            ?: return RemoteDecision.Hold(nowMs)
+        return if (nowMs - since >= HOLD_PERIOD_MS) {
+            RemoteDecision.Accept(relays)
+        } else {
+            RemoteDecision.Hold(since)
+        }
+    }
+
+    private fun bundledRelays(application: Application): List<RelayInfo> = try {
+        parseCsv(application.assets.open(ASSET_FILE))
+    } catch (_: java.io.IOException) {
+        emptyList()
+    }
+
+    private fun loadHeldList(application: Application): HeldList? {
+        val sinceMs = getPrefs(application).getLong(KEY_HELD_SINCE_MS, -1L)
+        val file = File(application.filesDir, HELD_FILE)
+        if (sinceMs < 0 || !file.exists()) return null
+        return try {
+            HeldList(parseCsv(FileInputStream(file)), sinceMs)
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
+
+    private fun saveHeldList(application: Application, csvBytes: ByteArray, sinceMs: Long) {
+        // Forget an earlier start first, so that a crash never pairs it with a list that does not
+        // continue the one it was recorded for.
+        val prefs = getPrefs(application)
+        if (prefs.getLong(KEY_HELD_SINCE_MS, -1L) != sinceMs) {
+            prefs.edit().remove(KEY_HELD_SINCE_MS).commit()
+        }
+        File(application.filesDir, HELD_FILE).writeBytes(csvBytes)
+        prefs.edit().putLong(KEY_HELD_SINCE_MS, sinceMs).apply()
     }
 
     private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {

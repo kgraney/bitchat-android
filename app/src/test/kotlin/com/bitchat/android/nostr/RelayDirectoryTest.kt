@@ -73,4 +73,68 @@ class RelayDirectoryTest {
         val updated = RelayDirectory.validateRemoteCsv(validUpdateCsv.toByteArray(), baseline)!!
         assertEquals(60, updated.size)
     }
+
+    @Test
+    fun decideRemoteCsv_acceptsAListContinuousWithEitherTrustedList() {
+        val stale = relays(1..60)
+        val bundled = relays(101..160)
+
+        val decision = RelayDirectory.decideRemoteCsv(csv(121..180), listOf(stale, bundled), null, NOW)
+
+        assertEquals(RelayDirectory.RemoteDecision.Accept(relays(121..180)), decision)
+    }
+
+    @Test
+    fun decideRemoteCsv_adoptsADiscontinuousListOnlyAfterItStayedPublished() {
+        val trusted = listOf(relays(1..60))
+        val first = RelayDirectory.decideRemoteCsv(csv(101..160), trusted, null, NOW)
+        assertEquals(RelayDirectory.RemoteDecision.Hold(NOW), first)
+
+        // The list keeps drifting while it is held, and the wait goes on
+        val held = RelayDirectory.HeldList(relays(101..160), NOW)
+        val almost = NOW + RelayDirectory.HOLD_PERIOD_MS - 1
+        assertEquals(
+            RelayDirectory.RemoteDecision.Hold(NOW),
+            RelayDirectory.decideRemoteCsv(csv(111..170), trusted, held, almost)
+        )
+        assertEquals(
+            RelayDirectory.RemoteDecision.Accept(relays(111..170)),
+            RelayDirectory.decideRemoteCsv(csv(111..170), trusted, held, almost + 1)
+        )
+    }
+
+    @Test
+    fun decideRemoteCsv_restartsTheWaitForAnotherListOrAClockSetBack() {
+        val trusted = listOf(relays(1..60))
+        val held = RelayDirectory.HeldList(relays(101..160), NOW)
+        val later = NOW + 2 * RelayDirectory.HOLD_PERIOD_MS
+
+        assertEquals(
+            RelayDirectory.RemoteDecision.Hold(later),
+            RelayDirectory.decideRemoteCsv(csv(201..260), trusted, held, later)
+        )
+        assertEquals(
+            RelayDirectory.RemoteDecision.Hold(NOW - 1),
+            RelayDirectory.decideRemoteCsv(csv(101..160), trusted, held, NOW - 1)
+        )
+    }
+
+    @Test
+    fun decideRemoteCsv_neverHoldsAnInvalidList() {
+        val held = RelayDirectory.HeldList(relays(1..60), 0L)
+        assertEquals(
+            RelayDirectory.RemoteDecision.Reject,
+            RelayDirectory.decideRemoteCsv(csv(1..49), listOf(relays(101..160)), held, NOW)
+        )
+    }
+
+    private fun csv(ids: IntRange): ByteArray =
+        ("Relay URL,Latitude,Longitude\n" +
+            ids.joinToString("\n") { "relay-$it.example.com,37.77,-122.41" }).toByteArray()
+
+    private fun relays(ids: IntRange) = RelayDirectory.validateRemoteCsv(csv(ids), emptyList())!!
+
+    private companion object {
+        const val NOW = 1_700_000_000_000L
+    }
 }
