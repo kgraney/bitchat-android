@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Maintains an internal graph of the mesh based on gossip, backed by shared Rust
  * `bitchat-core` (`MeshTopologyGraph`, formally verified with TLA+/TLC and Kani).
  *
- * Uses `MeshTopologyGraph.withDefaults()` (60 s entry TTL, 30 s route-failure cooldown,
+ * Uses `MeshTopologyGraph.withDefaults()` (60 s entry TTL, 60 s route-failure cooldown,
  * v2-capability tracking, and 4-hop source-route origination gates per `SOURCE_ROUTING.md` §8).
  */
 class MeshGraphService private constructor() {
@@ -116,7 +116,7 @@ class MeshGraphService private constructor() {
         coreGraph.isV2Capable(bytes, nowMsU64())
     }
 
-    /** Record a route failure so source-route origination backs off to flooding for 30 s. */
+    /** Record a route failure so source-route origination backs off to flooding for 60 s. */
     fun recordRouteFailure(fromPeerID: String, toPeerID: String) {
         synchronized(this) {
             coreGraph.recordRouteFailure(

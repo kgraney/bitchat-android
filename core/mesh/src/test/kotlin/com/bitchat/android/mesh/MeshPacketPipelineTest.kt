@@ -220,7 +220,7 @@ class MeshPacketPipelineTest {
     }
 
     @Test
-    fun `MeshGraphService enforces v2 capability gating, 60s TTL, and 30s route-failure cooldown`() {
+    fun `MeshGraphService enforces v2 capability gating, 60s TTL, and 60s route-failure cooldown`() {
         MeshGraphService.resetForTesting()
         try {
             var nowMs = 10_000L
@@ -266,10 +266,19 @@ class MeshPacketPipelineTest {
             val fragment = packet.copy(type = MessageType.FRAGMENT.value)
             assertNull(RoutePlanner.planSourceRouteForPacket(fragment, local, listOf(relay)))
 
-            // 30s route-failure cooldown temporarily suppresses source routing, then recovers.
+            // 60s route-failure cooldown temporarily suppresses source routing, then recovers.
             graph.recordRouteFailure(local, dest)
             assertTrue(graph.hasRecentRouteFailure(local, dest))
             assertNull(RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay)))
+
+            nowMs += 30_000L
+            assertTrue(graph.hasRecentRouteFailure(local, dest))
+            assertNull(RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay)))
+
+            // Refresh topology claims before crossing the 60s route-failure cooldown boundary.
+            graph.updateLocalNeighbors(local, "Local", listOf(relay))
+            graph.updateFromAnnouncement(relay, "Relay", listOf(local, dest), 300uL, hasCapabilitiesTlv = true)
+            graph.updateFromAnnouncement(dest, "Dest", listOf(relay), 300uL, hasCapabilitiesTlv = true)
 
             nowMs += 30_000L
             assertFalse(graph.hasRecentRouteFailure(local, dest))
