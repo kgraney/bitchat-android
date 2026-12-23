@@ -19,6 +19,7 @@ import com.bitchat.android.util.RtlBidiHelper
 import com.bitchat.android.ui.theme.PaperPalette
 import com.bitchat.android.ui.theme.ChatVisualTokens
 import com.bitchat.android.ui.theme.colorForPeer
+import com.bitchat.core.protocolIsUnannouncedNickname
 import java.text.SimpleDateFormat
 import java.text.Normalizer
 import java.util.*
@@ -376,10 +377,8 @@ internal fun colorForMention(
  * may append a `#abcd` disambiguator, which does not turn it into an announced name. Names such as
  * `anon1234`, `anonymous`, and `anonracer` are real announced usernames.
  */
-internal fun isUnannouncedNickname(displayName: String): Boolean {
-    val base = splitSuffix(displayName.trim()).first
-    return base.equals("anon", ignoreCase = true)
-}
+internal fun isUnannouncedNickname(displayName: String): Boolean =
+    protocolIsUnannouncedNickname(displayName)
 
 /**
  * iOS-style content formatting with proper hashtag and mention handling.
