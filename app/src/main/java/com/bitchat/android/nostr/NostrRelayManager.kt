@@ -7,10 +7,12 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import com.bitchat.android.geohash.LiveLocationPrivacyGate
 import com.bitchat.android.net.ArtiTorManager
+import com.bitchat.core.PendingGiftWrapTracker
 import com.bitchat.core.RelayEventAdmissionFfi
 import com.bitchat.core.RelayInboundAdmissionGate
 import com.bitchat.core.nostrClosedShouldKeepSubscription
 import com.bitchat.core.nostrDefaultDmRelays
+import com.bitchat.core.nostrEffectiveReconnectDelayMs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,8 +62,8 @@ class NostrRelayManager internal constructor(
         // spinning at INITIAL_BACKOFF_INTERVAL_MS (1s) forever through Tor.
         private const val STABLE_CONNECTION_RESET_MS = 30_000L
         // When the app is in the background and at least one other relay is already healthy,
-        // throttle persistently failing relays so dead endpoints stop waking Tor/TLS every 5m.
-        private const val BACKGROUND_DEAD_RELAY_BACKOFF_MS = 15 * 60_000L
+        // nostrEffectiveReconnectDelayMs throttles persistently failing relays (>= 4 attempts)
+        // to at least 15m so dead endpoints stop waking Tor/TLS every 5m.
         private const val BACKGROUND_DEAD_RELAY_MIN_ATTEMPTS = 4
         private const val PUBLISH_CONFIRMATION_TIMEOUT_MS = 10_000L
         private const val MAX_DIRECT_MESSAGE_EXTRA_RELAYS = 32
@@ -89,34 +91,27 @@ class NostrRelayManager internal constructor(
         
         // Reconnect backoff lives in RelayReconnectPolicy.
 
-        // Track gift-wraps we initiated for logging (bounded so unacknowledged/timed-out publishes
-        // can never leak memory and cleared on panic wipe).
+        // Track gift-wraps we initiated for logging (bounded FIFO/LRU via bitchat-core so
+        // unacknowledged/timed-out publishes can never leak memory and cleared on panic wipe).
         internal const val MAX_PENDING_GIFT_WRAP_IDS = 2_048
-        private val pendingGiftWrapIDs = LinkedHashSet<String>()
+        private val pendingGiftWraps = PendingGiftWrapTracker(
+            capacity = MAX_PENDING_GIFT_WRAP_IDS.toUInt(),
+            refreshOnDuplicate = true
+        )
 
         fun registerPendingGiftWrap(id: String) {
-            synchronized(pendingGiftWrapIDs) {
-                pendingGiftWrapIDs.remove(id)
-                if (pendingGiftWrapIDs.size >= MAX_PENDING_GIFT_WRAP_IDS) {
-                    val iterator = pendingGiftWrapIDs.iterator()
-                    if (iterator.hasNext()) {
-                        iterator.next()
-                        iterator.remove()
-                    }
-                }
-                pendingGiftWrapIDs.add(id)
-            }
+            pendingGiftWraps.register(id)
         }
 
         internal fun consumePendingGiftWrap(id: String): Boolean =
-            synchronized(pendingGiftWrapIDs) { pendingGiftWrapIDs.remove(id) }
+            pendingGiftWraps.remove(id)
 
         internal fun clearPendingGiftWraps() {
-            synchronized(pendingGiftWrapIDs) { pendingGiftWrapIDs.clear() }
+            pendingGiftWraps.clear()
         }
 
         internal fun pendingGiftWrapCount(): Int =
-            synchronized(pendingGiftWrapIDs) { pendingGiftWrapIDs.size }
+            pendingGiftWraps.len().toInt()
 
         fun defaultRelays(): List<String> = DEFAULT_RELAYS
     }
@@ -2155,22 +2150,18 @@ class NostrRelayManager internal constructor(
             val relay = relaysList.find { it.url == relayUrl } ?: return
             val previousAttempts = if (wasStable) 0 else relay.reconnectAttempts
             relay.reconnectAttempts = RelayReconnectPolicy.nextAttempt(previousAttempts)
-            var delayMs = RelayReconnectPolicy.backoffMs(relay.reconnectAttempts)
             val quarantineCooldownMs = admissionGate
                 .remainingCooldownMs(relayUrl, nowMono.coerceAtLeast(0L).toULong())
-                .toLong()
-            if (quarantineCooldownMs > delayMs) {
-                delayMs = quarantineCooldownMs
-            }
             val isBackground = isAppBackgrounded()
-            var extendedBackgroundThrottle = false
-            if (isBackground &&
+            val extendedBackgroundThrottle = isBackground &&
                 relay.reconnectAttempts >= BACKGROUND_DEAD_RELAY_MIN_ATTEMPTS &&
                 hasHealthyAlternativeForRelayLocked(relayUrl)
-            ) {
-                delayMs = maxOf(delayMs, BACKGROUND_DEAD_RELAY_BACKOFF_MS)
-                extendedBackgroundThrottle = true
-            }
+            val delayMs = nostrEffectiveReconnectDelayMs(
+                attempt = relay.reconnectAttempts,
+                quarantineCooldownMs = quarantineCooldownMs,
+                isBackground = isBackground,
+                hasHealthyAlternative = extendedBackgroundThrottle
+            ).toLong()
             relay.nextReconnectTime = nowWall + delayMs
             backoffInterval = delayMs
 

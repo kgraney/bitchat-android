@@ -153,6 +153,24 @@ class NostrPendingEventQueueTest {
         assertEquals(0, queue.size())
     }
 
+    @Test
+    fun `negative monotonic timestamps preserve expiry ordering across zero`() {
+        var nowMonoMs = -10_000L
+        val queue = NostrPendingEventQueue(capacity = 4, monotonicClockMs = { nowMonoMs })
+
+        queue.enqueue(event("expires-neg"), listOf("relay"), liveLocationToken = null, expiresAtMonoMs = -5_000L)
+        queue.enqueue(event("expires-pos"), listOf("relay"), liveLocationToken = null, expiresAtMonoMs = 5_000L)
+        assertEquals(2, queue.size())
+
+        nowMonoMs = -5_000L
+        assertEquals(listOf("expires-pos"), queue.pendingForRelay("relay").map { it.event.content })
+        assertEquals(1, queue.size())
+
+        nowMonoMs = 5_000L
+        assertEquals(false, queue.hasPendingFor("relay"))
+        assertEquals(0, queue.size())
+    }
+
     private fun event(content: String): NostrEvent {
         val privateKey = "0".repeat(63) + "1"
         return NostrEvent(

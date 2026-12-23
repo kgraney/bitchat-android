@@ -8,6 +8,7 @@ import com.bitchat.core.GroupMeshResendCandidate
 import com.bitchat.core.GroupMeshResendTracker
 import com.bitchat.core.groupInitialDeliveryStatus
 import com.bitchat.core.groupIsValidMessageContent
+import com.bitchat.core.groupShouldIncludeNostrBinding
 import java.util.Date
 import java.util.UUID
 
@@ -100,13 +101,12 @@ internal class GroupMessageDelivery(
     ): CrewPinDispatch {
         val crew = CrewTelemetry(location, checkIn = null)
         // Omit the 169-byte Nostr binding on frequent live pins so the packet stays under the
-        // 512-byte BLE MTU and never fragments into cached gossip fragments.
+        // 512-byte BLE MTU and never fragments into cached gossip fragments (enforced via bitchat-core).
         val sealed = seal(
             conversationID,
             "",
             crew,
-            reportsFailure = false,
-            includeNostrBinding = false
+            reportsFailure = false
         ) ?: return CrewPinDispatch.NOT_SENT
         recordOwn(sealed, crew)
         environment.broadcastMessage(sealed.payload, recordForGossip = false)
@@ -132,12 +132,11 @@ internal class GroupMessageDelivery(
         val text = status.fallbackText(checkIn.batteryPercent)
         val crew = CrewTelemetry(location, checkIn)
         // Omit the 169-byte Nostr binding on located check-ins as well so urgent SOS check-ins
-        // with a pin stay under the 512-byte BLE MTU and do not fragment into peer gossip caches.
+        // with a pin stay under the 512-byte BLE MTU (enforced via bitchat-core).
         val sealed = seal(
             conversationID,
             text,
-            crew,
-            includeNostrBinding = location == null
+            crew
         ) ?: return false
         if (location == null) {
             recordOwn(sealed, crew)
@@ -295,7 +294,6 @@ internal class GroupMessageDelivery(
         content: String,
         crew: CrewTelemetry?,
         reportsFailure: Boolean = true,
-        includeNostrBinding: Boolean = true,
         messageID: String = UUID.randomUUID().toString().uppercase()
     ): SealedMessage? {
         val record = store.record(conversationID)
@@ -311,6 +309,7 @@ internal class GroupMessageDelivery(
         }
         val group = record.group
         val nowMs = environment.nowMs
+        val includeNostrBinding = groupShouldIncludeNostrBinding(crew?.toCore())
         val payload = try {
             GroupCrypto.sealMessage(
                 content = content,

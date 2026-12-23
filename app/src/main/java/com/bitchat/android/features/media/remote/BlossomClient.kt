@@ -4,6 +4,7 @@ import com.bitchat.android.features.media.remote.RemoteMediaException.Reason
 import com.bitchat.android.net.ArtiTorManager
 import com.bitchat.android.net.OkHttpProvider
 import com.bitchat.android.net.PublicInternet
+import com.bitchat.core.BlossomServerPool
 import com.bitchat.core.NostrException
 import com.bitchat.core.blossomBuildUploadAuthHeader
 import com.bitchat.core.blossomDefaultServers
@@ -38,9 +39,8 @@ internal class BlossomClient(
     private val validateUrl: (String) -> HttpUrl? = PublicInternet::httpsUrl,
     private val dns: Dns = PublicInternet.dns
 ) {
-    /** Tried first next time, so one broken default does not slow down every upload. */
-    @Volatile
-    private var lastWorkingServer: String? = null
+    /** Shared cooldown & sticky-server ordering delegated to `bitchat-core`. */
+    private val serverPool = BlossomServerPool.withDefaults()
 
     /** Uploads [blob] to the first server that accepts it and returns its download URL. */
     suspend fun upload(
@@ -50,11 +50,25 @@ internal class BlossomClient(
     ): String {
         val http = httpClient()
         var lastError: IOException? = null
-        for (server in servers.sortedByDescending { it == lastWorkingServer }) {
+        val candidates = serverPool.orderedCandidates(
+            baseUrls = servers,
+            contentType = OCTET_STREAM_CONTENT_TYPE,
+            isCustomServer = false,
+            preferLastWorking = true,
+            nowSecs = System.currentTimeMillis() / 1000L
+        )
+        for (server in candidates) {
             try {
-                return uploadTo(http, server, blob, sha256, onProgress)
-                    .also { lastWorkingServer = server }
+                return uploadTo(http, server, blob, sha256, onProgress).also {
+                    serverPool.recordSuccess(server, OCTET_STREAM_CONTENT_TYPE, isCustomServer = false)
+                }
             } catch (error: IOException) {
+                serverPool.recordFailure(
+                    baseUrl = server,
+                    contentType = OCTET_STREAM_CONTENT_TYPE,
+                    isCustomServer = false,
+                    nowSecs = System.currentTimeMillis() / 1000L
+                )
                 lastError = error
             }
         }
@@ -174,7 +188,8 @@ internal class BlossomClient(
     companion object {
         /** Public servers known to accept `application/octet-stream`. Same list and order as iOS. */
         val DEFAULT_SERVERS: List<String> by lazy { blossomDefaultServers() }
-        private val OCTET_STREAM = "application/octet-stream".toMediaType()
+        private const val OCTET_STREAM_CONTENT_TYPE = "application/octet-stream"
+        private val OCTET_STREAM = OCTET_STREAM_CONTENT_TYPE.toMediaType()
         private const val MAX_REDIRECTS = 3
         private const val MAX_UPLOAD_RESPONSE_BYTES = 64 * 1024
         private const val UPLOAD_CHUNK_BYTES = 16 * 1024

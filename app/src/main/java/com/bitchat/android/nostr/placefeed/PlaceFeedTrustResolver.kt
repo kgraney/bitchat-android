@@ -5,6 +5,8 @@ import com.bitchat.android.favorites.FavoritesPersistenceService
 import com.bitchat.android.identity.SecureIdentityStateManager
 import com.bitchat.android.nostr.Bech32
 import com.bitchat.android.nostr.hexToByteArray
+import com.bitchat.core.FeedAuthorTrustFfi
+import com.bitchat.core.vouchResolveFeedAuthorTrust
 
 /**
  * Resolves local trust status for Place Feed author Nostr pubkeys using existing
@@ -38,12 +40,20 @@ object PlaceFeedTrustResolver {
 
             val manager = identityManager(context)
             val fingerprint = manager.generateFingerprint(noiseKey)
-            when {
-                manager.isVerifiedFingerprint(fingerprint) -> PlaceFeedAuthorTrust.VERIFIED
-                // A stored Nostr association alone is not a favorite: relationships are also
-                // created (and kept after unfavoriting) with isFavorite = false.
-                favorites.getFavoriteStatus(noiseKey)?.isFavorite == true -> PlaceFeedAuthorTrust.FAVORITE
-                else -> PlaceFeedAuthorTrust.NONE
+            // A stored Nostr association alone is not a favorite: relationships are also
+            // created (and kept after unfavoriting) with isFavorite = false.
+            when (
+                vouchResolveFeedAuthorTrust(
+                    isVerified = manager.isVerifiedFingerprint(fingerprint),
+                    validVoucherCount = 0u,
+                    isFavorite = favorites.getFavoriteStatus(noiseKey)?.isFavorite == true,
+                    includeFavorite = true
+                )
+            ) {
+                FeedAuthorTrustFfi.Verified -> PlaceFeedAuthorTrust.VERIFIED
+                FeedAuthorTrustFfi.Favorite -> PlaceFeedAuthorTrust.FAVORITE
+                is FeedAuthorTrustFfi.Vouched,
+                FeedAuthorTrustFfi.None -> PlaceFeedAuthorTrust.NONE
             }
         } catch (_: Exception) {
             PlaceFeedAuthorTrust.NONE
