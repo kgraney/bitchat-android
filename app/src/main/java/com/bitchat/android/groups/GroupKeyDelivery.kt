@@ -1,5 +1,7 @@
 package com.bitchat.android.groups
 
+import com.bitchat.core.GroupKeyDeliveryTracker as CoreGroupKeyDeliveryTracker
+import com.bitchat.core.groupKeyDeliveryRetryDelayMs
 import java.security.SecureRandom
 
 /**
@@ -31,15 +33,10 @@ internal class GroupKeyDelivery(
 
     private class Retry(val attempt: Attempt, val failures: Int, val notBeforeMs: Long)
 
-    private class Answers(val newestRequestMs: Long, val sentAtMs: List<Long>)
-
+    private val tracker = CoreGroupKeyDeliveryTracker()
     private val inFlight = mutableMapOf<Recipient, Attempt>()
     /** People removed from groups we administer since the app started. Kept in memory only. */
     private val removed = LinkedHashMap<Recipient, GroupMember>()
-    /** When each member last got a state again on their return. */
-    private val lastReplayMs = mutableMapOf<Recipient, Long>()
-    /** The newest request answered for each person, and when recent answers were sent. */
-    private val answered = mutableMapOf<Recipient, Answers>()
     private val retries = mutableMapOf<Recipient, Retry>()
     private var connection = 0
     private var timer: GroupEnvironment.Cancellable? = null
@@ -76,8 +73,7 @@ internal class GroupKeyDelivery(
         inFlight.keys.removeAll { it.conversationID == conversationID }
         retries.keys.removeAll { it.conversationID == conversationID }
         removed.keys.removeAll { it.conversationID == conversationID }
-        lastReplayMs.keys.removeAll { it.conversationID == conversationID }
-        answered.keys.removeAll { it.conversationID == conversationID }
+        tracker.removeGroup(conversationID)
     }
 
     /**
@@ -164,28 +160,29 @@ internal class GroupKeyDelivery(
     private fun replay(record: GroupRecord, fingerprint: String) {
         if (!isAdmin(record) || fingerprint == environment.myFingerprint()) return
         val peerID = environment.connectedPeerID(fingerprint) ?: return
-        val recipient = Recipient(record.group.peerID, fingerprint)
-        val nowMs = environment.nowMs
-        val lastMs = lastReplayMs[recipient]
-        if (lastMs != null && nowMs - lastMs < REPLAY_INTERVAL_MS) return
-        lastReplayMs[recipient] = nowMs
+        if (!tracker.mayReplayOnReconnect(
+                conversationId = record.group.peerID,
+                fingerprint = fingerprint,
+                nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+            )
+        ) {
+            return
+        }
         val payload = signedState(record.group, record.key) ?: return
         environment.sendState(payload, PendingState.KEY_UPDATE, peerID)
     }
 
     /**
      * A request is new if it is newer than the last one answered. The same request can arrive
-     * over the mesh and over Nostr.
+     * over the mesh and over Nostr. Evaluated by shared Rust `GroupKeyDeliveryTracker`.
      */
-    private fun mayAnswer(recipient: Recipient, request: GroupKeySyncRequest): Boolean {
-        val nowMs = environment.nowMs
-        val previous = answered[recipient]
-        if (previous != null && request.timestampMs <= previous.newestRequestMs) return false
-        val recent = previous?.sentAtMs.orEmpty().filter { nowMs - it < ANSWER_WINDOW_MS }
-        if (recent.size >= MAX_ANSWERS_PER_WINDOW) return false
-        answered[recipient] = Answers(request.timestampMs, recent + nowMs)
-        return true
-    }
+    private fun mayAnswer(recipient: Recipient, request: GroupKeySyncRequest): Boolean =
+        tracker.mayAnswerKeySync(
+            conversationId = recipient.conversationID,
+            senderFingerprint = recipient.fingerprint,
+            requestTimestampMs = request.timestampMs.coerceAtLeast(0L).toULong(),
+            nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+        )
 
     private fun publish(payload: ByteArray, recipient: Recipient, attempt: Attempt) {
         inFlight[recipient] = attempt
@@ -227,7 +224,7 @@ internal class GroupKeyDelivery(
 
     private fun scheduleRetry(recipient: Recipient, attempt: Attempt) {
         val failures = (retries[recipient]?.failures ?: 0) + 1
-        val delayMs = (FIRST_RETRY_MS shl (failures - 1)).coerceAtMost(MAX_RETRY_MS)
+        val delayMs = groupKeyDeliveryRetryDelayMs(failures.toUInt()).toLong()
         val retry = Retry(attempt, failures, environment.nowMs + delayMs)
         retries[recipient] = retry
         if (failures < MAX_ATTEMPTS) startTimer(retry.notBeforeMs)
@@ -266,15 +263,5 @@ internal class GroupKeyDelivery(
     companion object {
         const val MAX_ATTEMPTS = 8
         private const val MAX_REMEMBERED_REMOVALS = 256
-        /** Links that flap must not repeat the state on every return. */
-        private const val REPLAY_INTERVAL_MS = 10_000L
-        /**
-         * A member asks at most every 10 seconds for each admin, plus once when the admin comes
-         * back into range. Six answers a minute leaves room for that and stops a flood.
-         */
-        private const val MAX_ANSWERS_PER_WINDOW = 6
-        private const val ANSWER_WINDOW_MS = 60_000L
-        private const val FIRST_RETRY_MS = 15_000L
-        private const val MAX_RETRY_MS = 300_000L
     }
 }
