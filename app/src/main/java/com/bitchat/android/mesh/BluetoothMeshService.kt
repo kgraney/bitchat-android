@@ -417,6 +417,10 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         
         // MessageHandler delegates
         messageHandler.delegate = object : MessageHandlerDelegate {
+            override fun isPeerBlocked(peerID: String, noisePublicKey: ByteArray?): Boolean =
+                com.bitchat.android.services.MessageRouter
+                    .isBlockedByUser(context, peerID, noisePublicKey)
+
             // Peer management
             override fun addOrUpdatePeer(peerID: String, nickname: String): Boolean {
                 return peerManager.addOrUpdatePeer(peerID, nickname)
@@ -724,10 +728,19 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         // PacketProcessor delegates
         packetProcessor.delegate = object : PacketProcessorDelegate {
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean {
-                if (packet.isRsr && !gossipSyncManager.validateRsr(peerID, packet)) {
-                    return false
-                }
                 return securityManager.validatePacket(packet, peerID)
+            }
+
+            override fun validateSyncResponse(routed: RoutedPacket): Boolean {
+                val address = routed.relayAddress
+                val linkID = routed.ingressLinkID
+                val linkPeer = if (address != null && linkID != null) {
+                    connectionManager.getObservedPeerForLink(address, linkID)
+                } else {
+                    null
+                }
+                val responder = linkPeer ?: routed.peerID ?: return false
+                return gossipSyncManager.validateRsr(responder, routed.packet)
             }
             
             override fun updatePeerLastSeen(peerID: String) {

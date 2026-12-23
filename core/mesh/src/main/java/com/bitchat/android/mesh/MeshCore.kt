@@ -59,7 +59,11 @@ class MeshCore(
         val onReadReceiptSent: ((String) -> Unit)? = null,
         val announcementNicknameProvider: (() -> String?)? = null,
         val leavePayloadProvider: (() -> ByteArray)? = null,
-        val onPeerFavoritedUs: ((conversationID: String, senderNickname: String, isMutual: Boolean) -> Unit)? = null
+        val onPeerFavoritedUs: ((conversationID: String, senderNickname: String, isMutual: Boolean) -> Unit)? = null,
+        /** The peer observed on the link that delivered the packet, or null while the link is unbound. */
+        val ingressPeerProvider: ((RoutedPacket) -> String?)? = null,
+        /** Whether the user blocked the peer, whose Noise key is given when it is authenticated. */
+        val isPeerBlocked: ((peerID: String, noisePublicKey: ByteArray?) -> Boolean)? = null
     )
 
     private val peerManager = PeerManager()
@@ -354,6 +358,9 @@ class MeshCore(
         }
 
         messageHandler.delegate = object : MessageHandlerDelegate {
+            override fun isPeerBlocked(peerID: String, noisePublicKey: ByteArray?): Boolean =
+                hooks.isPeerBlocked?.invoke(peerID, noisePublicKey) == true
+
             override fun addOrUpdatePeer(peerID: String, nickname: String): Boolean {
                 return peerManager.addOrUpdatePeer(peerID, nickname)
             }
@@ -578,10 +585,12 @@ class MeshCore(
 
         packetProcessor.delegate = object : PacketProcessorDelegate {
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean {
-                if (packet.isRsr && !gossipSyncManager.validateRsr(peerID, packet)) {
-                    return false
-                }
                 return securityManager.validatePacket(packet, peerID)
+            }
+
+            override fun validateSyncResponse(routed: RoutedPacket): Boolean {
+                val responder = hooks.ingressPeerProvider?.invoke(routed) ?: routed.peerID ?: return false
+                return gossipSyncManager.validateRsr(responder, routed.packet)
             }
 
             override fun updatePeerLastSeen(peerID: String) {

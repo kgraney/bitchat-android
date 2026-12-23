@@ -235,6 +235,18 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
                                 peerFingerprintLookup = ::getPeerFingerprint
                             )
                     } catch (_: Exception) { }
+                },
+                ingressPeerProvider = { routed ->
+                    IngressLinkPolicy.resolve(
+                        ingressLinkID = routed.ingressLinkID,
+                        relayAddress = routed.relayAddress,
+                        links = ingressLinks,
+                        currentTransportForRelay = connectionTracker::getSocketForPeer
+                    )?.let { connectionTracker.canonicalPeerId(it.relayAddress) }
+                },
+                isPeerBlocked = { peerID, noisePublicKey ->
+                    com.bitchat.android.services.MessageRouter
+                        .isBlockedByUser(context, peerID, noisePublicKey)
                 }
             )
         )

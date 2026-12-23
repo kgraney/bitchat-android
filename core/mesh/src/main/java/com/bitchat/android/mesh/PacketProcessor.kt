@@ -121,6 +121,11 @@ class PacketProcessor(
         val packet = routed.packet
         val peerID = routed.peerID ?: "unknown"
 
+        // A sync response is judged by the neighbour that sent it, not by the packet's author
+        if (packet.isRsr && delegate?.validateSyncResponse(routed) != true) {
+            return
+        }
+
         // Basic validation and security checks
         if (delegate?.validatePacketSecurity(packet, peerID) != true) {
             return
@@ -328,6 +333,11 @@ class PacketProcessor(
  */
 interface PacketProcessorDelegate {
     // Security validation
+    /**
+     * Whether we asked for this sync response (`isRsr`). Peers replay what others wrote, so check
+     * the peer on the ingress link; [RoutedPacket.peerID] is only the author.
+     */
+    fun validateSyncResponse(routed: RoutedPacket): Boolean
     fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean
     
     // Peer management

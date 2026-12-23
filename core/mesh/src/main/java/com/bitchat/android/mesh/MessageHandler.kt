@@ -118,6 +118,14 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 return true
             }
             
+            if (isRefusedFromBlockedPeer(noisePayload) &&
+                delegate?.isPeerBlocked(peerID, decryption.authenticatedSession.remoteStaticKey) == true
+            ) {
+                // No storage, notification or delivery ACK: the sender must not learn it arrived.
+                Log.d(TAG, "Ignoring ${noisePayload.type} from a blocked peer")
+                return true
+            }
+
             when (noisePayload.type) {
                 com.bitchat.android.model.NoisePayloadType.PRIVATE_MESSAGE -> {
                     // Decode TLV private message exactly like iOS
@@ -302,6 +310,20 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         }
         return true
     }
+
+    /**
+     * What a blocked peer may not send us. Groups check their own members, and receipts and session
+     * state say nothing to the user. A direct voice frame counts, one for a group does not.
+     */
+    private fun isRefusedFromBlockedPeer(payload: com.bitchat.android.model.NoisePayload): Boolean =
+        when (payload.type) {
+            com.bitchat.android.model.NoisePayloadType.PRIVATE_MESSAGE,
+            com.bitchat.android.model.NoisePayloadType.FILE_TRANSFER,
+            com.bitchat.android.model.NoisePayloadType.NOSTR_ROUTE_EXCHANGE -> true
+            com.bitchat.android.model.NoisePayloadType.VOICE_FRAME ->
+                VoiceBurstPacket.decode(payload.data)?.groupID == null
+            else -> false
+        }
 
     /**
      * Handle a decrypt failure from a verified peer using shared `bitchat-core` policy
@@ -750,6 +772,8 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val senderDisplayName = delegate?.getPeerNickname(peerID)
             ?: peerInfo.nickname.takeIf { it.isNotBlank() }
             ?: "unknown"
+        // Hidden from the user, but still valid traffic that others may want relayed
+        val isBlocked = delegate?.isPeerBlocked(peerID, null) == true
         
         try {
             // Try file packet first (voice, image, etc.) and log outcome for FILE_TRANSFER
@@ -761,6 +785,7 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                     Log.w(TAG, "Dropping invalid broadcast file transfer from ${peerID.take(8)}: $validation")
                     return false
                 }
+                if (isBlocked) return true
                 val savedPath = com.bitchat.android.features.file.FileUtils.saveIncomingFile(appContext, file)
                 val message = BitchatMessage(
                     id = PacketIdUtil.computeIdHex(packet).uppercase(),
@@ -787,7 +812,7 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 senderPeerID = peerID,
                 timestamp = Date(packet.timestamp.toLong())
             )
-            delegate?.onMessageReceived(message)
+            if (!isBlocked) delegate?.onMessageReceived(message)
             try {
                 MeshBridgeTraffic.handler?.onAuthenticatedRadioMessage(
                     com.bitchat.android.model.MeshMessageIdentity.stableID(
@@ -825,6 +850,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             // a signature whenever one is present.
             if (!isFileTransfer && packet.signature != null && !signatureIsValid) {
                 Log.w(TAG, "Invalid signature for private message from $peerID")
+                return
+            }
+
+            if (delegate?.isPeerBlocked(peerID, null) == true) {
+                Log.d(TAG, "Ignoring directed packet type=${packet.type} from a blocked peer")
                 return
             }
 
@@ -1026,6 +1056,8 @@ interface MessageHandlerDelegate {
     fun getNetworkSize(): Int
     fun getMyNickname(): String?
     fun getPeerInfo(peerID: String): PeerInfo?
+    /** Whether the user blocked this peer. [noisePublicKey] is its authenticated key, if there is one. */
+    fun isPeerBlocked(peerID: String, noisePublicKey: ByteArray?): Boolean = false
     fun getHistoricalPeerInfo(peerID: String): PeerInfo? = null
     fun recordHistoricalPeerFromVerifiedAnnouncement(
         peerID: String,

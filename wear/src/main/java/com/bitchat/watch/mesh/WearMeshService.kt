@@ -107,7 +107,16 @@ class WearMeshService private constructor(private val context: Context) {
                     }
                 },
                 announcementNicknameProvider = { nickname },
-                leavePayloadProvider = { nickname.toByteArray(Charsets.UTF_8) }
+                leavePayloadProvider = { nickname.toByteArray(Charsets.UTF_8) },
+                ingressPeerProvider = { routed ->
+                    val address = routed.relayAddress
+                    val linkID = routed.ingressLinkID
+                    if (address != null && linkID != null) {
+                        connectionManager.getObservedPeerForLink(address, linkID)
+                    } else {
+                        null
+                    }
+                }
             )
         )
         connectionManager = BluetoothConnectionManager(

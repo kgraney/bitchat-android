@@ -234,6 +234,10 @@ class MessageHandlerTest {
 
             verify(delegate).verifySignature(packet, peerID)
             verify(delegate).onMessageReceived(any())
+
+            whenever(delegate.isPeerBlocked(eq(peerID), anyOrNull())).thenReturn(true)
+            handler.handleMessage(RoutedPacket(packet, peerID, "direct-link"))
+            verify(delegate, times(1)).onMessageReceived(any())
         }
     }
 
@@ -284,6 +288,41 @@ class MessageHandlerTest {
                 assertEquals(sharedID, firstValue.id)
             }
             verify(delegate).encryptForPeer(eq(deliveryAck(sharedID)), eq(peerID))
+        }
+    }
+
+    @Test
+    fun `nothing private from a blocked peer is stored or acknowledged`() {
+        runBlocking {
+            whenever(delegate.isPeerBlocked(peerID, noiseKey)).thenReturn(true)
+
+            receiveEncryptedPhoto(alreadyHere = false)
+            receiveEncrypted(
+                NoisePayload(
+                    NoisePayloadType.PRIVATE_MESSAGE,
+                    com.bitchat.android.model.PrivateMessagePacket("synthetic-id", "hello").encode()!!
+                ).encode()
+            )
+
+            verify(delegate, never()).onMessageReceived(any())
+            verify(delegate, never()).encryptForPeer(any(), any())
+        }
+    }
+
+    @Test
+    fun `a private message from a peer who is not blocked is stored and acknowledged`() {
+        runBlocking {
+            whenever(delegate.getPeerNickname(peerID)).thenReturn(nickname)
+            whenever(delegate.encryptForPeer(any(), eq(peerID))).thenReturn(byteArrayOf(0x55))
+            receiveEncrypted(
+                NoisePayload(
+                    NoisePayloadType.PRIVATE_MESSAGE,
+                    com.bitchat.android.model.PrivateMessagePacket("synthetic-id", "hello").encode()!!
+                ).encode()
+            )
+
+            verify(delegate).onMessageReceived(any())
+            verify(delegate).encryptForPeer(eq(deliveryAck("synthetic-id")), eq(peerID))
         }
     }
 
@@ -751,6 +790,25 @@ class MessageHandlerTest {
     }
 
     @Test
+    fun `a public message from a blocked peer is relayable but never shown`() = runBlocking {
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
+        whenever(delegate.isPeerBlocked(eq(peerID), anyOrNull())).thenReturn(true)
+        val packet = BitchatPacket(
+            version = 1u,
+            type = MessageType.MESSAGE.value,
+            senderID = peerID.hexToBytes(),
+            recipientID = SpecialRecipients.BROADCAST,
+            timestamp = System.currentTimeMillis().toULong(),
+            payload = "hello".toByteArray(),
+            signature = signature,
+            ttl = 7u
+        )
+
+        assertTrue(handler.handleMessage(RoutedPacket(packet, peerID)))
+        verify(delegate, never()).onMessageReceived(any())
+    }
+
+    @Test
     fun `broadcast messages and file transfers enforce 6h and 15m age limits with 2m future skew`() = runBlocking {
         val nowMs = 1_700_000_000_000L
         handler.clockMs = { nowMs }
@@ -1194,5 +1252,22 @@ class MessageHandlerTest {
         } finally {
             pm.shutdown()
         }
+    }
+
+    private suspend fun receiveEncrypted(plaintext: ByteArray) {
+        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
+            NoiseDecryptionResult(plaintext, authenticatedSession)
+        )
+        val packet = BitchatPacket(
+            version = 2u,
+            type = MessageType.NOISE_ENCRYPTED.value,
+            senderID = peerID.hexToBytes(),
+            recipientID = myPeerID.hexToBytes(),
+            timestamp = System.currentTimeMillis().toULong(),
+            payload = byteArrayOf(0x41, 0x42, 0x43),
+            signature = signature,
+            ttl = 7u
+        )
+        handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link"))
     }
 }

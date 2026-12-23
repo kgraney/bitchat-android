@@ -1783,6 +1783,20 @@ class MessageRouterTest {
         assertEquals(0, favRouter.pendingFavoriteNotificationCount())
     }
 
+    @Test
+    fun `a blocked peer is recognised by its authenticated key alone`() {
+        val prefs = context.getSharedPreferences("bitchat_prefs", Context.MODE_PRIVATE)
+        val blockedKey = ByteArray(32) { 0x71 }
+        val otherKey = ByteArray(32) { 0x72 }
+        prefs.edit().putStringSet("blocked_users", setOf(ContactIdentityResolver.fingerprintHex(blockedKey))).commit()
+        try {
+            assertTrue(MessageRouter.isBlockedByUser(context, "00000000000000aa", blockedKey))
+            assertFalse(MessageRouter.isBlockedByUser(context, "00000000000000aa", otherKey))
+        } finally {
+            prefs.edit().remove("blocked_users").commit()
+        }
+    }
+
     private fun setupMutualFavoriteWithNostr(
         peerNoiseKey: ByteArray,
         meshPeerID: String,

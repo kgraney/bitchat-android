@@ -217,7 +217,19 @@ class MessageRouter private constructor(
                 .distinctUntilChanged()
         }.getOrNull()
 
-        private fun defaultIsPeerBlocked(context: Context, peerID: String, mesh: MeshService): Boolean {
+        /**
+         * Whether the user blocked a peer we hear from over the mesh, by the block list on disk, so
+         * that it also holds while no UI is attached. An authenticated [noisePublicKey] settles who
+         * the peer is; without one it is looked up by [peerID].
+         */
+        fun isBlockedByUser(context: Context, peerID: String, noisePublicKey: ByteArray?): Boolean {
+            val mesh = com.bitchat.android.service.MeshServiceHolder.unifiedMeshService
+            return defaultIsPeerBlocked(context, peerID, mesh) ||
+                (noisePublicKey != null &&
+                    defaultIsPeerBlocked(context, ContactIdentityResolver.noiseKeyHex(noisePublicKey), mesh))
+        }
+
+        private fun defaultIsPeerBlocked(context: Context, peerID: String, mesh: MeshService?): Boolean {
             return runCatching {
                 val prefs = context.getSharedPreferences("bitchat_prefs", Context.MODE_PRIVATE)
                 val blockedFingerprints = prefs.getStringSet("blocked_users", emptySet()).orEmpty()
@@ -237,7 +249,7 @@ class MessageRouter private constructor(
                         resolution?.noisePublicKey?.let {
                             add(ContactIdentityResolver.fingerprintHex(it).lowercase())
                         }
-                        runCatching { mesh.getPeerInfo(peerID)?.noisePublicKey }.getOrNull()?.let {
+                        runCatching { mesh?.getPeerInfo(peerID)?.noisePublicKey }.getOrNull()?.let {
                             add(ContactIdentityResolver.fingerprintHex(it).lowercase())
                         }
                         if (ContactIdentityResolver.isNoiseKeyHex(peerID)) {
