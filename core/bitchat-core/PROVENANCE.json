@@ -7,7 +7,7 @@
   ],
   "artifact": "bitchat-core-android",
   "cargo_lock_sha256": "b03182d0961587cde1b77afe3e29872cc519ae952bb857fe949155221a25903f",
-  "git_commit": "b3e8fb1004a7a95d494e1706d0a9b8d6c0ce1bbc",
+  "git_commit": "f06aede8b2bbdbed48341ed6b7a7428ac6155f21",
   "git_dirty_files": 0,
   "source_date_epoch": 1764460800,
   "toolchain": {
