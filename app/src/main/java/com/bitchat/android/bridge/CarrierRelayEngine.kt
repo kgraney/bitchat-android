@@ -1,119 +1,67 @@
 package com.bitchat.android.bridge
 
 import com.bitchat.android.nostr.NostrEvent
+import com.bitchat.core.BoundedIdSet as CoreBoundedIdSet
+import com.bitchat.core.BoundedRateTracker as CoreBoundedRateTracker
+import com.bitchat.core.CarrierRelayConfig as CoreCarrierRelayConfig
+import com.bitchat.core.CarrierRelayState as CoreCarrierRelayState
+import com.bitchat.core.PendingDownlinkItem as CorePendingDownlinkItem
+import com.bitchat.core.QueuedUplinkItem as CoreQueuedUplinkItem
+import com.bitchat.core.TokenBucketLimiter as CoreTokenBucketLimiter
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 import kotlinx.coroutines.channels.Channel
 
 /**
- * Insertion-ordered bounded ID set that evicts the oldest entry past [capacity].
- * Callers serialize access on their engine dispatcher/lock.
+ * Insertion-ordered bounded ID set backed by shared Rust `bitchat-core`.
  */
-internal class BoundedIdSet(private val capacity: Int) {
+internal class BoundedIdSet(capacity: Int) {
     init {
         require(capacity > 0) { "capacity must be positive" }
     }
 
-    private val entries = LinkedHashSet<String>()
+    private val core = CoreBoundedIdSet(capacity.toUInt())
 
     /** Inserts [id]. Returns false if already present. */
-    fun add(id: String): Boolean {
-        if (!entries.add(id)) return false
-        while (entries.size > capacity) {
-            entries.remove(entries.first())
-        }
-        return true
-    }
+    fun add(id: String): Boolean = core.add(id)
 
-    fun contains(id: String): Boolean = id in entries
+    fun contains(id: String): Boolean = core.contains(id)
 
-    fun clear() = entries.clear()
+    fun clear() = core.clear()
 
-    val size: Int get() = entries.size
+    val size: Int get() = core.size().toInt()
 }
 
 /**
- * Per-key sliding-window rate limiter with a hard cap on distinct keys so rotating spoofed
- * depositor peer IDs or throwaway pubkeys cannot grow memory without bound.
+ * Per-key sliding-window rate limiter with a hard cap on distinct keys, backed by `bitchat-core`.
  */
 internal class BoundedRateTracker(
-    private val maxEventsPerWindow: Int,
-    private val windowMs: Long = 60_000L,
-    private val maxTrackedKeys: Int = 512
+    maxEventsPerWindow: Int,
+    windowMs: Long = 60_000L,
+    maxTrackedKeys: Int = 512
 ) {
-    private val eventsByKey = LinkedHashMap<String, ArrayDeque<Long>>()
+    private val core = CoreBoundedRateTracker(
+        maxEventsPerWindow = maxEventsPerWindow.coerceAtLeast(0).toUInt(),
+        windowMs = windowMs.coerceAtLeast(0L).toULong(),
+        maxTrackedKeys = maxTrackedKeys.coerceAtLeast(1).toUInt()
+    )
 
-    fun allow(key: String, nowMs: Long): Boolean {
-        val cutoff = nowMs - windowMs
-        val times = eventsByKey[key]
-        if (times != null) {
-            while (times.isNotEmpty() && times.first() < cutoff) {
-                times.removeFirst()
-            }
-            if (times.size >= maxEventsPerWindow) {
-                if (times.isEmpty()) eventsByKey.remove(key)
-                return false
-            }
-            // Refresh insertion order on active key.
-            eventsByKey.remove(key)
-            times.addLast(nowMs)
-            eventsByKey[key] = times
-            return true
-        }
+    fun allow(key: String, nowMs: Long): Boolean =
+        core.allow(key, nowMs.coerceAtLeast(0L).toULong())
 
-        if (eventsByKey.size >= maxTrackedKeys) {
-            pruneInactive(cutoff)
-            while (eventsByKey.size >= maxTrackedKeys) {
-                eventsByKey.remove(eventsByKey.keys.first())
-            }
-        }
-        eventsByKey[key] = ArrayDeque<Long>().apply { addLast(nowMs) }
-        return true
-    }
+    fun clear() = core.clear()
 
-    private fun pruneInactive(cutoff: Long) {
-        val iter = eventsByKey.entries.iterator()
-        while (iter.hasNext()) {
-            val times = iter.next().value
-            while (times.isNotEmpty() && times.first() < cutoff) {
-                times.removeFirst()
-            }
-            if (times.isEmpty()) iter.remove()
-        }
-    }
-
-    fun clear() = eventsByKey.clear()
-
-    internal val trackedKeyCount: Int get() = eventsByKey.size
+    internal val trackedKeyCount: Int get() = core.trackedKeyCount().toInt()
 }
 
 /**
- * Token bucket bounding expensive Schnorr signature verifications before signer identity is
- * trusted. Independent of accepted-event counters so forged packets never poison dedup state.
+ * Token bucket bounding expensive Schnorr signature verifications, backed by `bitchat-core`.
  */
-internal class TokenBucketLimiter(
-    private val capacityPerMinute: Int
-) {
-    private var tokens: Double = capacityPerMinute.toDouble()
-    private var lastRefillMs: Long? = null
+internal class TokenBucketLimiter(capacityPerMinute: Int) {
+    private val core = CoreTokenBucketLimiter(capacityPerMinute.coerceAtLeast(0).toUInt())
 
-    fun allow(nowMs: Long): Boolean {
-        val previous = lastRefillMs
-        if (previous != null) {
-            val elapsedMs = (nowMs - previous).coerceAtLeast(0L)
-            val refill = elapsedMs.toDouble() * capacityPerMinute.toDouble() / 60_000.0
-            tokens = minOf(capacityPerMinute.toDouble(), tokens + refill)
-        }
-        lastRefillMs = nowMs
-        if (tokens < 1.0) return false
-        tokens -= 1.0
-        return true
-    }
+    fun allow(nowMs: Long): Boolean = core.allow(nowMs.coerceAtLeast(0L).toULong())
 
-    fun reset() {
-        tokens = capacityPerMinute.toDouble()
-        lastRefillMs = null
-    }
+    fun reset() = core.reset()
 }
 
 /**
@@ -148,7 +96,8 @@ internal class RelaySubscriptionSlot(private val idPrefix: String) {
 
 /**
  * Shared loop-prevention, uplink-queueing, and rate-limited downlink-drain engine used by both
- * [GatewayEngine] and [BridgeEngine].
+ * [GatewayEngine] and [BridgeEngine], backed by Rust `CarrierRelayState` in `bitchat-core`
+ * (formally verified by `CarrierBridgeSafety.tla` and Kani).
  *
  * Enforces the three cross-platform loop-prevention invariants:
  * 1. Events learned from a `FROM_*` mesh broadcast (`meshBroadcastEventIds`) are never
@@ -190,31 +139,36 @@ internal class CarrierRelayEngine(
         val liveLocationToken: Long? = null
     )
 
-    val meshBroadcastEventIds = BoundedIdSet(config.maxTrackedEventIds)
-    val publishedEventIds = BoundedIdSet(config.maxTrackedEventIds)
-    val rebroadcastEventIds = BoundedIdSet(config.maxTrackedEventIds)
-    val relayedDirectedEventIds = BoundedIdSet(config.maxTrackedEventIds)
-
-    private val uplinkRate = BoundedRateTracker(
-        maxEventsPerWindow = config.uplinkEventsPerMinutePerDepositor,
-        maxTrackedKeys = config.maxTrackedEventIds
+    private val core = CoreCarrierRelayState(
+        CoreCarrierRelayConfig(
+            maxQueuedUplinks = config.maxQueuedUplinks.toUInt(),
+            maxQueuedUplinksPerDepositor = config.maxQueuedUplinksPerDepositor.toUInt(),
+            uplinkEventsPerMinutePerDepositor = config.uplinkEventsPerMinutePerDepositor.toUInt(),
+            downlinkEventsPerMinute = config.downlinkEventsPerMinute.toUInt(),
+            maxPendingDownlinks = config.maxPendingDownlinks.toUInt(),
+            maxEventAgeMs = config.maxEventAgeMs.toULong(),
+            maxTrackedEventIds = config.maxTrackedEventIds.toUInt(),
+            signatureAttemptsPerMinute = config.signatureAttemptsPerMinute.toUInt()
+        )
     )
-    private val signatureRate = TokenBucketLimiter(config.signatureAttemptsPerMinute)
 
-    private val _queuedUplinks = mutableListOf<QueuedUplink>()
-    val queuedUplinks: List<QueuedUplink> get() = _queuedUplinks
-
-    private val _pendingDownlinks = mutableListOf<PendingDownlink>()
-    val pendingDownlinks: List<PendingDownlink> get() = _pendingDownlinks
-
-    private val downlinkSendTimes = ArrayDeque<Long>()
     private var downlinkDrainScheduled = false
     private var downlinkDrainGeneration = 0L
 
-    fun isFresh(event: NostrEvent): Boolean {
-        val eventMs = event.createdAt.toLong() * 1000L
-        return abs(nowMs() - eventMs) <= config.maxEventAgeMs
-    }
+    val queuedUplinkCount: Int get() = core.queuedUplinkCount().toInt()
+    val pendingDownlinkCount: Int get() = core.pendingDownlinkCount().toInt()
+
+    fun markMeshBroadcast(eventId: String): Boolean = core.markMeshBroadcast(eventId)
+    fun hasMeshBroadcast(eventId: String): Boolean = core.hasMeshBroadcast(eventId)
+
+    fun markPublished(eventId: String): Boolean = core.markPublished(eventId)
+    fun hasPublished(eventId: String): Boolean = core.hasPublished(eventId)
+
+    fun markRelayedDirected(eventId: String): Boolean = core.markRelayedDirected(eventId)
+    fun isAlreadyRelayedOrKnown(eventId: String): Boolean = core.isAlreadyRelayedOrKnown(eventId)
+
+    fun isFresh(event: NostrEvent): Boolean =
+        core.isFresh(event.createdAt.toLong(), nowMs().coerceAtLeast(0L).toULong())
 
     fun isFreshForUplink(event: NostrEvent): Boolean =
         isUplinkFresh?.invoke(event, nowMs()) ?: isFresh(event)
@@ -223,46 +177,37 @@ internal class CarrierRelayEngine(
         isDownlinkFresh?.invoke(event, nowMs()) ?: isFresh(event)
 
     fun isAlreadyHandledForUplink(eventId: String): Boolean =
-        meshBroadcastEventIds.contains(eventId) ||
-            publishedEventIds.contains(eventId) ||
-            _queuedUplinks.any { it.event.id == eventId }
+        core.isAlreadyHandledForUplink(eventId)
 
     fun isAlreadyHandledForDownlink(
         eventId: String,
         allowPublishedEvent: Boolean = false
-    ): Boolean =
-        meshBroadcastEventIds.contains(eventId) ||
-            (!allowPublishedEvent && publishedEventIds.contains(eventId)) ||
-            rebroadcastEventIds.contains(eventId) ||
-            _pendingDownlinks.any { it.event.id == eventId }
+    ): Boolean = core.isAlreadyHandledForDownlink(eventId, allowPublishedEvent)
 
-    fun allowUplinkDeposit(depositor: String): Boolean = uplinkRate.allow(depositor, nowMs())
+    fun allowUplinkDeposit(depositor: String): Boolean =
+        core.allowUplinkDeposit(depositor, nowMs().coerceAtLeast(0L).toULong())
 
-    fun allowSignatureAttempt(): Boolean = signatureRate.allow(nowMs())
+    fun allowSignatureAttempt(): Boolean =
+        core.allowSignatureAttempt(nowMs().coerceAtLeast(0L).toULong())
 
-    fun enqueueUplink(item: QueuedUplink): Boolean {
-        val fromDepositor = _queuedUplinks.count { it.depositor == item.depositor }
-        if (fromDepositor >= config.maxQueuedUplinksPerDepositor) return false
-        while (_queuedUplinks.size >= config.maxQueuedUplinks) {
-            _queuedUplinks.removeAt(0)
-        }
-        _queuedUplinks.add(item)
-        return true
-    }
+    fun enqueueUplink(item: QueuedUplink): Boolean = core.enqueueUplink(
+        CoreQueuedUplinkItem(
+            depositor = item.depositor,
+            scope = item.scope,
+            eventId = item.event.id,
+            createdAtSecs = item.event.createdAt.toLong(),
+            eventJson = item.event.toJsonString()
+        )
+    )
 
     fun drainQueuedUplinks(publish: (QueuedUplink) -> Boolean) {
-        if (_queuedUplinks.isEmpty()) return
-        val snapshot = _queuedUplinks.toList()
-        _queuedUplinks.clear()
-        for (item in snapshot) {
-            if (publishedEventIds.contains(item.event.id) ||
-                meshBroadcastEventIds.contains(item.event.id) ||
-                !isFreshForUplink(item.event)
-            ) {
-                continue
-            }
+        val snapshot = core.takeQueuedUplinksForDrain()
+        for (raw in snapshot) {
+            val event = NostrEvent.fromJsonString(raw.eventJson) ?: continue
+            if (!isFreshForUplink(event)) continue
+            val item = QueuedUplink(raw.depositor, raw.scope, event)
             if (!publish(item)) {
-                enqueueUplink(item)
+                core.enqueueUplink(raw)
             }
         }
     }
@@ -273,23 +218,22 @@ internal class CarrierRelayEngine(
         useJitter: Boolean,
         allowPublishedEvent: Boolean = false,
         liveLocationToken: Long? = null,
+        radioMessageIdHint: String? = null,
         shouldSuppressAtSend: (PendingDownlink) -> Boolean = { false },
         emitBroadcast: (PendingDownlink) -> Boolean
     ) {
-        if (isAlreadyHandledForDownlink(event.id, allowPublishedEvent = allowPublishedEvent)) return
-        _pendingDownlinks.add(
-            PendingDownlink(
+        val queued = core.enqueueDownlink(
+            CorePendingDownlinkItem(
                 scope = scope,
-                event = event,
+                eventId = event.id,
+                createdAtSecs = event.createdAt.toLong(),
+                eventJson = event.toJsonString(),
                 allowPublishedEvent = allowPublishedEvent,
-                liveLocationToken = liveLocationToken
+                liveLocationToken = liveLocationToken,
+                radioMessageIdHint = radioMessageIdHint
             )
         )
-        while (_pendingDownlinks.size > config.maxPendingDownlinks) {
-            // Drop-oldest: fresher chat is worth more. Dropped items are NOT in
-            // rebroadcastEventIds, so a later relay redelivery stays retryable.
-            _pendingDownlinks.removeAt(0)
-        }
+        if (!queued) return
         if (useJitter) {
             scheduleDownlinkDrainIfNeeded(useJitter = true, shouldSuppressAtSend, emitBroadcast)
         } else {
@@ -297,34 +241,27 @@ internal class CarrierRelayEngine(
         }
     }
 
-    fun removePendingDownlinks(predicate: (PendingDownlink) -> Boolean) {
-        _pendingDownlinks.removeAll(predicate)
+    fun removePendingDownlinksByRadioHint(stableMessageId: String) {
+        core.removePendingDownlinksByRadioHint(stableMessageId)
     }
 
     fun drainPendingDownlinks(
         shouldSuppressAtSend: (PendingDownlink) -> Boolean = { false },
         emitBroadcast: (PendingDownlink) -> Boolean
     ) {
-        val now = nowMs()
-        val cutoff = now - 60_000L
-        while (downlinkSendTimes.isNotEmpty() && downlinkSendTimes.first() < cutoff) {
-            downlinkSendTimes.removeFirst()
-        }
-        while (_pendingDownlinks.isNotEmpty() &&
-            downlinkSendTimes.size < config.downlinkEventsPerMinute
-        ) {
-            val item = _pendingDownlinks.removeAt(0)
-            if (!isFreshForDownlink(item.event)) continue
-            if (meshBroadcastEventIds.contains(item.event.id) ||
-                (!item.allowPublishedEvent && publishedEventIds.contains(item.event.id)) ||
-                rebroadcastEventIds.contains(item.event.id)
-            ) {
-                continue
-            }
+        while (true) {
+            val raw = core.popNextDownlink(nowMs().coerceAtLeast(0L).toULong()) ?: break
+            val event = NostrEvent.fromJsonString(raw.eventJson) ?: continue
+            val item = PendingDownlink(
+                scope = raw.scope,
+                event = event,
+                allowPublishedEvent = raw.allowPublishedEvent,
+                liveLocationToken = raw.liveLocationToken
+            )
+            if (!isFreshForDownlink(event)) continue
             if (shouldSuppressAtSend(item)) continue
             if (emitBroadcast(item)) {
-                rebroadcastEventIds.add(item.event.id)
-                downlinkSendTimes.addLast(nowMs())
+                core.recordDownlinkEmitted(event.id, nowMs().coerceAtLeast(0L).toULong())
             }
         }
         scheduleDownlinkDrainIfNeeded(useJitter = false, shouldSuppressAtSend, emitBroadcast)
@@ -335,12 +272,11 @@ internal class CarrierRelayEngine(
         shouldSuppressAtSend: (PendingDownlink) -> Boolean,
         emitBroadcast: (PendingDownlink) -> Boolean
     ) {
-        if (_pendingDownlinks.isEmpty() || downlinkDrainScheduled) return
+        if (core.pendingDownlinkCount() == 0u || downlinkDrainScheduled) return
         val delayMs = if (useJitter) {
             jitterDelayMs().coerceAtLeast(1L)
         } else {
-            val oldest = downlinkSendTimes.firstOrNull() ?: nowMs()
-            (60_000L - (nowMs() - oldest)).coerceAtLeast(50L)
+            core.nextDownlinkDrainDelayMs(nowMs().coerceAtLeast(0L).toULong())?.toLong() ?: return
         }
         downlinkDrainScheduled = true
         val gen = ++downlinkDrainGeneration
@@ -352,25 +288,21 @@ internal class CarrierRelayEngine(
     }
 
     fun clearPendingDownlinks() {
-        _pendingDownlinks.clear()
+        core.clearPendingDownlinks()
         downlinkDrainScheduled = false
         downlinkDrainGeneration++
     }
 
     fun clearQueuesAndRateState() {
-        _queuedUplinks.clear()
-        clearPendingDownlinks()
-        uplinkRate.clear()
+        core.clearQueuesAndRateState()
+        downlinkDrainScheduled = false
+        downlinkDrainGeneration++
     }
 
     fun resetAll() {
-        clearQueuesAndRateState()
-        meshBroadcastEventIds.clear()
-        publishedEventIds.clear()
-        rebroadcastEventIds.clear()
-        relayedDirectedEventIds.clear()
-        downlinkSendTimes.clear()
-        signatureRate.reset()
+        core.resetAll()
+        downlinkDrainScheduled = false
+        downlinkDrainGeneration++
     }
 }
 

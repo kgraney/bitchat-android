@@ -1,28 +1,26 @@
 package com.bitchat.android.bridge
 
-import com.bitchat.android.geohash.Geohash
 import com.bitchat.android.model.NostrCarrierPacket
 import com.bitchat.android.nostr.NostrEvent
+import com.bitchat.core.bridgeCanonicalizeCell
+import com.bitchat.core.bridgeCanonicalizeGeohash
 
-/** Strict base32 geohash validation and precision-6 rendezvous cell canonicalization. */
+/** Strict base32 geohash validation and precision-6 rendezvous cell canonicalization via `bitchat-core`. */
 object GeohashValidation {
     const val MAX_LENGTH = NostrCarrierPacket.MAX_GEOHASH_LENGTH
     const val BRIDGE_CELL_PRECISION = 6
 
     /** True when [value] is 1..12 lowercase base32 geohash characters. */
     fun isValidLowercase(value: String): Boolean =
-        Geohash.isValidLowercase(value, MAX_LENGTH)
+        value.isNotEmpty() && bridgeCanonicalizeGeohash(value, MAX_LENGTH.toUInt()) == value
 
     /** Canonicalizes a geohash to lowercase after validating length 1..12 and base32 alphabet. */
     fun canonicalize(raw: String?): String? =
-        Geohash.canonicalize(raw, MAX_LENGTH)
+        raw?.let { bridgeCanonicalizeGeohash(it, MAX_LENGTH.toUInt()) }
 
     /** Canonicalizes a precision-6 bridge rendezvous cell; rejects cells shorter than 6 chars. */
-    fun canonicalBridgeCell(raw: String?): String? {
-        val candidate = canonicalize(raw) ?: return null
-        if (candidate.length < BRIDGE_CELL_PRECISION) return null
-        return candidate.substring(0, BRIDGE_CELL_PRECISION)
-    }
+    fun canonicalBridgeCell(raw: String?): String? =
+        raw?.let { bridgeCanonicalizeCell(it) }
 }
 
 /** A remote participant visible across the mesh bridge (fresh within the activity window). */

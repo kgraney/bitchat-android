@@ -4,8 +4,8 @@ import com.bitchat.android.model.NostrCarrierPacket
 import com.bitchat.android.nostr.NostrEvent
 import com.bitchat.android.nostr.NostrKind
 import com.bitchat.android.nostr.NostrProtocol
-import com.bitchat.android.nostr.placefeed.PlaceFeedValidation
-import kotlin.math.abs
+import com.bitchat.core.gatewayIsEventFresh
+import com.bitchat.core.gatewayValidateEventStructure
 
 /**
  * Pure, testable policy engine for Internet Gateway mode (`TO_GATEWAY=0x01`, `FROM_GATEWAY=0x02`,
@@ -129,14 +129,11 @@ internal class GatewayEngine(
     fun verifyDirectedCarrierForRelay(carrier: NostrCarrierPacket): Boolean {
         if (carrier.direction != NostrCarrierPacket.Direction.TO_GATEWAY) return false
         val (_, event) = structurallyValidEvent(carrier) ?: return false
-        if (relay.relayedDirectedEventIds.contains(event.id) ||
-            relay.meshBroadcastEventIds.contains(event.id) ||
-            relay.publishedEventIds.contains(event.id)
-        ) {
+        if (relay.isAlreadyRelayedOrKnown(event.id)) {
             return false
         }
         if (!relay.allowSignatureAttempt() || !verifySignature(event)) return false
-        return relay.relayedDirectedEventIds.add(event.id)
+        return relay.markRelayedDirected(event.id)
     }
 
     /**
@@ -153,16 +150,10 @@ internal class GatewayEngine(
         }
         if (deps.isRelaysConnected()) return false
         val canonical = GeohashValidation.canonicalize(geohash) ?: return false
-        if (event.kind !in SUPPORTED_CARRIED_KINDS) return false
-        if (!hasMatchingGeohashTag(event, canonical) ||
-            !isKindStructurallyValid(event) ||
-            !relay.isFreshForUplink(event)
-        ) {
+        if (!validateGatewayEvent(event, canonical, isDownlink = false)) {
             return false
         }
-        if (relay.meshBroadcastEventIds.contains(event.id) ||
-            relay.publishedEventIds.contains(event.id)
-        ) {
+        if (relay.hasMeshBroadcast(event.id) || relay.hasPublished(event.id)) {
             return false
         }
         val gatewayPeer = deps.availableGatewayPeers().firstOrNull() ?: return false
@@ -176,7 +167,7 @@ internal class GatewayEngine(
             deps.sendCarrierToPeer(encoded, gatewayPeer)
         }
         if (!sent) return false
-        relay.publishedEventIds.add(event.id)
+        relay.markPublished(event.id)
         uplinksSent++
         return true
     }
@@ -194,11 +185,7 @@ internal class GatewayEngine(
         if (!isEnabled) return
         if (liveLocationToken != null && !deps.acceptsLiveLocationToken(liveLocationToken)) return
         val canonical = GeohashValidation.canonicalize(geohash) ?: return
-        if (event.kind !in SUPPORTED_CARRIED_KINDS) return
-        if (!hasMatchingGeohashTag(event, canonical) ||
-            !isKindStructurallyValid(event) ||
-            !relay.isFreshForDownlink(event)
-        ) {
+        if (!validateGatewayEvent(event, canonical, isDownlink = true)) {
             return
         }
         if (relay.isAlreadyHandledForDownlink(event.id)) return
@@ -227,8 +214,8 @@ internal class GatewayEngine(
         relay.resetAll()
     }
 
-    internal val queuedUplinkCount: Int get() = relay.queuedUplinks.size
-    internal val pendingDownlinkCount: Int get() = relay.pendingDownlinks.size
+    internal val queuedUplinkCount: Int get() = relay.queuedUplinkCount
+    internal val pendingDownlinkCount: Int get() = relay.pendingDownlinkCount
 
     private fun handleUplinkDeposit(carrier: NostrCarrierPacket, depositor: String): Boolean {
         if (!isEnabled) return false
@@ -265,7 +252,7 @@ internal class GatewayEngine(
 
     private fun publishUplink(event: NostrEvent, geohash: String): Boolean {
         if (!deps.publishToGeohashRelays(event, geohash)) return false
-        relay.publishedEventIds.add(event.id)
+        relay.markPublished(event.id)
         return true
     }
 
@@ -273,7 +260,7 @@ internal class GatewayEngine(
         val (canonical, event) = structurallyValidEvent(carrier) ?: return false
         if (!relay.allowSignatureAttempt() || !verifySignature(event)) return false
         // Mark AFTER signature verification so a forged packet cannot poison the loop cache.
-        val newlySeen = relay.meshBroadcastEventIds.add(event.id)
+        val newlySeen = relay.markMeshBroadcast(event.id)
         if (newlySeen) {
             downlinksReceived++
         }
@@ -317,65 +304,67 @@ internal class GatewayEngine(
         // Wire geohash must already be lowercase canonical to prevent tag-case spoofing.
         if (canonical != carrier.geohash) return null
         val event = carrier.toNostrEvent() ?: return null
-        if (event.kind !in SUPPORTED_CARRIED_KINDS) return null
-        if (!hasMatchingGeohashTag(event, canonical)) return null
-        if (!isKindStructurallyValid(event)) return null
-        val fresh = when (carrier.direction) {
-            NostrCarrierPacket.Direction.TO_GATEWAY -> relay.isFreshForUplink(event)
-            NostrCarrierPacket.Direction.FROM_GATEWAY -> relay.isFreshForDownlink(event)
+        val isDownlink = when (carrier.direction) {
+            NostrCarrierPacket.Direction.TO_GATEWAY -> false
+            NostrCarrierPacket.Direction.FROM_GATEWAY -> true
             NostrCarrierPacket.Direction.TO_BRIDGE,
-            NostrCarrierPacket.Direction.FROM_BRIDGE -> false
+            NostrCarrierPacket.Direction.FROM_BRIDGE -> return null
         }
-        if (!fresh) return null
+        if (!validateGatewayEvent(event, canonical, isDownlink)) return null
         return canonical to event
     }
 
-    private fun isFreshForUplink(event: NostrEvent, nowMs: Long): Boolean {
-        if (isNip40Expired(event, nowMs)) return false
-        val eventMs = event.createdAt.toLong() * 1000L
-        return abs(nowMs - eventMs) <= MAX_EVENT_AGE_MS
-    }
-
-    private fun isFreshForDownlink(event: NostrEvent, nowMs: Long): Boolean {
-        if (isNip40Expired(event, nowMs)) return false
-        val eventMs = event.createdAt.toLong() * 1000L
-        if (event.kind in PLACE_FEED_CARRIED_KINDS) {
-            val deltaMs = nowMs - eventMs
-            return deltaMs <= PLACE_FEED_MAX_DOWNLINK_AGE_MS && deltaMs >= -MAX_EVENT_AGE_MS
+    private fun validateGatewayEvent(
+        event: NostrEvent,
+        canonicalGeohash: String,
+        isDownlink: Boolean
+    ): Boolean {
+        if (event.kind < 0) return false
+        val effectiveContent = if (event.kind == NostrKind.REACTION) {
+            // Preserve strict single-emoji grapheme validation (empty/"+" -> heart, "-" rejected).
+            NostrProtocol.parseReactionTarget(event)?.emoji ?: return false
+        } else {
+            event.content
         }
-        return abs(nowMs - eventMs) <= MAX_EVENT_AGE_MS
+        return gatewayValidateEventStructure(
+            kind = event.kind.toUInt(),
+            content = effectiveContent,
+            tags = event.tags,
+            canonicalGeohash = canonicalGeohash,
+            createdAtSecs = event.createdAt.toLong(),
+            nowMs = nowMs().coerceAtLeast(0L).toULong(),
+            isDownlink = isDownlink
+        )
     }
 
-    private fun isNip40Expired(event: NostrEvent, nowMs: Long): Boolean {
-        val nowSeconds = nowMs / 1000L
+    private fun isFreshForUplink(event: NostrEvent, nowMs: Long): Boolean =
+        event.kind >= 0 && gatewayIsEventFresh(
+            kind = event.kind.toUInt(),
+            createdAtSecs = event.createdAt.toLong(),
+            expirationSecs = earliestNip40ExpirationSecs(event),
+            nowMs = nowMs.coerceAtLeast(0L).toULong(),
+            isDownlink = false
+        )
+
+    private fun isFreshForDownlink(event: NostrEvent, nowMs: Long): Boolean =
+        event.kind >= 0 && gatewayIsEventFresh(
+            kind = event.kind.toUInt(),
+            createdAtSecs = event.createdAt.toLong(),
+            expirationSecs = earliestNip40ExpirationSecs(event),
+            nowMs = nowMs.coerceAtLeast(0L).toULong(),
+            isDownlink = true
+        )
+
+    private fun earliestNip40ExpirationSecs(event: NostrEvent): Long? {
+        var earliest: Long? = null
         for (tag in event.tags) {
             if (tag.size >= 2 && tag[0].equals("expiration", ignoreCase = true)) {
-                val expiresAt = NostrProtocol.parseExpirationEpochSeconds(tag[1])
-                if (expiresAt != null && expiresAt <= nowSeconds) {
-                    return true
-                }
+                val expiresAt = NostrProtocol.parseExpirationEpochSeconds(tag[1]) ?: continue
+                earliest = if (earliest == null || expiresAt < earliest) expiresAt else earliest
             }
         }
-        return false
+        return earliest
     }
-
-    private fun isKindStructurallyValid(event: NostrEvent): Boolean = when (event.kind) {
-        NostrKind.EPHEMERAL_EVENT -> true
-        NostrKind.TEXT_NOTE -> event.content.length <= PlaceFeedValidation.MAX_CONTENT_CHARS
-        NostrKind.REACTION -> NostrProtocol.parseReactionTarget(event) != null
-        NostrKind.DELETION -> hasValidDeletionTargetTag(event)
-        else -> false
-    }
-
-    private fun hasValidDeletionTargetTag(event: NostrEvent): Boolean =
-        event.tags.any { tag ->
-            if (tag.size < 2 || !tag[0].equals("e", ignoreCase = true)) return@any false
-            val targetId = tag[1].trim().lowercase()
-            targetId.length == 64 && NostrProtocol.isValidHexIdentifier(targetId)
-        }
-
-    private fun hasMatchingGeohashTag(event: NostrEvent, geohash: String): Boolean =
-        event.tags.any { it.size >= 2 && it[0] == "g" && it[1] == geohash }
 
     companion object {
         /** Freshness window for ephemeral geohash chat (`kind 20000`) and all `TO_GATEWAY` uplinks. */
