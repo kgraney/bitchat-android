@@ -10,6 +10,7 @@ import com.bitchat.android.noise.AuthenticatedNoiseSession
 import com.bitchat.android.noise.NoiseDecryptionResult
 import com.bitchat.android.util.toHexString
 import com.bitchat.core.AnnounceTrustDecision
+import com.bitchat.core.NoiseRateLimiter as CoreNoiseRateLimiter
 import com.bitchat.core.PacketDeduplicator as CorePacketDeduplicator
 import com.bitchat.core.protocolEvaluateAnnounceTrust
 import com.bitchat.core.protocolIsFreshDirectAnnounceDuplicateAllowed
@@ -51,6 +52,9 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
     // Injectable wall clock for deterministic replay/skew tests
     internal var clockMs: () -> Long = { System.currentTimeMillis() }
     
+    // Per-peer and global sliding-window Noise handshake/message rate limiter in bitchat-core.
+    internal var noiseRateLimiter: CoreNoiseRateLimiter? = CoreNoiseRateLimiter.withDefaults()
+
     // Coroutines
     private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val cleanupWakeup = Channel<Unit>(Channel.CONFLATED)
@@ -142,6 +146,10 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         val exchangeKey = generateHandshakeKeyBytes(peerID, packet.payload)
 
         if (processedKeyExchanges.containsKey(exchangeKey, nowMs)) {
+            return false
+        }
+        if (noiseRateLimiter?.allowHandshake(peerID, nowMs) == false) {
+            Log.w(TAG, "Rate-limited Noise handshake from $peerID")
             return false
         }
 
@@ -416,6 +424,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
     fun clearAllData() {
         processedMessages.clear()
         processedKeyExchanges.clear()
+        noiseRateLimiter?.resetAll()
     }
     
     /**

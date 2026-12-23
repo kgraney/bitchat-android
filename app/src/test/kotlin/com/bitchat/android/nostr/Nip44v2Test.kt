@@ -225,9 +225,7 @@ class Nip44v2Test {
         val valid = NostrIdentity.generate()
         val zero32 = ByteArray(32)
         val allFf32 = ByteArray(32) { 0xFF.toByte() }
-        val orderN = NostrCrypto.secp256k1Params.n.toByteArray().let {
-            if (it.size == 33 && it[0] == 0.toByte()) it.copyOfRange(1, 33) else it
-        }
+        val orderN = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141".hexToByteArray()
         val validPub = valid.publicKeyHex.hexToByteArray()
         val validPriv = valid.privateKeyHex.hexToByteArray()
 

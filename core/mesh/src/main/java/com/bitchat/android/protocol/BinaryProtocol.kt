@@ -266,7 +266,7 @@ object BinaryProtocol {
         )
     }
 
-    internal fun fromCorePacket(core: CoreBitchatPacket): BitchatPacket {
+    fun fromCorePacket(core: CoreBitchatPacket): BitchatPacket {
         val wirePayload = when (val wp = core.wirePayload) {
             is CoreWirePayloadEncoding.Compressed -> WirePayload(
                 bytes = wp.bytes,

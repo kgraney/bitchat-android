@@ -4,9 +4,10 @@ import com.bitchat.android.util.toHexString as utilToHexString
 import com.bitchat.core.NostrEvent as CoreNostrEvent
 import com.bitchat.core.NostrException
 import com.bitchat.core.nostrComputeEventId
+import com.bitchat.core.nostrEventFromJson
+import com.bitchat.core.nostrEventToJson
 import com.bitchat.core.nostrSignEvent
 import com.bitchat.core.nostrVerifyEventSignature
-import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 
 /**
@@ -24,8 +25,6 @@ data class NostrEvent(
 ) {
     
     companion object {
-        private val defaultGson = Gson()
-
         /**
          * Create from JSON dictionary
          */
@@ -46,14 +45,12 @@ data class NostrEvent(
         }
         
         /**
-         * Create from JSON string
+         * Create from JSON string via `bitchat-core` (strict bounded NIP-01 parser).
          */
-        fun fromJsonString(jsonString: String): NostrEvent? {
-            return try {
-                defaultGson.fromJson(jsonString, NostrEvent::class.java)
-            } catch (e: Exception) {
-                null
-            }
+        fun fromJsonString(jsonString: String): NostrEvent? = try {
+            nostrEventFromJson(jsonString).toAndroidEvent()
+        } catch (_: Exception) {
+            null
         }
         
         /**
@@ -128,11 +125,9 @@ data class NostrEvent(
     fun computeEventIdHex(): String = nostrComputeEventId(toCoreEvent())
 
     /**
-     * Convert to JSON string
+     * Convert to canonical JSON string via `bitchat-core`.
      */
-    fun toJsonString(): String {
-        return defaultGson.toJson(this)
-    }
+    fun toJsonString(): String = nostrEventToJson(toCoreEvent())
 
     /**
      * Validate event signature using BIP-340 Schnorr verification via `bitchat-core`.

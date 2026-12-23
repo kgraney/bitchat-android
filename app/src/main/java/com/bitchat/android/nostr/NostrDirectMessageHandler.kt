@@ -442,10 +442,12 @@ class NostrDirectMessageHandler(
         return NostrProtocol.nip17FallbackMessageId(senderPubkey, decrypted.timestamp, content)
     }
 
-    private fun decodeEmbeddedBitChatPacket(content: String): BitchatPacket? {
-        val base64Content = content.removePrefix("bitchat1:")
-        val packetData = NostrEmbeddedPacketDecoder.decodeBounded(base64Content) ?: return null
-        return BitchatPacket.fromBinaryData(packetData)
+    private fun decodeEmbeddedBitChatPacket(content: String): BitchatPacket? = try {
+        com.bitchat.android.protocol.BinaryProtocol.fromCorePacket(
+            com.bitchat.core.nostrDecodeEmbeddedBitchat(content)
+        )
+    } catch (_: Exception) {
+        null
     }
 
     /**

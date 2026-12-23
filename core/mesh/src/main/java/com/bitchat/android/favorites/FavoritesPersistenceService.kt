@@ -6,6 +6,10 @@ import androidx.annotation.VisibleForTesting
 import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.identity.SecureIdentityStateManager
 import com.bitchat.android.services.ContactIdentityResolver
+import com.bitchat.core.FavoriteRelationshipRecord
+import com.bitchat.core.FavoritesStore as CoreFavoritesStore
+import com.bitchat.core.NostrPeerRouteRecord
+import com.bitchat.core.NostrPeerRouteStore as CoreNostrPeerRouteStore
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.util.*
@@ -124,7 +128,8 @@ class FavoritesPersistenceService private constructor(
 
     private val gson = Gson()
     private val dataLock = Any()
-    private val favorites = mutableMapOf<String, FavoriteRelationship>() // noiseHex -> relationship
+    private val coreStore = CoreFavoritesStore()
+    private val routeStore = CoreNostrPeerRouteStore(256u)
     private val peerIdIndex = mutableMapOf<String, String>() // peerID (lowercase 16-hex) -> npub
     private val listeners = mutableListOf<FavoritesChangeListener>()
 
@@ -137,8 +142,8 @@ class FavoritesPersistenceService private constructor(
 
     /** Get favorite status for Noise public key */
     fun getFavoriteStatus(noisePublicKey: ByteArray): FavoriteRelationship? {
-        val keyHex = ContactIdentityResolver.noiseKeyHex(noisePublicKey)
-        return synchronized(dataLock) { favorites[keyHex] }
+        if (noisePublicKey.size != 32) return null
+        return synchronized(dataLock) { getRelationshipLocked(noisePublicKey) }
     }
 
     /** Get favorite status for a mesh peer ID or full Noise public key hex. */
@@ -146,15 +151,22 @@ class FavoritesPersistenceService private constructor(
         getFavoriteStatusLocked(peerID)
     }
 
+    private fun getRelationshipLocked(noisePublicKey: ByteArray): FavoriteRelationship? {
+        if (noisePublicKey.size != 32) return null
+        coreStore.get(noisePublicKey)?.let { return it.toAndroid() }
+        return routeStore.routeForNoiseKey(noisePublicKey)?.toRouteOnlyRelationship()
+    }
+
     private fun getFavoriteStatusLocked(peerID: String): FavoriteRelationship? {
         val pid = peerID.trim().lowercase()
 
         if (ContactIdentityResolver.isNoiseKeyHex(pid)) {
-            return favorites[pid]
+            val bytes = ContactIdentityResolver.bytesFromHex(pid) ?: return null
+            return getRelationshipLocked(bytes)
         }
 
         ContactIdentityResolver.fingerprintFromContactConversationId(pid)?.let { fingerprint ->
-            return favorites.values.firstOrNull { relationship ->
+            return allRelationshipsLocked().firstOrNull { relationship ->
                 ContactIdentityResolver.fingerprintHex(relationship.peerNoisePublicKey)
                     .equals(fingerprint, ignoreCase = true)
             }
@@ -163,10 +175,12 @@ class FavoritesPersistenceService private constructor(
         if (ContactIdentityResolver.isMeshPeerId(pid)) {
             peerIdIndex[pid]?.let { indexedNpub ->
                 findNoiseKeyLocked(indexedNpub)?.let { noiseKey ->
-                    return favorites[ContactIdentityResolver.noiseKeyHex(noiseKey)]
+                    return getRelationshipLocked(noiseKey)
                 }
             }
-            return favorites.values.firstOrNull { relationship ->
+            coreStore.findByShortPeerId(pid)?.let { return it.toAndroid() }
+            routeStore.routeForShortPeerId(pid)?.let { return it.toRouteOnlyRelationship() }
+            return allRelationshipsLocked().firstOrNull { relationship ->
                 ContactIdentityResolver.peerIdForNoiseKey(relationship.peerNoisePublicKey) == pid
             }
         }
@@ -180,35 +194,28 @@ class FavoritesPersistenceService private constructor(
         val keyHex = ContactIdentityResolver.noiseKeyHex(noisePublicKey)
         val targetHex = ContactIdentityResolver.nostrPubkeyHex(nostrPubkey) ?: return
         val normalizedNpub = ContactIdentityResolver.npubFromHex(targetHex) ?: return
-        synchronized(dataLock) {
+        val nowMs = System.currentTimeMillis()
+        val updated = synchronized(dataLock) {
             val existingOwner = findNoiseKeyLocked(targetHex)
             if (existingOwner != null && !existingOwner.contentEquals(noisePublicKey)) {
                 Log.w(TAG, "Refusing to rebind npub already owned by another Noise key")
-                return
+                return@synchronized false
             }
-            val existing = favorites[keyHex]
-
-            if (existing != null) {
-                val updated = existing.copy(
-                    peerNostrPublicKey = normalizedNpub,
-                    lastUpdated = Date()
-                )
-                favorites[keyHex] = updated
-            } else {
-                val relationship = FavoriteRelationship(
-                    peerNoisePublicKey = noisePublicKey,
-                    peerNostrPublicKey = normalizedNpub,
-                    peerNickname = "Unknown",
-                    isFavorite = false,
-                    theyFavoritedUs = false,
-                    favoritedAt = Date(),
-                    lastUpdated = Date()
-                )
-                favorites[keyHex] = relationship
-            }
-
+            val nickname = coreStore.get(noisePublicKey)?.peerNickname
+                ?: routeStore.routeForNoiseKey(noisePublicKey)?.peerNickname
+                ?: "Unknown"
+            coreStore.updateNostrPublicKey(noisePublicKey, normalizedNpub, nowMs)
+            routeStore.upsert(
+                peerNoisePublicKey = noisePublicKey,
+                nostrPubkeyOrNpub = normalizedNpub,
+                peerNickname = nickname,
+                nowMs = nowMs,
+                authenticatedOverNoise = true
+            )
             saveFavoritesLocked()
+            true
         }
+        if (!updated) return
         notifyChanged(keyHex)
         Log.d(TAG, "Updated Nostr pubkey association for ${keyHex.take(16)}...")
     }
@@ -250,43 +257,37 @@ class FavoritesPersistenceService private constructor(
                 ContactIdentityResolver.nostrPubkeyHex(stored) == targetHex
             }?.let { return@synchronized it.key }
 
-            favorites.values.firstOrNull { relationship ->
-                relationship.peerNostrPublicKey?.let { ContactIdentityResolver.nostrPubkeyHex(it) } == targetHex
-            }?.let { relationship ->
-                return@synchronized ContactIdentityResolver.peerIdForNoiseKey(relationship.peerNoisePublicKey)
+            findNoiseKeyLocked(targetHex)?.let { noiseKey ->
+                return@synchronized ContactIdentityResolver.peerIdForNoiseKey(noiseKey)
             }
 
             null
         }
     }
 
-    /** Update favorite status */
+    /** Update favorite status via `bitchat-core` `FavoritesStore`. */
     fun updateFavoriteStatus(noisePublicKey: ByteArray, nickname: String, isFavorite: Boolean) {
+        if (noisePublicKey.size != 32) return
         val keyHex = ContactIdentityResolver.noiseKeyHex(noisePublicKey)
+        val nowMs = System.currentTimeMillis()
 
         synchronized(dataLock) {
-            val existing = favorites[keyHex]
-
-            val updated = if (existing != null) {
-                existing.copy(
-                    peerNickname = nickname,
-                    isFavorite = isFavorite,
-                    lastUpdated = Date(),
-                    favoritedAt = if (isFavorite && !existing.isFavorite) Date() else existing.favoritedAt
-                )
+            val existingNpub = findNostrPubkeyLocked(noisePublicKey)
+            if (isFavorite) {
+                coreStore.addFavorite(noisePublicKey, nickname, existingNpub, nowMs)
             } else {
-                FavoriteRelationship(
-                    peerNoisePublicKey = noisePublicKey,
-                    peerNostrPublicKey = null,
-                    peerNickname = nickname,
-                    isFavorite = isFavorite,
-                    theyFavoritedUs = false,
-                    favoritedAt = Date(),
-                    lastUpdated = Date()
-                )
+                val previous = coreStore.removeFavorite(noisePublicKey, nowMs)
+                val retainedNpub = previous?.peerNostrPublicKey ?: existingNpub
+                if (retainedNpub != null) {
+                    routeStore.upsert(
+                        peerNoisePublicKey = noisePublicKey,
+                        nostrPubkeyOrNpub = retainedNpub,
+                        peerNickname = nickname,
+                        nowMs = nowMs,
+                        authenticatedOverNoise = true
+                    )
+                }
             }
-
-            favorites[keyHex] = updated
             saveFavoritesLocked()
         }
         notifyChanged(keyHex)
@@ -294,19 +295,34 @@ class FavoritesPersistenceService private constructor(
         Log.d(TAG, "Updated favorite status for $nickname: $isFavorite")
     }
 
-    /** Update peer favorited-us flag */
     /**
-     * Records whether the peer favorites us. Returns false when this repeats what we already
-     * knew, e.g. a re-sent or relay-replayed control message, so callers can stay quiet.
+     * Records whether the peer favorites us via `bitchat-core` `FavoritesStore`. Returns false
+     * when this repeats what we already knew, e.g. a re-sent or relay-replayed control message,
+     * so callers can stay quiet.
      */
     fun updatePeerFavoritedUs(noisePublicKey: ByteArray, theyFavoritedUs: Boolean): Boolean {
+        if (noisePublicKey.size != 32) return false
         val keyHex = ContactIdentityResolver.noiseKeyHex(noisePublicKey)
+        val nowMs = System.currentTimeMillis()
         val changed = synchronized(dataLock) {
-            val existing = favorites[keyHex]
-            if (!existing.changesPeerFavoritedUs(theyFavoritedUs)) return@synchronized false
-            val updated = existing.withPeerFavoritedUs(noisePublicKey, theyFavoritedUs)
-
-            favorites[keyHex] = updated
+            val existingNpub = findNostrPubkeyLocked(noisePublicKey)
+            val outcome = coreStore.updatePeerFavoritedUs(
+                noisePublicKey = noisePublicKey,
+                favorited = theyFavoritedUs,
+                peerNickname = null,
+                peerNostrPubkey = existingNpub,
+                nowMs = nowMs
+            )
+            if (!outcome.stateChanged) return@synchronized false
+            if (outcome.relationship == null && existingNpub != null) {
+                routeStore.upsert(
+                    peerNoisePublicKey = noisePublicKey,
+                    nostrPubkeyOrNpub = existingNpub,
+                    peerNickname = "Unknown",
+                    nowMs = nowMs,
+                    authenticatedOverNoise = true
+                )
+            }
             saveFavoritesLocked()
             true
         }
@@ -318,17 +334,33 @@ class FavoritesPersistenceService private constructor(
     }
 
     fun getMutualFavorites(): List<FavoriteRelationship> =
-        synchronized(dataLock) { favorites.values.filter { it.isMutual } }
+        synchronized(dataLock) { coreStore.mutualFavorites().map { it.toAndroid() } }
 
     fun getOurFavorites(): List<FavoriteRelationship> =
-        synchronized(dataLock) { favorites.values.filter { it.isFavorite } }
+        synchronized(dataLock) { coreStore.ourFavorites().map { it.toAndroid() } }
 
     fun getAllRelationships(): List<FavoriteRelationship> =
-        synchronized(dataLock) { favorites.values.toList() }
+        synchronized(dataLock) { allRelationshipsLocked() }
+
+    private fun allRelationshipsLocked(): List<FavoriteRelationship> {
+        val byHex = LinkedHashMap<String, FavoriteRelationship>()
+        for (rel in coreStore.all()) {
+            val mapped = rel.toAndroid()
+            byHex[ContactIdentityResolver.noiseKeyHex(mapped.peerNoisePublicKey)] = mapped
+        }
+        for (route in routeStore.all()) {
+            val hex = ContactIdentityResolver.noiseKeyHex(route.peerNoisePublicKey)
+            if (!byHex.containsKey(hex)) {
+                byHex[hex] = route.toRouteOnlyRelationship()
+            }
+        }
+        return byHex.values.toList()
+    }
 
     fun clearAllFavorites() {
         synchronized(dataLock) {
-            favorites.clear()
+            coreStore.clearAll()
+            routeStore.clear()
             saveFavoritesLocked()
             peerIdIndex.clear()
             savePeerIdIndexLocked()
@@ -343,16 +375,21 @@ class FavoritesPersistenceService private constructor(
     }
 
     private fun findNoiseKeyLocked(forNostrPubkey: String): ByteArray? {
-        val targetHex = ContactIdentityResolver.nostrPubkeyHex(forNostrPubkey) ?: return null
-        return favorites.values.firstOrNull { rel ->
-            rel.peerNostrPublicKey?.let { stored -> ContactIdentityResolver.nostrPubkeyHex(stored) } == targetHex
-        }?.peerNoisePublicKey
+        coreStore.findByNostrPubkey(forNostrPubkey)?.let { return it.peerNoisePublicKey }
+        return routeStore.routeForNostrPubkey(forNostrPubkey)?.peerNoisePublicKey
     }
 
     /** Find Nostr pubkey by Noise key */
     fun findNostrPubkey(forNoiseKey: ByteArray): String? {
-        val keyHex = ContactIdentityResolver.noiseKeyHex(forNoiseKey)
-        return synchronized(dataLock) { favorites[keyHex]?.peerNostrPublicKey }
+        if (forNoiseKey.size != 32) return null
+        return synchronized(dataLock) { findNostrPubkeyLocked(forNoiseKey) }
+    }
+
+    private fun findNostrPubkeyLocked(forNoiseKey: ByteArray): String? {
+        if (forNoiseKey.size != 32) return null
+        coreStore.get(forNoiseKey)?.peerNostrPublicKey?.let { return it }
+        return routeStore.routeForNoiseKey(forNoiseKey)?.nostrPubkeyHex
+            ?.let { ContactIdentityResolver.npubFromHex(it) }
     }
 
     // MARK: - Persistence
@@ -364,11 +401,46 @@ class FavoritesPersistenceService private constructor(
                 val type = object : TypeToken<Map<String, FavoriteRelationshipData>>() {}.type
                 val data: Map<String, FavoriteRelationshipData> = gson.fromJson(favoritesJson, type)
 
-                favorites.clear()
-                data.forEach { (key, relationshipData) ->
-                    favorites[key] = relationshipData.toFavoriteRelationship()
+                coreStore.clearAll()
+                routeStore.clear()
+                data.values.forEach { relationshipData ->
+                    val rel = relationshipData.toFavoriteRelationship()
+                    if (rel.peerNoisePublicKey.size != 32) return@forEach
+                    val ts = rel.lastUpdated.time
+                    if (rel.isFavorite && rel.theyFavoritedUs) {
+                        coreStore.establishMutualFavorite(
+                            rel.peerNoisePublicKey,
+                            rel.peerNickname,
+                            rel.peerNostrPublicKey,
+                            ts
+                        )
+                    } else if (rel.isFavorite) {
+                        coreStore.addFavorite(
+                            rel.peerNoisePublicKey,
+                            rel.peerNickname,
+                            rel.peerNostrPublicKey,
+                            ts
+                        )
+                    } else if (rel.theyFavoritedUs) {
+                        coreStore.updatePeerFavoritedUs(
+                            rel.peerNoisePublicKey,
+                            true,
+                            rel.peerNickname,
+                            rel.peerNostrPublicKey,
+                            ts
+                        )
+                    }
+                    rel.peerNostrPublicKey?.let { npub ->
+                        routeStore.upsert(
+                            peerNoisePublicKey = rel.peerNoisePublicKey,
+                            nostrPubkeyOrNpub = npub,
+                            peerNickname = rel.peerNickname,
+                            nowMs = ts,
+                            authenticatedOverNoise = true
+                        )
+                    }
                 }
-                Log.d(TAG, "Loaded ${favorites.size} favorite relationships")
+                Log.d(TAG, "Loaded ${coreStore.len()} favorite relationships and ${routeStore.len()} routes")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load favorites: ${e.message}")
@@ -377,16 +449,38 @@ class FavoritesPersistenceService private constructor(
 
     private fun saveFavoritesLocked() {
         try {
-            val data = favorites.mapValues { (_, relationship) ->
-                FavoriteRelationshipData.fromFavoriteRelationship(relationship)
+            val data = LinkedHashMap<String, FavoriteRelationshipData>()
+            for (relationship in allRelationshipsLocked()) {
+                val keyHex = ContactIdentityResolver.noiseKeyHex(relationship.peerNoisePublicKey)
+                data[keyHex] = FavoriteRelationshipData.fromFavoriteRelationship(relationship)
             }
             val favoritesJson = gson.toJson(data)
             stateManager.storeSecureValue(FAVORITES_KEY, favoritesJson)
-            Log.d(TAG, "Saved ${favorites.size} favorite relationships")
+            Log.d(TAG, "Saved ${data.size} favorite relationships")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save favorites: ${e.message}")
         }
     }
+
+    private fun FavoriteRelationshipRecord.toAndroid(): FavoriteRelationship = FavoriteRelationship(
+        peerNoisePublicKey = peerNoisePublicKey,
+        peerNostrPublicKey = peerNostrPublicKey,
+        peerNickname = peerNickname,
+        isFavorite = isFavorite,
+        theyFavoritedUs = theyFavoritedUs,
+        favoritedAt = Date(favoritedAtMs),
+        lastUpdated = Date(lastUpdatedMs)
+    )
+
+    private fun NostrPeerRouteRecord.toRouteOnlyRelationship(): FavoriteRelationship = FavoriteRelationship(
+        peerNoisePublicKey = peerNoisePublicKey,
+        peerNostrPublicKey = ContactIdentityResolver.npubFromHex(nostrPubkeyHex),
+        peerNickname = peerNickname,
+        isFavorite = false,
+        theyFavoritedUs = false,
+        favoritedAt = Date(updatedAtMs),
+        lastUpdated = Date(updatedAtMs)
+    )
 
     private fun loadPeerIdIndexLocked() {
         try {

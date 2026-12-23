@@ -771,8 +771,23 @@ class MessageRouter private constructor(
         when (selectReceiptTransportViaCore(meshReady = meshReady, nostrAllowed = true)) {
             TransportKind.BLE_MESH -> {
                 val target = meshTarget!!
-                val myNpub = try { com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)?.npub } catch (_: Exception) { null }
-                val content = FavoriteControlMessage.encode(isFavorite, myNpub)
+                val myIdentity = try {
+                    com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)
+                } catch (_: Exception) {
+                    null
+                }
+                val noiseKey = mesh.getStaticNoisePublicKey()
+                val signingKey = mesh.getSigningPublicKey()
+                val content = if (isFavorite && myIdentity != null && noiseKey != null && signingKey != null) {
+                    FavoriteControlMessage.encodeSigned(
+                        nostrPrivateKeyHex = myIdentity.privateKeyHex,
+                        nostrNpub = myIdentity.npub,
+                        noisePublicKey = noiseKey,
+                        signingPublicKey = signingKey
+                    ) ?: FavoriteControlMessage.encode(true, myIdentity.npub)
+                } else {
+                    FavoriteControlMessage.encode(isFavorite, myIdentity?.npub)
+                }
                 val nickname = mesh.getPeerNicknames()[target] ?: target
                 mesh.sendPrivateMessage(content, target, nickname, null)
             }

@@ -153,6 +153,8 @@ class SecurityManagerTest {
     fun `cleanup serializes timestamp traversal with concurrent handshake tracking`() {
         val baseNow = 1_700_000_000_000L
         securityManager.clockMs = { baseNow }
+        // Disable rate limiting for this 100-handshake single-peer dedup concurrency stress test.
+        securityManager.noiseRateLimiter = null
         val start = CountDownLatch(1)
         val executor = Executors.newFixedThreadPool(2)
         val writer = executor.submit {
@@ -185,6 +187,24 @@ class SecurityManagerTest {
         } finally {
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun `handleNoiseHandshake enforces per-peer NoiseRateLimiter window via bitchat-core`() = runBlocking {
+        var now = 1_700_000_000_000L
+        securityManager.clockMs = { now }
+
+        repeat(10) { idx ->
+            val pkt = handshakePacket(payload = byteArrayOf(0x01, idx.toByte(), 0x22, 0x33))
+            assertTrue("Handshake #$idx within 10/min budget should be allowed", securityManager.handleNoiseHandshake(pkt))
+        }
+
+        val eleventh = handshakePacket(payload = byteArrayOf(0x01, 0x0A, 0x22, 0x33))
+        assertFalse("11th handshake from same peer within 60s must be rate-limited", securityManager.handleNoiseHandshake(eleventh))
+
+        // Advancing past the 60s sliding window restores handshake budget.
+        now += 61_000L
+        assertTrue("Handshake after 60s window expiry must succeed", securityManager.handleNoiseHandshake(eleventh))
     }
 
     @Test
