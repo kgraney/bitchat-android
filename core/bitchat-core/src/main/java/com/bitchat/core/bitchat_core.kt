@@ -2272,6 +2272,224 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -2653,7 +2871,11 @@ fun uniffi_bitchat_core_checksum_func_nostr_canonical_directory_relay_url(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_carrier_has_valid_geohash(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_closed_should_keep_subscription(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_compute_event_id(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_create_bitchat_private_message(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_create_dm_relay_list_event(
 ): Short
@@ -2661,9 +2883,13 @@ fun uniffi_bitchat_core_checksum_func_nostr_create_ephemeral_geohash_event(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_create_geohash_presence_event(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_create_nip17_private_message_with_self_copy(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_create_nip17_self_copy(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_create_private_message(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_create_private_message_configured(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_decode_embedded_bitchat(
 ): Short
@@ -2673,7 +2899,11 @@ fun uniffi_bitchat_core_checksum_func_nostr_decode_nsec(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_decrypt_legacy_v2(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_decrypt_legacy_v2_with_limit(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_decrypt_private_message(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_decrypt_private_message_with_options(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_default_dm_relays(
 ): Short
@@ -2691,7 +2921,15 @@ fun uniffi_bitchat_core_checksum_func_nostr_encode_ack_embedded(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_encode_ack_embedded_no_recipient(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_encode_client_close(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_encode_client_event(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_encode_client_req(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_encode_favorite_control(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_encode_group_payload_embedded(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_encode_npub(
 ): Short
@@ -2701,17 +2939,41 @@ fun uniffi_bitchat_core_checksum_func_nostr_encode_pm_embedded(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_encode_pm_embedded_no_recipient(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_encode_signed_favorite_control(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_encrypt_legacy_v2(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_encrypt_legacy_v2_with_limit(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_evaluate_inbound_favorite_control(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_evaluate_route_exchange_inbound(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_event_from_json(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_event_to_json(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_filter_matches(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_filter_to_json(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_binding_digest(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_create_signed(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_ed25519_binding_digest(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_parse_from_text(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_sign_binding(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_sign_ed25519_binding(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_to_deep_link_url(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_to_favorite_acceptance_payload(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_to_universal_url(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_verify_binding(
 ): Short
@@ -2719,7 +2981,11 @@ fun uniffi_bitchat_core_checksum_func_nostr_friend_invite_verify_ed25519_binding
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_generate_keypair(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_geodm_conversation_key(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_is_acceptable_gift_wrap_timestamp(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_is_favorite_control_content(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_is_gift_wrap_addressed_to(
 ): Short
@@ -2728,6 +2994,8 @@ fun uniffi_bitchat_core_checksum_func_nostr_is_plausible_rumor_timestamp(
 fun uniffi_bitchat_core_checksum_func_nostr_is_valid_private_key_hex(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_missed_inbox_relays(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_nip17_fallback_message_id(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_nip44_conversation_key(
 ): Short
@@ -2745,6 +3013,8 @@ fun uniffi_bitchat_core_checksum_func_nostr_parse_favorite_control(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_parse_relay_directory_csv(
 ): Short
+fun uniffi_bitchat_core_checksum_func_nostr_parse_relay_message(
+): Short
 fun uniffi_bitchat_core_checksum_func_nostr_parse_remote_media_strict_https(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_pow_calculate_difficulty(
@@ -2752,6 +3022,10 @@ fun uniffi_bitchat_core_checksum_func_nostr_pow_calculate_difficulty(
 fun uniffi_bitchat_core_checksum_func_nostr_pow_mine_event(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_pow_validate_difficulty(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_relay_directory_live_policy(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_relay_directory_local_policy(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_relay_reconnect_backoff_ms(
 ): Short
@@ -2762,6 +3036,10 @@ fun uniffi_bitchat_core_checksum_func_nostr_select_closest_relays(
 fun uniffi_bitchat_core_checksum_func_nostr_select_closest_relays_for_geohash(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_sign_event(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_validate_directory_relay_address(
+): Short
+fun uniffi_bitchat_core_checksum_func_nostr_validate_relay_directory_csv(
 ): Short
 fun uniffi_bitchat_core_checksum_func_nostr_validate_remote_https_url(
 ): Short
@@ -2808,6 +3086,26 @@ fun uniffi_bitchat_core_checksum_func_place_feed_validated_pow_difficulty(
 fun uniffi_bitchat_core_checksum_func_plan_outbound_fragments(
 ): Short
 fun uniffi_bitchat_core_checksum_func_prekey_bundle_signable_bytes(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_effective_policy(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_filter_passive_sampling_targets(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_filter_presence_targets(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_generate_opaque_subscription_id(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_is_passive_sampling_allowed(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_is_presence_precision_allowed(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_panic_wipe_next_mode(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_plan_live_subscription_revocation(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_should_warn_share_precision(
+): Short
+fun uniffi_bitchat_core_checksum_func_privacy_should_wipe_on_transition(
 ): Short
 fun uniffi_bitchat_core_checksum_func_private_media_stable_id(
 ): Short
@@ -3197,6 +3495,58 @@ fun uniffi_bitchat_core_checksum_method_earlyciphertextbuffer_total_bytes(
 ): Short
 fun uniffi_bitchat_core_checksum_method_earlyciphertextbuffer_total_count(
 ): Short
+fun uniffi_bitchat_core_checksum_method_favoritenotificationqueue_cancel(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritenotificationqueue_clear(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritenotificationqueue_enqueue(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritenotificationqueue_is_empty(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritenotificationqueue_len(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritenotificationqueue_peek_all(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritenotificationqueue_take_all_ready(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritenotificationqueue_take_ready_for_peer(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_add_favorite(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_all(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_clear_all(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_clear_relationship(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_establish_mutual_favorite(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_find_by_nostr_pubkey(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_find_by_short_peer_id(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_get(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_is_empty(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_is_favorite(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_is_mutual(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_len(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_mutual_favorites(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_our_favorites(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_remove_favorite(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_to_json(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_update_nostr_public_key(
+): Short
+fun uniffi_bitchat_core_checksum_method_favoritesstore_update_peer_favorited_us(
+): Short
 fun uniffi_bitchat_core_checksum_method_fragmentreassembler_active_fragment_ids(
 ): Short
 fun uniffi_bitchat_core_checksum_method_fragmentreassembler_active_stream_count(
@@ -3375,6 +3725,18 @@ fun uniffi_bitchat_core_checksum_method_linkauthstate_retire_links_owned_by(
 ): Short
 fun uniffi_bitchat_core_checksum_method_linkauthstate_retire_peer_proofs(
 ): Short
+fun uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_accepts_token(
+): Short
+fun uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_capture_token(
+): Short
+fun uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_current_generation(
+): Short
+fun uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_invalidate(
+): Short
+fun uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_is_enabled(
+): Short
+fun uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_set_enabled(
+): Short
 fun uniffi_bitchat_core_checksum_method_meshpeerregistry_active_peer_ids(
 ): Short
 fun uniffi_bitchat_core_checksum_method_meshpeerregistry_add_or_update_legacy_peer(
@@ -3444,6 +3806,8 @@ fun uniffi_bitchat_core_checksum_method_meshtopologygraph_update_local_neighbors
 fun uniffi_bitchat_core_checksum_method_messagerouter_on_nostr_recipient_npub_changed(
 ): Short
 fun uniffi_bitchat_core_checksum_method_messagerouter_on_receipt(
+): Short
+fun uniffi_bitchat_core_checksum_method_messagerouter_on_transport_failed(
 ): Short
 fun uniffi_bitchat_core_checksum_method_messagerouter_on_transport_sent(
 ): Short
@@ -3571,6 +3935,26 @@ fun uniffi_bitchat_core_checksum_method_nostrpeerinteropstate_record_mode(
 ): Short
 fun uniffi_bitchat_core_checksum_method_nostrpeerinteropstate_record_own_outgoing_rumor(
 ): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_all(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_clear(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_is_empty(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_len(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_remove(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_route_for_noise_key(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_route_for_nostr_pubkey(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_route_for_short_peer_id(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_to_json(
+): Short
+fun uniffi_bitchat_core_checksum_method_nostrpeerroutestore_upsert(
+): Short
 fun uniffi_bitchat_core_checksum_method_packetdeduplicator_check_and_insert(
 ): Short
 fun uniffi_bitchat_core_checksum_method_packetdeduplicator_check_and_insert_key(
@@ -3643,6 +4027,30 @@ fun uniffi_bitchat_core_checksum_method_relayengine_prune_dedup_expired(
 ): Short
 fun uniffi_bitchat_core_checksum_method_relayengine_set_relay_enabled(
 ): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_admit_event(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_clear_all(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_clear_all_quarantines(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_clear_dedup(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_clear_relay_quarantine(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_dedup_contains(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_dedup_len(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_dedup_stats(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_is_quarantined(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_on_connected(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_on_disconnected(
+): Short
+fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_remaining_cooldown_ms(
+): Short
 fun uniffi_bitchat_core_checksum_method_spamfilter_check(
 ): Short
 fun uniffi_bitchat_core_checksum_method_spamfilter_config(
@@ -3701,6 +4109,12 @@ fun uniffi_bitchat_core_checksum_constructor_dmrelaylistretryschedule_new(
 ): Short
 fun uniffi_bitchat_core_checksum_constructor_earlyciphertextbuffer_new(
 ): Short
+fun uniffi_bitchat_core_checksum_constructor_favoritenotificationqueue_new(
+): Short
+fun uniffi_bitchat_core_checksum_constructor_favoritesstore_from_json(
+): Short
+fun uniffi_bitchat_core_checksum_constructor_favoritesstore_new(
+): Short
 fun uniffi_bitchat_core_checksum_constructor_fragmentreassembler_android_compat(
 ): Short
 fun uniffi_bitchat_core_checksum_constructor_fragmentreassembler_canonical(
@@ -3726,6 +4140,8 @@ fun uniffi_bitchat_core_checksum_constructor_groupoutboxqueue_new(
 fun uniffi_bitchat_core_checksum_constructor_linkauthstate_new(
 ): Short
 fun uniffi_bitchat_core_checksum_constructor_linkauthstate_with_defaults(
+): Short
+fun uniffi_bitchat_core_checksum_constructor_livelocationaccesspolicy_new(
 ): Short
 fun uniffi_bitchat_core_checksum_constructor_meshpeerregistry_new(
 ): Short
@@ -3753,6 +4169,12 @@ fun uniffi_bitchat_core_checksum_constructor_nostreventdeduplicator_with_default
 ): Short
 fun uniffi_bitchat_core_checksum_constructor_nostrpeerinteropstate_new(
 ): Short
+fun uniffi_bitchat_core_checksum_constructor_nostrpeerroutestore_from_json(
+): Short
+fun uniffi_bitchat_core_checksum_constructor_nostrpeerroutestore_new(
+): Short
+fun uniffi_bitchat_core_checksum_constructor_nostrpeerroutestore_with_defaults(
+): Short
 fun uniffi_bitchat_core_checksum_constructor_packetdeduplicator_new(
 ): Short
 fun uniffi_bitchat_core_checksum_constructor_packetdeduplicator_with_defaults(
@@ -3764,6 +4186,10 @@ fun uniffi_bitchat_core_checksum_constructor_placefeeddeletiontracker_new(
 fun uniffi_bitchat_core_checksum_constructor_qrverificationsession_new(
 ): Short
 fun uniffi_bitchat_core_checksum_constructor_relayengine_new(
+): Short
+fun uniffi_bitchat_core_checksum_constructor_relayinboundadmissiongate_new(
+): Short
+fun uniffi_bitchat_core_checksum_constructor_relayinboundadmissiongate_with_defaults(
 ): Short
 fun uniffi_bitchat_core_checksum_constructor_spamfilter_new(
 ): Short
@@ -4134,6 +4560,72 @@ fun uniffi_bitchat_core_fn_method_earlyciphertextbuffer_total_bytes(`ptr`: Point
 ): Long
 fun uniffi_bitchat_core_fn_method_earlyciphertextbuffer_total_count(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
+fun uniffi_bitchat_core_fn_clone_favoritenotificationqueue(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_free_favoritenotificationqueue(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_constructor_favoritenotificationqueue_new(uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_method_favoritenotificationqueue_cancel(`ptr`: Pointer,`peerId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_favoritenotificationqueue_clear(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_favoritenotificationqueue_enqueue(`ptr`: Pointer,`peerId`: RustBuffer.ByValue,`isFavorite`: Byte,`cachedNostrNpub`: RustBuffer.ByValue,`senderNostrPubkeyHex`: RustBuffer.ByValue,`customFavoritePayload`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_favoritenotificationqueue_is_empty(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_favoritenotificationqueue_len(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_bitchat_core_fn_method_favoritenotificationqueue_peek_all(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritenotificationqueue_take_all_ready(`ptr`: Pointer,`currentSenderPubkeyHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritenotificationqueue_take_ready_for_peer(`ptr`: Pointer,`peerId`: RustBuffer.ByValue,`currentSenderPubkeyHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_clone_favoritesstore(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_free_favoritesstore(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_constructor_favoritesstore_from_json(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_constructor_favoritesstore_new(uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_method_favoritesstore_add_favorite(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,`peerNickname`: RustBuffer.ByValue,`peerNostrPubkey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_all(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_clear_all(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_favoritesstore_clear_relationship(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_establish_mutual_favorite(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,`peerNickname`: RustBuffer.ByValue,`peerNostrPubkey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_find_by_nostr_pubkey(`ptr`: Pointer,`npubOrHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_find_by_short_peer_id(`ptr`: Pointer,`shortPeerId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_get(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_is_empty(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_favoritesstore_is_favorite(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_favoritesstore_is_mutual(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_favoritesstore_len(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_bitchat_core_fn_method_favoritesstore_mutual_favorites(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_our_favorites(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_remove_favorite(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_to_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_favoritesstore_update_nostr_public_key(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,`nostrPubkey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_favoritesstore_update_peer_favorited_us(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,`favorited`: Byte,`peerNickname`: RustBuffer.ByValue,`peerNostrPubkey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_clone_fragmentreassembler(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun uniffi_bitchat_core_fn_free_fragmentreassembler(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -4370,6 +4862,24 @@ fun uniffi_bitchat_core_fn_method_linkauthstate_retire_links_owned_by(`ptr`: Poi
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_method_linkauthstate_retire_peer_proofs(`ptr`: Pointer,`peerId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_bitchat_core_fn_clone_livelocationaccesspolicy(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_free_livelocationaccesspolicy(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_constructor_livelocationaccesspolicy_new(`initialEnabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_method_livelocationaccesspolicy_accepts_token(`ptr`: Pointer,`token`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_livelocationaccesspolicy_capture_token(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_livelocationaccesspolicy_current_generation(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_bitchat_core_fn_method_livelocationaccesspolicy_invalidate(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_bitchat_core_fn_method_livelocationaccesspolicy_is_enabled(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_livelocationaccesspolicy_set_enabled(`ptr`: Pointer,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_clone_meshpeerregistry(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun uniffi_bitchat_core_fn_free_meshpeerregistry(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -4461,6 +4971,8 @@ fun uniffi_bitchat_core_fn_constructor_messagerouter_with_defaults(uniffi_out_er
 fun uniffi_bitchat_core_fn_method_messagerouter_on_nostr_recipient_npub_changed(`ptr`: Pointer,`peerKey`: RustBuffer.ByValue,`currentNpub`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_method_messagerouter_on_receipt(`ptr`: Pointer,`peerKey`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`isRead`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_messagerouter_on_transport_failed(`ptr`: Pointer,`peerKey`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`transport`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_method_messagerouter_on_transport_sent(`ptr`: Pointer,`peerKey`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`transport`: RustBuffer.ByValue,`acceptedNostrRecipient`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -4624,6 +5136,36 @@ fun uniffi_bitchat_core_fn_method_nostrpeerinteropstate_record_mode(`ptr`: Point
 ): Byte
 fun uniffi_bitchat_core_fn_method_nostrpeerinteropstate_record_own_outgoing_rumor(`ptr`: Pointer,`rumorId`: RustBuffer.ByValue,`nowSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_bitchat_core_fn_clone_nostrpeerroutestore(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_free_nostrpeerroutestore(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_constructor_nostrpeerroutestore_from_json(`raw`: RustBuffer.ByValue,`maxRoutes`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_constructor_nostrpeerroutestore_new(`maxRoutes`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_constructor_nostrpeerroutestore_with_defaults(uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_all(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_clear(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_is_empty(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_len(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_remove(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_route_for_noise_key(`ptr`: Pointer,`noisePublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_route_for_nostr_pubkey(`ptr`: Pointer,`npubOrHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_route_for_short_peer_id(`ptr`: Pointer,`shortPeerId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_to_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_nostrpeerroutestore_upsert(`ptr`: Pointer,`peerNoisePublicKey`: RustBuffer.ByValue,`nostrPubkeyOrNpub`: RustBuffer.ByValue,`peerNickname`: RustBuffer.ByValue,`nowMs`: Long,`authenticatedOverNoise`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_bitchat_core_fn_clone_packetdeduplicator(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun uniffi_bitchat_core_fn_free_packetdeduplicator(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -4728,6 +5270,38 @@ fun uniffi_bitchat_core_fn_method_relayengine_prune_dedup_expired(`ptr`: Pointer
 ): Unit
 fun uniffi_bitchat_core_fn_method_relayengine_set_relay_enabled(`ptr`: Pointer,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_bitchat_core_fn_clone_relayinboundadmissiongate(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_free_relayinboundadmissiongate(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_constructor_relayinboundadmissiongate_new(`dedupCapacity`: Int,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_constructor_relayinboundadmissiongate_with_defaults(uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_admit_event(`ptr`: Pointer,`relayKey`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,`allowedRelays`: RustBuffer.ByValue,`observeOnly`: Byte,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_clear_all(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_clear_all_quarantines(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_clear_dedup(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_clear_relay_quarantine(`ptr`: Pointer,`relayKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_dedup_contains(`ptr`: Pointer,`eventId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_dedup_len(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_dedup_stats(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_is_quarantined(`ptr`: Pointer,`relayKey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_on_connected(`ptr`: Pointer,`relayKey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_on_disconnected(`ptr`: Pointer,`relayKey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_bitchat_core_fn_method_relayinboundadmissiongate_remaining_cooldown_ms(`ptr`: Pointer,`relayKey`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Long
 fun uniffi_bitchat_core_fn_clone_spamfilter(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun uniffi_bitchat_core_fn_free_spamfilter(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -5156,7 +5730,11 @@ fun uniffi_bitchat_core_fn_func_nostr_canonical_directory_relay_url(`raw`: RustB
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_carrier_has_valid_geohash(`packet`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_bitchat_core_fn_func_nostr_closed_should_keep_subscription(`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_bitchat_core_fn_func_nostr_compute_event_id(`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_create_bitchat_private_message(`content`: RustBuffer.ByValue,`recipientPubkeyHex`: RustBuffer.ByValue,`senderPrivateKeyHex`: RustBuffer.ByValue,`preferredFormat`: RustBuffer.ByValue,`rumorCreatedAt`: Long,`nowUnixSecs`: Long,`maxPastSecs`: Long,`maxLegacyCiphertextBytes`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_create_dm_relay_list_event(`relayUrls`: RustBuffer.ByValue,`senderPrivateKeyHex`: RustBuffer.ByValue,`nowUnixSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -5164,9 +5742,13 @@ fun uniffi_bitchat_core_fn_func_nostr_create_ephemeral_geohash_event(`content`: 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_create_geohash_presence_event(`geohash`: RustBuffer.ByValue,`senderPrivateKeyHex`: RustBuffer.ByValue,`nowUnixSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_create_nip17_private_message_with_self_copy(`content`: RustBuffer.ByValue,`recipientPubkeyHex`: RustBuffer.ByValue,`senderPrivateKeyHex`: RustBuffer.ByValue,`extraRumorTags`: RustBuffer.ByValue,`rumorCreatedAt`: Long,`nowUnixSecs`: Long,`maxPastSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_create_nip17_self_copy(`content`: RustBuffer.ByValue,`peerRecipientPubkeyHex`: RustBuffer.ByValue,`senderPrivateKeyHex`: RustBuffer.ByValue,`originalMessageId`: RustBuffer.ByValue,`nowUnixSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_create_private_message(`content`: RustBuffer.ByValue,`recipientPubkeyHex`: RustBuffer.ByValue,`senderPrivateKeyHex`: RustBuffer.ByValue,`format`: RustBuffer.ByValue,`nowUnixSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_create_private_message_configured(`content`: RustBuffer.ByValue,`recipientPubkeyHex`: RustBuffer.ByValue,`senderPrivateKeyHex`: RustBuffer.ByValue,`options`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_decode_embedded_bitchat(`embedded`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -5176,7 +5758,11 @@ fun uniffi_bitchat_core_fn_func_nostr_decode_nsec(`nsec`: RustBuffer.ByValue,uni
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_decrypt_legacy_v2(`ciphertext`: RustBuffer.ByValue,`recipientPrivateKey`: RustBuffer.ByValue,`senderXonlyPubkey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_decrypt_legacy_v2_with_limit(`ciphertext`: RustBuffer.ByValue,`recipientPrivateKey`: RustBuffer.ByValue,`senderXonlyPubkey`: RustBuffer.ByValue,`maxCiphertextBytes`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_decrypt_private_message(`giftWrap`: RustBuffer.ByValue,`recipientPrivateKeyHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_decrypt_private_message_with_options(`giftWrap`: RustBuffer.ByValue,`recipientPrivateKeyHex`: RustBuffer.ByValue,`maxLegacyCiphertextBytes`: Int,`verifyOuterSignature`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_default_dm_relays(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -5194,7 +5780,15 @@ fun uniffi_bitchat_core_fn_func_nostr_encode_ack_embedded(`ackType`: RustBuffer.
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_encode_ack_embedded_no_recipient(`ackType`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`timestampMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_encode_client_close(`subscriptionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_encode_client_event(`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_encode_client_req(`subscriptionId`: RustBuffer.ByValue,`filters`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_encode_favorite_control(`isFavorite`: Byte,`npub`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_encode_group_payload_embedded(`packetType`: Byte,`payload`: RustBuffer.ByValue,`senderPeerIdHex`: RustBuffer.ByValue,`recipientPubkeyOrPeerIdHex`: RustBuffer.ByValue,`timestampMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_encode_npub(`pubkeyBytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -5204,17 +5798,41 @@ fun uniffi_bitchat_core_fn_func_nostr_encode_pm_embedded(`content`: RustBuffer.B
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_encode_pm_embedded_no_recipient(`content`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`timestampMillis`: Long,`allowExtendedContent`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_encode_signed_favorite_control(`nostrNpub`: RustBuffer.ByValue,`noisePublicKey`: RustBuffer.ByValue,`signingPublicKey`: RustBuffer.ByValue,`bindingSignature`: RustBuffer.ByValue,`ed25519BindingSignature`: RustBuffer.ByValue,`routeRefresh`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_encrypt_legacy_v2(`plaintext`: RustBuffer.ByValue,`senderPrivateKey`: RustBuffer.ByValue,`recipientXonlyPubkey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_encrypt_legacy_v2_with_limit(`plaintext`: RustBuffer.ByValue,`senderPrivateKey`: RustBuffer.ByValue,`recipientXonlyPubkey`: RustBuffer.ByValue,`maxCiphertextBytes`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_evaluate_inbound_favorite_control(`input`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_evaluate_route_exchange_inbound(`payloadUtf8`: RustBuffer.ByValue,`senderNoisePublicKey`: RustBuffer.ByValue,`localNoisePublicKey`: RustBuffer.ByValue,`allowNostrRouteExchange`: Byte,`hasLocalConsent`: Byte,`isSenderOrNostrBlocked`: Byte,`existingNpubOwnerNoiseKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_event_from_json(`json`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_event_to_json(`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_filter_matches(`filter`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_func_nostr_filter_to_json(`filter`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_friend_invite_binding_digest(`noisePublicKey`: RustBuffer.ByValue,`signingPublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_friend_invite_create_signed(`nickname`: RustBuffer.ByValue,`noisePublicKey`: RustBuffer.ByValue,`signingPublicKey`: RustBuffer.ByValue,`nostrPrivateKeyHex`: RustBuffer.ByValue,`ed25519SigningSeed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_friend_invite_ed25519_binding_digest(`noisePublicKey`: RustBuffer.ByValue,`signingPublicKey`: RustBuffer.ByValue,`nostrNpub`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_friend_invite_parse_from_text(`input`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_friend_invite_sign_binding(`nostrPrivateKey`: RustBuffer.ByValue,`noisePublicKey`: RustBuffer.ByValue,`signingPublicKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_friend_invite_sign_ed25519_binding(`ed25519SigningSeed`: RustBuffer.ByValue,`noisePublicKey`: RustBuffer.ByValue,`signingPublicKey`: RustBuffer.ByValue,`nostrNpub`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_friend_invite_to_deep_link_url(`invite`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_friend_invite_to_favorite_acceptance_payload(`invite`: RustBuffer.ByValue,`includeEd25519`: Byte,`routeRefresh`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_friend_invite_to_universal_url(`invite`: RustBuffer.ByValue,`useFragment`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_friend_invite_verify_binding(`noisePublicKey`: RustBuffer.ByValue,`signingPublicKey`: RustBuffer.ByValue,`nostrNpub`: RustBuffer.ByValue,`signature`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
@@ -5222,7 +5840,11 @@ fun uniffi_bitchat_core_fn_func_nostr_friend_invite_verify_ed25519_binding(`nois
 ): Byte
 fun uniffi_bitchat_core_fn_func_nostr_generate_keypair(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_geodm_conversation_key(`pubkeyHex`: RustBuffer.ByValue,`geohash`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_is_acceptable_gift_wrap_timestamp(`createdAtSecs`: Long,`nowSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_func_nostr_is_favorite_control_content(`content`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_bitchat_core_fn_func_nostr_is_gift_wrap_addressed_to(`giftWrap`: RustBuffer.ByValue,`recipientPubkeyHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
@@ -5231,6 +5853,8 @@ fun uniffi_bitchat_core_fn_func_nostr_is_plausible_rumor_timestamp(`tsSecs`: Lon
 fun uniffi_bitchat_core_fn_func_nostr_is_valid_private_key_hex(`privateKeyHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_bitchat_core_fn_func_nostr_missed_inbox_relays(`resolvedRelays`: RustBuffer.ByValue,`alreadySentTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_nip17_fallback_message_id(`senderPubkeyHex`: RustBuffer.ByValue,`rumorTimestampSecs`: Long,`content`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_nip44_conversation_key(`privateKey`: RustBuffer.ByValue,`peerXonlyPubkey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -5248,6 +5872,8 @@ fun uniffi_bitchat_core_fn_func_nostr_parse_favorite_control(`content`: RustBuff
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_parse_relay_directory_csv(`csv`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_parse_relay_message(`rawJson`: RustBuffer.ByValue,`maxBytes`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_parse_remote_media_strict_https(`content`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_pow_calculate_difficulty(`eventIdHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -5256,6 +5882,10 @@ fun uniffi_bitchat_core_fn_func_nostr_pow_mine_event(`event`: RustBuffer.ByValue
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_pow_validate_difficulty(`event`: RustBuffer.ByValue,`minimumDifficulty`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_bitchat_core_fn_func_nostr_relay_directory_live_policy(uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_relay_directory_local_policy(uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_relay_reconnect_backoff_ms(`attempt`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
 fun uniffi_bitchat_core_fn_func_nostr_relay_reconnect_next_attempt(`previousAttempts`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -5265,6 +5895,10 @@ fun uniffi_bitchat_core_fn_func_nostr_select_closest_relays(`entries`: RustBuffe
 fun uniffi_bitchat_core_fn_func_nostr_select_closest_relays_for_geohash(`entries`: RustBuffer.ByValue,`geohash`: RustBuffer.ByValue,`count`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_sign_event(`event`: RustBuffer.ByValue,`privateKeyHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_validate_directory_relay_address(`raw`: RustBuffer.ByValue,`allowOnion`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_nostr_validate_relay_directory_csv(`csvBytes`: RustBuffer.ByValue,`policy`: RustBuffer.ByValue,`baseline`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_nostr_validate_remote_https_url(`rawUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -5312,6 +5946,26 @@ fun uniffi_bitchat_core_fn_func_plan_outbound_fragments(`packet`: RustBuffer.ByV
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_prekey_bundle_signable_bytes(`bundle`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_privacy_effective_policy(`mode`: RustBuffer.ByValue,`prefs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_privacy_filter_passive_sampling_targets(`availableGeohashes`: RustBuffer.ByValue,`bookmarkedGeohashes`: RustBuffer.ByValue,`activeGeohash`: RustBuffer.ByValue,`allowLiveLocation`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_privacy_filter_presence_targets(`availableGeohashes`: RustBuffer.ByValue,`allowLiveLocation`: Byte,`isForeground`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_privacy_generate_opaque_subscription_id(`prefix`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_privacy_is_passive_sampling_allowed(`geohash`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_func_privacy_is_presence_precision_allowed(`geohash`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_func_privacy_panic_wipe_next_mode(`current`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_privacy_plan_live_subscription_revocation(`relaysForLiveSubs`: RustBuffer.ByValue,`relaysUsedByNonLiveSubs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_bitchat_core_fn_func_privacy_should_warn_share_precision(`geohash`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_bitchat_core_fn_func_privacy_should_wipe_on_transition(`from`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_bitchat_core_fn_func_private_media_stable_id(`senderPeerId`: RustBuffer.ByValue,`recipientPeerId`: RustBuffer.ByValue,`fileName`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_bitchat_core_fn_func_protocol_adaptive_relay_probability(`decrementedTtl`: Byte,`networkSize`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -6131,7 +6785,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_func_nostr_carrier_has_valid_geohash() != 31044.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_closed_should_keep_subscription() != 25731.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_compute_event_id() != 35747.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_create_bitchat_private_message() != 59232.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_create_dm_relay_list_event() != 62415.toShort()) {
@@ -6143,10 +6803,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_func_nostr_create_geohash_presence_event() != 42986.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_create_nip17_private_message_with_self_copy() != 28385.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_create_nip17_self_copy() != 51085.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_create_private_message() != 45391.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_create_private_message_configured() != 4962.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_decode_embedded_bitchat() != 45994.toShort()) {
@@ -6161,7 +6827,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_func_nostr_decrypt_legacy_v2() != 17749.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_decrypt_legacy_v2_with_limit() != 19174.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_decrypt_private_message() != 46495.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_decrypt_private_message_with_options() != 14329.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_default_dm_relays() != 60823.toShort()) {
@@ -6188,7 +6860,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_ack_embedded_no_recipient() != 19759.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_client_close() != 62148.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_client_event() != 25678.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_client_req() != 27033.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_favorite_control() != 40116.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_group_payload_embedded() != 1380.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_npub() != 9231.toShort()) {
@@ -6203,7 +6887,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_pm_embedded_no_recipient() != 4127.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_encode_signed_favorite_control() != 18813.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_encrypt_legacy_v2() != 44341.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_encrypt_legacy_v2_with_limit() != 358.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_evaluate_inbound_favorite_control() != 57551.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_evaluate_route_exchange_inbound() != 41452.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_event_from_json() != 52658.toShort()) {
@@ -6212,13 +6908,37 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_func_nostr_event_to_json() != 65334.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_filter_matches() != 63668.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_filter_to_json() != 48150.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_binding_digest() != 53957.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_create_signed() != 28507.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_ed25519_binding_digest() != 4931.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_parse_from_text() != 19207.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_sign_binding() != 3143.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_sign_ed25519_binding() != 62008.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_to_deep_link_url() != 59301.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_to_favorite_acceptance_payload() != 18006.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_to_universal_url() != 30972.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_friend_invite_verify_binding() != 17502.toShort()) {
@@ -6230,7 +6950,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_func_nostr_generate_keypair() != 48231.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_geodm_conversation_key() != 27208.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_is_acceptable_gift_wrap_timestamp() != 17668.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_is_favorite_control_content() != 4338.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_is_gift_wrap_addressed_to() != 36788.toShort()) {
@@ -6243,6 +6969,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_missed_inbox_relays() != 51587.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_nip17_fallback_message_id() != 42475.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_nip44_conversation_key() != 38962.toShort()) {
@@ -6269,6 +6998,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_func_nostr_parse_relay_directory_csv() != 31774.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_parse_relay_message() != 21615.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_parse_remote_media_strict_https() != 14536.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -6279,6 +7011,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_pow_validate_difficulty() != 65419.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_relay_directory_live_policy() != 19806.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_relay_directory_local_policy() != 9205.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_relay_reconnect_backoff_ms() != 54849.toShort()) {
@@ -6294,6 +7032,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_sign_event() != 61682.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_validate_directory_relay_address() != 8216.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_nostr_validate_relay_directory_csv() != 22875.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_nostr_validate_remote_https_url() != 48392.toShort()) {
@@ -6363,6 +7107,36 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_prekey_bundle_signable_bytes() != 49512.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_effective_policy() != 6173.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_filter_passive_sampling_targets() != 4088.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_filter_presence_targets() != 64052.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_generate_opaque_subscription_id() != 16140.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_is_passive_sampling_allowed() != 11720.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_is_presence_precision_allowed() != 24568.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_panic_wipe_next_mode() != 8811.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_plan_live_subscription_revocation() != 39699.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_should_warn_share_precision() != 22284.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_func_privacy_should_wipe_on_transition() != 5234.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_func_private_media_stable_id() != 49545.toShort()) {
@@ -6602,7 +7376,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_method_boundedratetracker_tracked_key_count() != 8068.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_bitchat_core_checksum_method_bridgesession_admit_mesh_carrier_bytes() != 25258.toShort()) {
+    if (lib.uniffi_bitchat_core_checksum_method_bridgesession_admit_mesh_carrier_bytes() != 61247.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_method_bridgesession_allow_inbound() != 61186.toShort()) {
@@ -6947,6 +7721,84 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_method_earlyciphertextbuffer_total_count() != 6485.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritenotificationqueue_cancel() != 17434.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritenotificationqueue_clear() != 8616.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritenotificationqueue_enqueue() != 27489.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritenotificationqueue_is_empty() != 57567.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritenotificationqueue_len() != 4617.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritenotificationqueue_peek_all() != 3724.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritenotificationqueue_take_all_ready() != 51486.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritenotificationqueue_take_ready_for_peer() != 17996.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_add_favorite() != 56730.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_all() != 6460.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_clear_all() != 38567.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_clear_relationship() != 60534.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_establish_mutual_favorite() != 35935.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_find_by_nostr_pubkey() != 47848.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_find_by_short_peer_id() != 14659.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_get() != 55209.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_is_empty() != 64209.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_is_favorite() != 13423.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_is_mutual() != 37308.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_len() != 43378.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_mutual_favorites() != 49163.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_our_favorites() != 41953.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_remove_favorite() != 49625.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_to_json() != 25006.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_update_nostr_public_key() != 2152.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_favoritesstore_update_peer_favorited_us() != 29952.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_method_fragmentreassembler_active_fragment_ids() != 24743.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -7214,6 +8066,24 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_method_linkauthstate_retire_peer_proofs() != 49412.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_accepts_token() != 10792.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_capture_token() != 41431.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_current_generation() != 18714.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_invalidate() != 11114.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_is_enabled() != 29206.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_livelocationaccesspolicy_set_enabled() != 48977.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_method_meshpeerregistry_active_peer_ids() != 9921.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -7317,6 +8187,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_method_messagerouter_on_receipt() != 1907.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_messagerouter_on_transport_failed() != 16378.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_method_messagerouter_on_transport_sent() != 18237.toShort()) {
@@ -7508,6 +8381,36 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_method_nostrpeerinteropstate_record_own_outgoing_rumor() != 24818.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_all() != 19791.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_clear() != 39128.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_is_empty() != 54220.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_len() != 40525.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_remove() != 40608.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_route_for_noise_key() != 15209.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_route_for_nostr_pubkey() != 10746.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_route_for_short_peer_id() != 31623.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_to_json() != 28362.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_nostrpeerroutestore_upsert() != 31380.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_method_packetdeduplicator_check_and_insert() != 11836.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -7616,6 +8519,42 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_method_relayengine_set_relay_enabled() != 59404.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_admit_event() != 44783.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_clear_all() != 40383.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_clear_all_quarantines() != 22973.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_clear_dedup() != 2334.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_clear_relay_quarantine() != 39036.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_dedup_contains() != 59033.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_dedup_len() != 22803.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_dedup_stats() != 27461.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_is_quarantined() != 28984.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_on_connected() != 15648.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_on_disconnected() != 41956.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_remaining_cooldown_ms() != 41191.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_method_spamfilter_check() != 39177.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -7703,6 +8642,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_constructor_earlyciphertextbuffer_new() != 64494.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_constructor_favoritenotificationqueue_new() != 59879.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_constructor_favoritesstore_from_json() != 8645.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_constructor_favoritesstore_new() != 27769.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_constructor_fragmentreassembler_android_compat() != 859.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -7740,6 +8688,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_constructor_linkauthstate_with_defaults() != 54873.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_constructor_livelocationaccesspolicy_new() != 61486.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_constructor_meshpeerregistry_new() != 15345.toShort()) {
@@ -7781,6 +8732,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_bitchat_core_checksum_constructor_nostrpeerinteropstate_new() != 4175.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_bitchat_core_checksum_constructor_nostrpeerroutestore_from_json() != 35787.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_constructor_nostrpeerroutestore_new() != 9842.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_constructor_nostrpeerroutestore_with_defaults() != 8690.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_bitchat_core_checksum_constructor_packetdeduplicator_new() != 24489.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -7797,6 +8757,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_constructor_relayengine_new() != 27105.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_constructor_relayinboundadmissiongate_new() != 37537.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_bitchat_core_checksum_constructor_relayinboundadmissiongate_with_defaults() != 14971.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_bitchat_core_checksum_constructor_spamfilter_new() != 12685.toShort()) {
@@ -8877,8 +9843,11 @@ public interface BridgeSessionInterface {
     
     /**
      * Decodes a `NostrCarrierPacket`, parses its `NostrEvent` JSON, verifies BIP-340 Schnorr
-     * strictly BEFORE charging depositor quotas, and applies Bridge uplink/downlink +
-     * Radio-Wins timeline admission.
+     * strictly BEFORE charging depositor quotas, and applies Bridge uplink/downlink admission.
+     *
+     * `should_inject_message` does NOT account for a radio copy that is already present, so the
+     * host can count the downlink first. Before adding a timeline row, the host must check
+     * `has_observed_radio_message` for the message's `radio_message_id_hint`.
      */
     fun `admitMeshCarrierBytes`(`carrierBytes`: kotlin.ByteArray, `fromPeerId`: kotlin.String, `directedToUs`: kotlin.Boolean, `relaysConnected`: kotlin.Boolean, `senderIsBlocked`: kotlin.Boolean, `nowMs`: kotlin.ULong): BridgeCarrierOutcome
     
@@ -9049,8 +10018,11 @@ open class BridgeSession: Disposable, AutoCloseable, BridgeSessionInterface
     
     /**
      * Decodes a `NostrCarrierPacket`, parses its `NostrEvent` JSON, verifies BIP-340 Schnorr
-     * strictly BEFORE charging depositor quotas, and applies Bridge uplink/downlink +
-     * Radio-Wins timeline admission.
+     * strictly BEFORE charging depositor quotas, and applies Bridge uplink/downlink admission.
+     *
+     * `should_inject_message` does NOT account for a radio copy that is already present, so the
+     * host can count the downlink first. Before adding a timeline row, the host must check
+     * `has_observed_radio_message` for the message's `radio_message_id_hint`.
      */override fun `admitMeshCarrierBytes`(`carrierBytes`: kotlin.ByteArray, `fromPeerId`: kotlin.String, `directedToUs`: kotlin.Boolean, `relaysConnected`: kotlin.Boolean, `senderIsBlocked`: kotlin.Boolean, `nowMs`: kotlin.ULong): BridgeCarrierOutcome {
             return FfiConverterTypeBridgeCarrierOutcome.lift(
     callWithPointer {
@@ -12333,6 +13305,841 @@ public object FfiConverterTypeEarlyCiphertextBuffer: FfiConverter<EarlyCiphertex
 //
 
 
+public interface FavoriteNotificationQueueInterface {
+    
+    fun `cancel`(`peerId`: kotlin.String): kotlin.Boolean
+    
+    fun `clear`()
+    
+    fun `enqueue`(`peerId`: kotlin.String, `isFavorite`: kotlin.Boolean, `cachedNostrNpub`: kotlin.String?, `senderNostrPubkeyHex`: kotlin.String?, `customFavoritePayload`: kotlin.String?)
+    
+    fun `isEmpty`(): kotlin.Boolean
+    
+    fun `len`(): kotlin.ULong
+    
+    fun `peekAll`(): List<PendingFavoriteNotificationRecord>
+    
+    fun `takeAllReady`(`currentSenderPubkeyHex`: kotlin.String?): List<PendingFavoriteNotificationRecord>
+    
+    fun `takeReadyForPeer`(`peerId`: kotlin.String, `currentSenderPubkeyHex`: kotlin.String?): PendingFavoriteNotificationRecord?
+    
+    companion object
+}
+
+open class FavoriteNotificationQueue: Disposable, AutoCloseable, FavoriteNotificationQueueInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+    constructor() :
+        this(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_favoritenotificationqueue_new(
+        _status)
+}
+    )
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_free_favoritenotificationqueue(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_bitchat_core_fn_clone_favoritenotificationqueue(pointer!!, status)
+        }
+    }
+
+    override fun `cancel`(`peerId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritenotificationqueue_cancel(
+        it, FfiConverterString.lower(`peerId`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `clear`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritenotificationqueue_clear(
+        it, _status)
+}
+    }
+    
+    
+
+    override fun `enqueue`(`peerId`: kotlin.String, `isFavorite`: kotlin.Boolean, `cachedNostrNpub`: kotlin.String?, `senderNostrPubkeyHex`: kotlin.String?, `customFavoritePayload`: kotlin.String?)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritenotificationqueue_enqueue(
+        it, FfiConverterString.lower(`peerId`),FfiConverterBoolean.lower(`isFavorite`),FfiConverterOptionalString.lower(`cachedNostrNpub`),FfiConverterOptionalString.lower(`senderNostrPubkeyHex`),FfiConverterOptionalString.lower(`customFavoritePayload`),_status)
+}
+    }
+    
+    
+
+    override fun `isEmpty`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritenotificationqueue_is_empty(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `len`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritenotificationqueue_len(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `peekAll`(): List<PendingFavoriteNotificationRecord> {
+            return FfiConverterSequenceTypePendingFavoriteNotificationRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritenotificationqueue_peek_all(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `takeAllReady`(`currentSenderPubkeyHex`: kotlin.String?): List<PendingFavoriteNotificationRecord> {
+            return FfiConverterSequenceTypePendingFavoriteNotificationRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritenotificationqueue_take_all_ready(
+        it, FfiConverterOptionalString.lower(`currentSenderPubkeyHex`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `takeReadyForPeer`(`peerId`: kotlin.String, `currentSenderPubkeyHex`: kotlin.String?): PendingFavoriteNotificationRecord? {
+            return FfiConverterOptionalTypePendingFavoriteNotificationRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritenotificationqueue_take_ready_for_peer(
+        it, FfiConverterString.lower(`peerId`),FfiConverterOptionalString.lower(`currentSenderPubkeyHex`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+    
+    companion object
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFavoriteNotificationQueue: FfiConverter<FavoriteNotificationQueue, Pointer> {
+
+    override fun lower(value: FavoriteNotificationQueue): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): FavoriteNotificationQueue {
+        return FavoriteNotificationQueue(value)
+    }
+
+    override fun read(buf: ByteBuffer): FavoriteNotificationQueue {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: FavoriteNotificationQueue) = 8UL
+
+    override fun write(value: FavoriteNotificationQueue, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+public interface FavoritesStoreInterface {
+    
+    fun `addFavorite`(`noisePublicKey`: kotlin.ByteArray, `peerNickname`: kotlin.String, `peerNostrPubkey`: kotlin.String?, `nowMs`: kotlin.Long): FavoriteRelationshipRecord
+    
+    fun `all`(): List<FavoriteRelationshipRecord>
+    
+    fun `clearAll`()
+    
+    fun `clearRelationship`(`noisePublicKey`: kotlin.ByteArray): FavoriteRelationshipRecord?
+    
+    fun `establishMutualFavorite`(`noisePublicKey`: kotlin.ByteArray, `peerNickname`: kotlin.String, `peerNostrPubkey`: kotlin.String?, `nowMs`: kotlin.Long): FavoriteRelationshipRecord
+    
+    fun `findByNostrPubkey`(`npubOrHex`: kotlin.String): FavoriteRelationshipRecord?
+    
+    fun `findByShortPeerId`(`shortPeerId`: kotlin.String): FavoriteRelationshipRecord?
+    
+    fun `get`(`noisePublicKey`: kotlin.ByteArray): FavoriteRelationshipRecord?
+    
+    fun `isEmpty`(): kotlin.Boolean
+    
+    fun `isFavorite`(`noisePublicKey`: kotlin.ByteArray): kotlin.Boolean
+    
+    fun `isMutual`(`noisePublicKey`: kotlin.ByteArray): kotlin.Boolean
+    
+    fun `len`(): kotlin.ULong
+    
+    fun `mutualFavorites`(): List<FavoriteRelationshipRecord>
+    
+    fun `ourFavorites`(): List<FavoriteRelationshipRecord>
+    
+    fun `removeFavorite`(`noisePublicKey`: kotlin.ByteArray, `nowMs`: kotlin.Long): FavoriteRelationshipRecord?
+    
+    fun `toJson`(): kotlin.String
+    
+    fun `updateNostrPublicKey`(`noisePublicKey`: kotlin.ByteArray, `nostrPubkey`: kotlin.String, `nowMs`: kotlin.Long): kotlin.Boolean
+    
+    fun `updatePeerFavoritedUs`(`noisePublicKey`: kotlin.ByteArray, `favorited`: kotlin.Boolean, `peerNickname`: kotlin.String?, `peerNostrPubkey`: kotlin.String?, `nowMs`: kotlin.Long): FavoritePeerUpdateOutcomeRecord
+    
+    companion object
+}
+
+open class FavoritesStore: Disposable, AutoCloseable, FavoritesStoreInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+    constructor() :
+        this(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_favoritesstore_new(
+        _status)
+}
+    )
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_free_favoritesstore(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_bitchat_core_fn_clone_favoritesstore(pointer!!, status)
+        }
+    }
+
+    
+    @Throws(NostrException::class)override fun `addFavorite`(`noisePublicKey`: kotlin.ByteArray, `peerNickname`: kotlin.String, `peerNostrPubkey`: kotlin.String?, `nowMs`: kotlin.Long): FavoriteRelationshipRecord {
+            return FfiConverterTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_add_favorite(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterString.lower(`peerNickname`),FfiConverterOptionalString.lower(`peerNostrPubkey`),FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `all`(): List<FavoriteRelationshipRecord> {
+            return FfiConverterSequenceTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_all(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `clearAll`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_clear_all(
+        it, _status)
+}
+    }
+    
+    
+
+    override fun `clearRelationship`(`noisePublicKey`: kotlin.ByteArray): FavoriteRelationshipRecord? {
+            return FfiConverterOptionalTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_clear_relationship(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(NostrException::class)override fun `establishMutualFavorite`(`noisePublicKey`: kotlin.ByteArray, `peerNickname`: kotlin.String, `peerNostrPubkey`: kotlin.String?, `nowMs`: kotlin.Long): FavoriteRelationshipRecord {
+            return FfiConverterTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_establish_mutual_favorite(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterString.lower(`peerNickname`),FfiConverterOptionalString.lower(`peerNostrPubkey`),FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `findByNostrPubkey`(`npubOrHex`: kotlin.String): FavoriteRelationshipRecord? {
+            return FfiConverterOptionalTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_find_by_nostr_pubkey(
+        it, FfiConverterString.lower(`npubOrHex`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `findByShortPeerId`(`shortPeerId`: kotlin.String): FavoriteRelationshipRecord? {
+            return FfiConverterOptionalTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_find_by_short_peer_id(
+        it, FfiConverterString.lower(`shortPeerId`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `get`(`noisePublicKey`: kotlin.ByteArray): FavoriteRelationshipRecord? {
+            return FfiConverterOptionalTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_get(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `isEmpty`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_is_empty(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `isFavorite`(`noisePublicKey`: kotlin.ByteArray): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_is_favorite(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `isMutual`(`noisePublicKey`: kotlin.ByteArray): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_is_mutual(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `len`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_len(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `mutualFavorites`(): List<FavoriteRelationshipRecord> {
+            return FfiConverterSequenceTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_mutual_favorites(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `ourFavorites`(): List<FavoriteRelationshipRecord> {
+            return FfiConverterSequenceTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_our_favorites(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `removeFavorite`(`noisePublicKey`: kotlin.ByteArray, `nowMs`: kotlin.Long): FavoriteRelationshipRecord? {
+            return FfiConverterOptionalTypeFavoriteRelationshipRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_remove_favorite(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(NostrException::class)override fun `toJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_to_json(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `updateNostrPublicKey`(`noisePublicKey`: kotlin.ByteArray, `nostrPubkey`: kotlin.String, `nowMs`: kotlin.Long): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_update_nostr_public_key(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterString.lower(`nostrPubkey`),FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(NostrException::class)override fun `updatePeerFavoritedUs`(`noisePublicKey`: kotlin.ByteArray, `favorited`: kotlin.Boolean, `peerNickname`: kotlin.String?, `peerNostrPubkey`: kotlin.String?, `nowMs`: kotlin.Long): FavoritePeerUpdateOutcomeRecord {
+            return FfiConverterTypeFavoritePeerUpdateOutcomeRecord.lift(
+    callWithPointer {
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_favoritesstore_update_peer_favorited_us(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterBoolean.lower(`favorited`),FfiConverterOptionalString.lower(`peerNickname`),FfiConverterOptionalString.lower(`peerNostrPubkey`),FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+    companion object {
+        
+    @Throws(NostrException::class) fun `fromJson`(`raw`: kotlin.String): FavoritesStore {
+            return FfiConverterTypeFavoritesStore.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_favoritesstore_from_json(
+        FfiConverterString.lower(`raw`),_status)
+}
+    )
+    }
+    
+
+        
+    }
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFavoritesStore: FfiConverter<FavoritesStore, Pointer> {
+
+    override fun lower(value: FavoritesStore): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): FavoritesStore {
+        return FavoritesStore(value)
+    }
+
+    override fun read(buf: ByteBuffer): FavoritesStore {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: FavoritesStore) = 8UL
+
+    override fun write(value: FavoritesStore, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
 /**
  * Thread-safe stateful fragment reassembler exported to Swift, Kotlin, and Python.
  */
@@ -15494,6 +17301,319 @@ public object FfiConverterTypeLinkAuthState: FfiConverter<LinkAuthState, Pointer
 //
 
 
+public interface LiveLocationAccessPolicyInterface {
+    
+    fun `acceptsToken`(`token`: kotlin.Long?): kotlin.Boolean
+    
+    fun `captureToken`(): kotlin.Long?
+    
+    fun `currentGeneration`(): kotlin.Long
+    
+    fun `invalidate`(): kotlin.Long
+    
+    fun `isEnabled`(): kotlin.Boolean
+    
+    fun `setEnabled`(`enabled`: kotlin.Boolean): LiveLocationTransitionFfi
+    
+    companion object
+}
+
+open class LiveLocationAccessPolicy: Disposable, AutoCloseable, LiveLocationAccessPolicyInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+    constructor(`initialEnabled`: kotlin.Boolean) :
+        this(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_livelocationaccesspolicy_new(
+        FfiConverterBoolean.lower(`initialEnabled`),_status)
+}
+    )
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_free_livelocationaccesspolicy(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_bitchat_core_fn_clone_livelocationaccesspolicy(pointer!!, status)
+        }
+    }
+
+    override fun `acceptsToken`(`token`: kotlin.Long?): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_livelocationaccesspolicy_accepts_token(
+        it, FfiConverterOptionalLong.lower(`token`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `captureToken`(): kotlin.Long? {
+            return FfiConverterOptionalLong.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_livelocationaccesspolicy_capture_token(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `currentGeneration`(): kotlin.Long {
+            return FfiConverterLong.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_livelocationaccesspolicy_current_generation(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `invalidate`(): kotlin.Long {
+            return FfiConverterLong.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_livelocationaccesspolicy_invalidate(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `isEnabled`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_livelocationaccesspolicy_is_enabled(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `setEnabled`(`enabled`: kotlin.Boolean): LiveLocationTransitionFfi {
+            return FfiConverterTypeLiveLocationTransitionFfi.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_livelocationaccesspolicy_set_enabled(
+        it, FfiConverterBoolean.lower(`enabled`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+    
+    companion object
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLiveLocationAccessPolicy: FfiConverter<LiveLocationAccessPolicy, Pointer> {
+
+    override fun lower(value: LiveLocationAccessPolicy): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): LiveLocationAccessPolicy {
+        return LiveLocationAccessPolicy(value)
+    }
+
+    override fun read(buf: ByteBuffer): LiveLocationAccessPolicy {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: LiveLocationAccessPolicy) = 8UL
+
+    override fun write(value: LiveLocationAccessPolicy, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
 public interface MeshPeerRegistryInterface {
     
     fun `activePeerIds`(): List<kotlin.String>
@@ -16441,6 +18561,12 @@ public interface MessageRouterInterface {
     
     fun `onReceipt`(`peerKey`: kotlin.String, `messageId`: kotlin.String, `isRead`: kotlin.Boolean): List<RouterCommand>
     
+    /**
+     * Report that handing a message to `transport` failed. Tries another live transport, then a
+     * courier; a failed courier or bridge deposit gives its slot back.
+     */
+    fun `onTransportFailed`(`peerKey`: kotlin.String, `messageId`: kotlin.String, `transport`: TransportKind, `nowMs`: kotlin.ULong): List<RouterCommand>
+    
     fun `onTransportSent`(`peerKey`: kotlin.String, `messageId`: kotlin.String, `transport`: TransportKind, `acceptedNostrRecipient`: kotlin.String?): List<RouterCommand>
     
     fun `pendingCount`(): kotlin.ULong
@@ -16568,6 +18694,22 @@ open class MessageRouter: Disposable, AutoCloseable, MessageRouterInterface
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_messagerouter_on_receipt(
         it, FfiConverterString.lower(`peerKey`),FfiConverterString.lower(`messageId`),FfiConverterBoolean.lower(`isRead`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Report that handing a message to `transport` failed. Tries another live transport, then a
+     * courier; a failed courier or bridge deposit gives its slot back.
+     */override fun `onTransportFailed`(`peerKey`: kotlin.String, `messageId`: kotlin.String, `transport`: TransportKind, `nowMs`: kotlin.ULong): List<RouterCommand> {
+            return FfiConverterSequenceTypeRouterCommand.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_messagerouter_on_transport_failed(
+        it, FfiConverterString.lower(`peerKey`),FfiConverterString.lower(`messageId`),FfiConverterTypeTransportKind.lower(`transport`),FfiConverterULong.lower(`nowMs`),_status)
 }
     }
     )
@@ -18778,6 +20920,397 @@ public object FfiConverterTypeNostrPeerInteropState: FfiConverter<NostrPeerInter
 //
 
 
+public interface NostrPeerRouteStoreInterface {
+    
+    fun `all`(): List<NostrPeerRouteRecord>
+    
+    fun `clear`()
+    
+    fun `isEmpty`(): kotlin.Boolean
+    
+    fun `len`(): kotlin.ULong
+    
+    fun `remove`(`noisePublicKey`: kotlin.ByteArray): NostrPeerRouteRecord?
+    
+    fun `routeForNoiseKey`(`noisePublicKey`: kotlin.ByteArray): NostrPeerRouteRecord?
+    
+    fun `routeForNostrPubkey`(`npubOrHex`: kotlin.String): NostrPeerRouteRecord?
+    
+    fun `routeForShortPeerId`(`shortPeerId`: kotlin.String): NostrPeerRouteRecord?
+    
+    fun `toJson`(): kotlin.String
+    
+    fun `upsert`(`peerNoisePublicKey`: kotlin.ByteArray, `nostrPubkeyOrNpub`: kotlin.String, `peerNickname`: kotlin.String, `nowMs`: kotlin.Long, `authenticatedOverNoise`: kotlin.Boolean): kotlin.Boolean
+    
+    companion object
+}
+
+open class NostrPeerRouteStore: Disposable, AutoCloseable, NostrPeerRouteStoreInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+    constructor(`maxRoutes`: kotlin.UInt) :
+        this(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_nostrpeerroutestore_new(
+        FfiConverterUInt.lower(`maxRoutes`),_status)
+}
+    )
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_free_nostrpeerroutestore(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_bitchat_core_fn_clone_nostrpeerroutestore(pointer!!, status)
+        }
+    }
+
+    override fun `all`(): List<NostrPeerRouteRecord> {
+            return FfiConverterSequenceTypeNostrPeerRouteRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_all(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `clear`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_clear(
+        it, _status)
+}
+    }
+    
+    
+
+    override fun `isEmpty`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_is_empty(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `len`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_len(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `remove`(`noisePublicKey`: kotlin.ByteArray): NostrPeerRouteRecord? {
+            return FfiConverterOptionalTypeNostrPeerRouteRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_remove(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `routeForNoiseKey`(`noisePublicKey`: kotlin.ByteArray): NostrPeerRouteRecord? {
+            return FfiConverterOptionalTypeNostrPeerRouteRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_route_for_noise_key(
+        it, FfiConverterByteArray.lower(`noisePublicKey`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `routeForNostrPubkey`(`npubOrHex`: kotlin.String): NostrPeerRouteRecord? {
+            return FfiConverterOptionalTypeNostrPeerRouteRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_route_for_nostr_pubkey(
+        it, FfiConverterString.lower(`npubOrHex`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `routeForShortPeerId`(`shortPeerId`: kotlin.String): NostrPeerRouteRecord? {
+            return FfiConverterOptionalTypeNostrPeerRouteRecord.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_route_for_short_peer_id(
+        it, FfiConverterString.lower(`shortPeerId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(NostrException::class)override fun `toJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_to_json(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `upsert`(`peerNoisePublicKey`: kotlin.ByteArray, `nostrPubkeyOrNpub`: kotlin.String, `peerNickname`: kotlin.String, `nowMs`: kotlin.Long, `authenticatedOverNoise`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_nostrpeerroutestore_upsert(
+        it, FfiConverterByteArray.lower(`peerNoisePublicKey`),FfiConverterString.lower(`nostrPubkeyOrNpub`),FfiConverterString.lower(`peerNickname`),FfiConverterLong.lower(`nowMs`),FfiConverterBoolean.lower(`authenticatedOverNoise`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+    companion object {
+        
+    @Throws(NostrException::class) fun `fromJson`(`raw`: kotlin.String, `maxRoutes`: kotlin.UInt): NostrPeerRouteStore {
+            return FfiConverterTypeNostrPeerRouteStore.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_nostrpeerroutestore_from_json(
+        FfiConverterString.lower(`raw`),FfiConverterUInt.lower(`maxRoutes`),_status)
+}
+    )
+    }
+    
+
+         fun `withDefaults`(): NostrPeerRouteStore {
+            return FfiConverterTypeNostrPeerRouteStore.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_nostrpeerroutestore_with_defaults(
+        _status)
+}
+    )
+    }
+    
+
+        
+    }
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNostrPeerRouteStore: FfiConverter<NostrPeerRouteStore, Pointer> {
+
+    override fun lower(value: NostrPeerRouteStore): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): NostrPeerRouteStore {
+        return NostrPeerRouteStore(value)
+    }
+
+    override fun read(buf: ByteBuffer): NostrPeerRouteStore {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: NostrPeerRouteStore) = 8UL
+
+    override fun write(value: NostrPeerRouteStore, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
 /**
  * Thread-safe bounded, time-expiring packet/handshake deduplication cache exported via UniFFI.
  */
@@ -20369,6 +22902,408 @@ public object FfiConverterTypeRelayEngine: FfiConverter<RelayEngine, Pointer> {
     override fun allocationSize(value: RelayEngine) = 8UL
 
     override fun write(value: RelayEngine, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+public interface RelayInboundAdmissionGateInterface {
+    
+    fun `admitEvent`(`relayKey`: kotlin.String, `event`: NostrEvent, `filter`: NostrFilterRecord?, `allowedRelays`: List<kotlin.String>?, `observeOnly`: kotlin.Boolean, `nowMs`: kotlin.ULong): RelayEventAdmissionFfi
+    
+    fun `clearAll`()
+    
+    fun `clearAllQuarantines`()
+    
+    fun `clearDedup`()
+    
+    fun `clearRelayQuarantine`(`relayKey`: kotlin.String)
+    
+    fun `dedupContains`(`eventId`: kotlin.String): kotlin.Boolean
+    
+    fun `dedupLen`(): kotlin.ULong
+    
+    fun `dedupStats`(): NostrDeduplicationStats
+    
+    fun `isQuarantined`(`relayKey`: kotlin.String, `nowMs`: kotlin.ULong): kotlin.Boolean
+    
+    fun `onConnected`(`relayKey`: kotlin.String, `nowMs`: kotlin.ULong)
+    
+    fun `onDisconnected`(`relayKey`: kotlin.String, `nowMs`: kotlin.ULong)
+    
+    fun `remainingCooldownMs`(`relayKey`: kotlin.String, `nowMs`: kotlin.ULong): kotlin.ULong
+    
+    companion object
+}
+
+open class RelayInboundAdmissionGate: Disposable, AutoCloseable, RelayInboundAdmissionGateInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+    constructor(`dedupCapacity`: kotlin.UInt, `config`: RelayQuarantineConfigRecord) :
+        this(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_relayinboundadmissiongate_new(
+        FfiConverterUInt.lower(`dedupCapacity`),FfiConverterTypeRelayQuarantineConfigRecord.lower(`config`),_status)
+}
+    )
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_free_relayinboundadmissiongate(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_bitchat_core_fn_clone_relayinboundadmissiongate(pointer!!, status)
+        }
+    }
+
+    override fun `admitEvent`(`relayKey`: kotlin.String, `event`: NostrEvent, `filter`: NostrFilterRecord?, `allowedRelays`: List<kotlin.String>?, `observeOnly`: kotlin.Boolean, `nowMs`: kotlin.ULong): RelayEventAdmissionFfi {
+            return FfiConverterTypeRelayEventAdmissionFfi.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_admit_event(
+        it, FfiConverterString.lower(`relayKey`),FfiConverterTypeNostrEvent.lower(`event`),FfiConverterOptionalTypeNostrFilterRecord.lower(`filter`),FfiConverterOptionalSequenceString.lower(`allowedRelays`),FfiConverterBoolean.lower(`observeOnly`),FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `clearAll`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_clear_all(
+        it, _status)
+}
+    }
+    
+    
+
+    override fun `clearAllQuarantines`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_clear_all_quarantines(
+        it, _status)
+}
+    }
+    
+    
+
+    override fun `clearDedup`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_clear_dedup(
+        it, _status)
+}
+    }
+    
+    
+
+    override fun `clearRelayQuarantine`(`relayKey`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_clear_relay_quarantine(
+        it, FfiConverterString.lower(`relayKey`),_status)
+}
+    }
+    
+    
+
+    override fun `dedupContains`(`eventId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_dedup_contains(
+        it, FfiConverterString.lower(`eventId`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `dedupLen`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_dedup_len(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `dedupStats`(): NostrDeduplicationStats {
+            return FfiConverterTypeNostrDeduplicationStats.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_dedup_stats(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `isQuarantined`(`relayKey`: kotlin.String, `nowMs`: kotlin.ULong): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_is_quarantined(
+        it, FfiConverterString.lower(`relayKey`),FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `onConnected`(`relayKey`: kotlin.String, `nowMs`: kotlin.ULong)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_on_connected(
+        it, FfiConverterString.lower(`relayKey`),FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    
+    
+
+    override fun `onDisconnected`(`relayKey`: kotlin.String, `nowMs`: kotlin.ULong)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_on_disconnected(
+        it, FfiConverterString.lower(`relayKey`),FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    
+    
+
+    override fun `remainingCooldownMs`(`relayKey`: kotlin.String, `nowMs`: kotlin.ULong): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_method_relayinboundadmissiongate_remaining_cooldown_ms(
+        it, FfiConverterString.lower(`relayKey`),FfiConverterULong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+    companion object {
+         fun `withDefaults`(): RelayInboundAdmissionGate {
+            return FfiConverterTypeRelayInboundAdmissionGate.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_constructor_relayinboundadmissiongate_with_defaults(
+        _status)
+}
+    )
+    }
+    
+
+        
+    }
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRelayInboundAdmissionGate: FfiConverter<RelayInboundAdmissionGate, Pointer> {
+
+    override fun lower(value: RelayInboundAdmissionGate): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): RelayInboundAdmissionGate {
+        return RelayInboundAdmissionGate(value)
+    }
+
+    override fun read(buf: ByteBuffer): RelayInboundAdmissionGate {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: RelayInboundAdmissionGate) = 8UL
+
+    override fun write(value: RelayInboundAdmissionGate, buf: ByteBuffer) {
         // The Rust code always expects pointers written as 8 bytes,
         // and will fail to compile if they don't fit.
         buf.putLong(Pointer.nativeValue(lower(value)))
@@ -22768,7 +25703,9 @@ data class DecryptedPrivateMessage (
     var `timestamp`: kotlin.Long, 
     var `format`: EnvelopeFormat, 
     var `rumorId`: kotlin.String, 
-    var `rumorTags`: List<List<kotlin.String>>
+    var `rumorTags`: List<List<kotlin.String>>, 
+    var `originalMessageId`: kotlin.String?, 
+    var `wireModeHint`: kotlin.String?
 ) {
     
     companion object
@@ -22786,6 +25723,8 @@ public object FfiConverterTypeDecryptedPrivateMessage: FfiConverterRustBuffer<De
             FfiConverterTypeEnvelopeFormat.read(buf),
             FfiConverterString.read(buf),
             FfiConverterSequenceSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -22795,7 +25734,9 @@ public object FfiConverterTypeDecryptedPrivateMessage: FfiConverterRustBuffer<De
             FfiConverterLong.allocationSize(value.`timestamp`) +
             FfiConverterTypeEnvelopeFormat.allocationSize(value.`format`) +
             FfiConverterString.allocationSize(value.`rumorId`) +
-            FfiConverterSequenceSequenceString.allocationSize(value.`rumorTags`)
+            FfiConverterSequenceSequenceString.allocationSize(value.`rumorTags`) +
+            FfiConverterOptionalString.allocationSize(value.`originalMessageId`) +
+            FfiConverterOptionalString.allocationSize(value.`wireModeHint`)
     )
 
     override fun write(value: DecryptedPrivateMessage, buf: ByteBuffer) {
@@ -22805,6 +25746,8 @@ public object FfiConverterTypeDecryptedPrivateMessage: FfiConverterRustBuffer<De
             FfiConverterTypeEnvelopeFormat.write(value.`format`, buf)
             FfiConverterString.write(value.`rumorId`, buf)
             FfiConverterSequenceSequenceString.write(value.`rumorTags`, buf)
+            FfiConverterOptionalString.write(value.`originalMessageId`, buf)
+            FfiConverterOptionalString.write(value.`wireModeHint`, buf)
     }
 }
 
@@ -22978,13 +25921,175 @@ public object FfiConverterTypeDownlinkDrainBatch: FfiConverterRustBuffer<Downlin
 
 
 
+data class EffectivePrivacyPolicyFfi (
+    var `mode`: PrivacyModeFfi, 
+    var `forceTor`: kotlin.Boolean, 
+    var `torEnabled`: kotlin.Boolean, 
+    var `persistPrivateHistory`: kotlin.Boolean, 
+    var `sendReadReceipts`: kotlin.Boolean, 
+    var `allowDmRelayListPublish`: kotlin.Boolean, 
+    var `allowNostrRouteExchange`: kotlin.Boolean, 
+    var `allowBridge`: kotlin.Boolean, 
+    var `allowClearnetGeocoding`: kotlin.Boolean, 
+    var `allowCrewLocationSharing`: kotlin.Boolean, 
+    var `allowWifiBulkOrTriband`: kotlin.Boolean, 
+    var `hideNotificationPreviews`: kotlin.Boolean, 
+    var `allowNearbyNotifications`: kotlin.Boolean, 
+    var `hideAppSwitcherScreen`: kotlin.Boolean, 
+    var `disableKeyboardLearning`: kotlin.Boolean, 
+    var `allowLiveVoiceAutoPlay`: kotlin.Boolean, 
+    var `allowRemoteMediaAutoFetch`: kotlin.Boolean, 
+    var `tripleTapPanicArmed`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeEffectivePrivacyPolicyFfi: FfiConverterRustBuffer<EffectivePrivacyPolicyFfi> {
+    override fun read(buf: ByteBuffer): EffectivePrivacyPolicyFfi {
+        return EffectivePrivacyPolicyFfi(
+            FfiConverterTypePrivacyModeFfi.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: EffectivePrivacyPolicyFfi) = (
+            FfiConverterTypePrivacyModeFfi.allocationSize(value.`mode`) +
+            FfiConverterBoolean.allocationSize(value.`forceTor`) +
+            FfiConverterBoolean.allocationSize(value.`torEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`persistPrivateHistory`) +
+            FfiConverterBoolean.allocationSize(value.`sendReadReceipts`) +
+            FfiConverterBoolean.allocationSize(value.`allowDmRelayListPublish`) +
+            FfiConverterBoolean.allocationSize(value.`allowNostrRouteExchange`) +
+            FfiConverterBoolean.allocationSize(value.`allowBridge`) +
+            FfiConverterBoolean.allocationSize(value.`allowClearnetGeocoding`) +
+            FfiConverterBoolean.allocationSize(value.`allowCrewLocationSharing`) +
+            FfiConverterBoolean.allocationSize(value.`allowWifiBulkOrTriband`) +
+            FfiConverterBoolean.allocationSize(value.`hideNotificationPreviews`) +
+            FfiConverterBoolean.allocationSize(value.`allowNearbyNotifications`) +
+            FfiConverterBoolean.allocationSize(value.`hideAppSwitcherScreen`) +
+            FfiConverterBoolean.allocationSize(value.`disableKeyboardLearning`) +
+            FfiConverterBoolean.allocationSize(value.`allowLiveVoiceAutoPlay`) +
+            FfiConverterBoolean.allocationSize(value.`allowRemoteMediaAutoFetch`) +
+            FfiConverterBoolean.allocationSize(value.`tripleTapPanicArmed`)
+    )
+
+    override fun write(value: EffectivePrivacyPolicyFfi, buf: ByteBuffer) {
+            FfiConverterTypePrivacyModeFfi.write(value.`mode`, buf)
+            FfiConverterBoolean.write(value.`forceTor`, buf)
+            FfiConverterBoolean.write(value.`torEnabled`, buf)
+            FfiConverterBoolean.write(value.`persistPrivateHistory`, buf)
+            FfiConverterBoolean.write(value.`sendReadReceipts`, buf)
+            FfiConverterBoolean.write(value.`allowDmRelayListPublish`, buf)
+            FfiConverterBoolean.write(value.`allowNostrRouteExchange`, buf)
+            FfiConverterBoolean.write(value.`allowBridge`, buf)
+            FfiConverterBoolean.write(value.`allowClearnetGeocoding`, buf)
+            FfiConverterBoolean.write(value.`allowCrewLocationSharing`, buf)
+            FfiConverterBoolean.write(value.`allowWifiBulkOrTriband`, buf)
+            FfiConverterBoolean.write(value.`hideNotificationPreviews`, buf)
+            FfiConverterBoolean.write(value.`allowNearbyNotifications`, buf)
+            FfiConverterBoolean.write(value.`hideAppSwitcherScreen`, buf)
+            FfiConverterBoolean.write(value.`disableKeyboardLearning`, buf)
+            FfiConverterBoolean.write(value.`allowLiveVoiceAutoPlay`, buf)
+            FfiConverterBoolean.write(value.`allowRemoteMediaAutoFetch`, buf)
+            FfiConverterBoolean.write(value.`tripleTapPanicArmed`, buf)
+    }
+}
+
+
+
+data class FavoriteControlAdmissionInputFfi (
+    var `content`: kotlin.String, 
+    var `transport`: FavoriteControlTransportFfi, 
+    var `localNoisePublicKey`: kotlin.ByteArray, 
+    var `isSenderBlocked`: kotlin.Boolean, 
+    var `storesLoaded`: kotlin.Boolean, 
+    var `existingNpubOwnerNoiseKey`: kotlin.ByteArray?, 
+    var `existingStoredNostrPubkeyForTarget`: kotlin.String?, 
+    var `isLocallyKnownContact`: kotlin.Boolean, 
+    var `pinnedSigningKey`: kotlin.ByteArray?, 
+    var `authenticatedNoiseSigningKey`: kotlin.ByteArray?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFavoriteControlAdmissionInputFfi: FfiConverterRustBuffer<FavoriteControlAdmissionInputFfi> {
+    override fun read(buf: ByteBuffer): FavoriteControlAdmissionInputFfi {
+        return FavoriteControlAdmissionInputFfi(
+            FfiConverterString.read(buf),
+            FfiConverterTypeFavoriteControlTransportFfi.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FavoriteControlAdmissionInputFfi) = (
+            FfiConverterString.allocationSize(value.`content`) +
+            FfiConverterTypeFavoriteControlTransportFfi.allocationSize(value.`transport`) +
+            FfiConverterByteArray.allocationSize(value.`localNoisePublicKey`) +
+            FfiConverterBoolean.allocationSize(value.`isSenderBlocked`) +
+            FfiConverterBoolean.allocationSize(value.`storesLoaded`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`existingNpubOwnerNoiseKey`) +
+            FfiConverterOptionalString.allocationSize(value.`existingStoredNostrPubkeyForTarget`) +
+            FfiConverterBoolean.allocationSize(value.`isLocallyKnownContact`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`pinnedSigningKey`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`authenticatedNoiseSigningKey`)
+    )
+
+    override fun write(value: FavoriteControlAdmissionInputFfi, buf: ByteBuffer) {
+            FfiConverterString.write(value.`content`, buf)
+            FfiConverterTypeFavoriteControlTransportFfi.write(value.`transport`, buf)
+            FfiConverterByteArray.write(value.`localNoisePublicKey`, buf)
+            FfiConverterBoolean.write(value.`isSenderBlocked`, buf)
+            FfiConverterBoolean.write(value.`storesLoaded`, buf)
+            FfiConverterOptionalByteArray.write(value.`existingNpubOwnerNoiseKey`, buf)
+            FfiConverterOptionalString.write(value.`existingStoredNostrPubkeyForTarget`, buf)
+            FfiConverterBoolean.write(value.`isLocallyKnownContact`, buf)
+            FfiConverterOptionalByteArray.write(value.`pinnedSigningKey`, buf)
+            FfiConverterOptionalByteArray.write(value.`authenticatedNoiseSigningKey`, buf)
+    }
+}
+
+
+
 data class FavoriteControlMessage (
     var `isFavorite`: kotlin.Boolean, 
     var `npub`: kotlin.String?, 
     var `noisePublicKey`: kotlin.ByteArray?, 
     var `signingPublicKey`: kotlin.ByteArray?, 
     var `bindingSignature`: kotlin.ByteArray?, 
-    var `ed25519BindingSignature`: kotlin.ByteArray?
+    var `ed25519BindingSignature`: kotlin.ByteArray?, 
+    var `rawNpubToken`: kotlin.String?, 
+    var `isRouteRefresh`: kotlin.Boolean
 ) {
     
     companion object
@@ -23002,6 +26107,8 @@ public object FfiConverterTypeFavoriteControlMessage: FfiConverterRustBuffer<Fav
             FfiConverterOptionalByteArray.read(buf),
             FfiConverterOptionalByteArray.read(buf),
             FfiConverterOptionalByteArray.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -23011,7 +26118,9 @@ public object FfiConverterTypeFavoriteControlMessage: FfiConverterRustBuffer<Fav
             FfiConverterOptionalByteArray.allocationSize(value.`noisePublicKey`) +
             FfiConverterOptionalByteArray.allocationSize(value.`signingPublicKey`) +
             FfiConverterOptionalByteArray.allocationSize(value.`bindingSignature`) +
-            FfiConverterOptionalByteArray.allocationSize(value.`ed25519BindingSignature`)
+            FfiConverterOptionalByteArray.allocationSize(value.`ed25519BindingSignature`) +
+            FfiConverterOptionalString.allocationSize(value.`rawNpubToken`) +
+            FfiConverterBoolean.allocationSize(value.`isRouteRefresh`)
     )
 
     override fun write(value: FavoriteControlMessage, buf: ByteBuffer) {
@@ -23021,6 +26130,96 @@ public object FfiConverterTypeFavoriteControlMessage: FfiConverterRustBuffer<Fav
             FfiConverterOptionalByteArray.write(value.`signingPublicKey`, buf)
             FfiConverterOptionalByteArray.write(value.`bindingSignature`, buf)
             FfiConverterOptionalByteArray.write(value.`ed25519BindingSignature`, buf)
+            FfiConverterOptionalString.write(value.`rawNpubToken`, buf)
+            FfiConverterBoolean.write(value.`isRouteRefresh`, buf)
+    }
+}
+
+
+
+data class FavoritePeerUpdateOutcomeRecord (
+    var `stateChanged`: kotlin.Boolean, 
+    var `relationship`: FavoriteRelationshipRecord?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFavoritePeerUpdateOutcomeRecord: FfiConverterRustBuffer<FavoritePeerUpdateOutcomeRecord> {
+    override fun read(buf: ByteBuffer): FavoritePeerUpdateOutcomeRecord {
+        return FavoritePeerUpdateOutcomeRecord(
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeFavoriteRelationshipRecord.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FavoritePeerUpdateOutcomeRecord) = (
+            FfiConverterBoolean.allocationSize(value.`stateChanged`) +
+            FfiConverterOptionalTypeFavoriteRelationshipRecord.allocationSize(value.`relationship`)
+    )
+
+    override fun write(value: FavoritePeerUpdateOutcomeRecord, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`stateChanged`, buf)
+            FfiConverterOptionalTypeFavoriteRelationshipRecord.write(value.`relationship`, buf)
+    }
+}
+
+
+
+data class FavoriteRelationshipRecord (
+    var `peerNoisePublicKey`: kotlin.ByteArray, 
+    var `peerNostrPublicKey`: kotlin.String?, 
+    var `peerNickname`: kotlin.String, 
+    var `isFavorite`: kotlin.Boolean, 
+    var `theyFavoritedUs`: kotlin.Boolean, 
+    var `isMutual`: kotlin.Boolean, 
+    var `favoritedAtMs`: kotlin.Long, 
+    var `lastUpdatedMs`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFavoriteRelationshipRecord: FfiConverterRustBuffer<FavoriteRelationshipRecord> {
+    override fun read(buf: ByteBuffer): FavoriteRelationshipRecord {
+        return FavoriteRelationshipRecord(
+            FfiConverterByteArray.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FavoriteRelationshipRecord) = (
+            FfiConverterByteArray.allocationSize(value.`peerNoisePublicKey`) +
+            FfiConverterOptionalString.allocationSize(value.`peerNostrPublicKey`) +
+            FfiConverterString.allocationSize(value.`peerNickname`) +
+            FfiConverterBoolean.allocationSize(value.`isFavorite`) +
+            FfiConverterBoolean.allocationSize(value.`theyFavoritedUs`) +
+            FfiConverterBoolean.allocationSize(value.`isMutual`) +
+            FfiConverterLong.allocationSize(value.`favoritedAtMs`) +
+            FfiConverterLong.allocationSize(value.`lastUpdatedMs`)
+    )
+
+    override fun write(value: FavoriteRelationshipRecord, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`peerNoisePublicKey`, buf)
+            FfiConverterOptionalString.write(value.`peerNostrPublicKey`, buf)
+            FfiConverterString.write(value.`peerNickname`, buf)
+            FfiConverterBoolean.write(value.`isFavorite`, buf)
+            FfiConverterBoolean.write(value.`theyFavoritedUs`, buf)
+            FfiConverterBoolean.write(value.`isMutual`, buf)
+            FfiConverterLong.write(value.`favoritedAtMs`, buf)
+            FfiConverterLong.write(value.`lastUpdatedMs`, buf)
     }
 }
 
@@ -23157,6 +26356,62 @@ public object FfiConverterTypeFragmentReassemblerPolicy: FfiConverterRustBuffer<
             FfiConverterULong.write(value.`streamTtlMs`, buf)
             FfiConverterULong.write(value.`maxAssemblyLifetimeMs`, buf)
             FfiConverterBoolean.write(value.`evictOnFull`, buf)
+    }
+}
+
+
+
+data class FriendInviteRecord (
+    var `version`: kotlin.String, 
+    var `nickname`: kotlin.String, 
+    var `noisePublicKey`: kotlin.ByteArray, 
+    var `signingPublicKey`: kotlin.ByteArray, 
+    var `nostrNpub`: kotlin.String, 
+    var `nostrPubkeyHex`: kotlin.String, 
+    var `bindingSignature`: kotlin.ByteArray, 
+    var `ed25519BindingSignature`: kotlin.ByteArray?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFriendInviteRecord: FfiConverterRustBuffer<FriendInviteRecord> {
+    override fun read(buf: ByteBuffer): FriendInviteRecord {
+        return FriendInviteRecord(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FriendInviteRecord) = (
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`nickname`) +
+            FfiConverterByteArray.allocationSize(value.`noisePublicKey`) +
+            FfiConverterByteArray.allocationSize(value.`signingPublicKey`) +
+            FfiConverterString.allocationSize(value.`nostrNpub`) +
+            FfiConverterString.allocationSize(value.`nostrPubkeyHex`) +
+            FfiConverterByteArray.allocationSize(value.`bindingSignature`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`ed25519BindingSignature`)
+    )
+
+    override fun write(value: FriendInviteRecord, buf: ByteBuffer) {
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`nickname`, buf)
+            FfiConverterByteArray.write(value.`noisePublicKey`, buf)
+            FfiConverterByteArray.write(value.`signingPublicKey`, buf)
+            FfiConverterString.write(value.`nostrNpub`, buf)
+            FfiConverterString.write(value.`nostrPubkeyHex`, buf)
+            FfiConverterByteArray.write(value.`bindingSignature`, buf)
+            FfiConverterOptionalByteArray.write(value.`ed25519BindingSignature`, buf)
     }
 }
 
@@ -24478,6 +27733,74 @@ public object FfiConverterTypeLinkOwnerRef: FfiConverterRustBuffer<LinkOwnerRef>
 
 
 
+data class LiveLocationTransitionFfi (
+    var `changed`: kotlin.Boolean, 
+    var `revoked`: kotlin.Boolean, 
+    var `generation`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLiveLocationTransitionFfi: FfiConverterRustBuffer<LiveLocationTransitionFfi> {
+    override fun read(buf: ByteBuffer): LiveLocationTransitionFfi {
+        return LiveLocationTransitionFfi(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LiveLocationTransitionFfi) = (
+            FfiConverterBoolean.allocationSize(value.`changed`) +
+            FfiConverterBoolean.allocationSize(value.`revoked`) +
+            FfiConverterLong.allocationSize(value.`generation`)
+    )
+
+    override fun write(value: LiveLocationTransitionFfi, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`changed`, buf)
+            FfiConverterBoolean.write(value.`revoked`, buf)
+            FfiConverterLong.write(value.`generation`, buf)
+    }
+}
+
+
+
+data class LiveSubscriptionRevocationPlanFfi (
+    var `closeOnSharedRelays`: List<kotlin.String>, 
+    var `disconnectLiveOnlyRelays`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLiveSubscriptionRevocationPlanFfi: FfiConverterRustBuffer<LiveSubscriptionRevocationPlanFfi> {
+    override fun read(buf: ByteBuffer): LiveSubscriptionRevocationPlanFfi {
+        return LiveSubscriptionRevocationPlanFfi(
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LiveSubscriptionRevocationPlanFfi) = (
+            FfiConverterSequenceString.allocationSize(value.`closeOnSharedRelays`) +
+            FfiConverterSequenceString.allocationSize(value.`disconnectLiveOnlyRelays`)
+    )
+
+    override fun write(value: LiveSubscriptionRevocationPlanFfi, buf: ByteBuffer) {
+            FfiConverterSequenceString.write(value.`closeOnSharedRelays`, buf)
+            FfiConverterSequenceString.write(value.`disconnectLiveOnlyRelays`, buf)
+    }
+}
+
+
+
 data class MeshPeerRecord (
     var `peerId`: kotlin.String, 
     var `nickname`: kotlin.String, 
@@ -24585,6 +27908,42 @@ public object FfiConverterTypeMeshPingPayload: FfiConverterRustBuffer<MeshPingPa
     override fun write(value: MeshPingPayload, buf: ByteBuffer) {
             FfiConverterByteArray.write(value.`nonce`, buf)
             FfiConverterUByte.write(value.`originTtl`, buf)
+    }
+}
+
+
+
+data class Nip17OutgoingPairFfi (
+    var `rumorId`: kotlin.String, 
+    var `toRecipient`: NostrEvent, 
+    var `selfCopy`: NostrEvent
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNip17OutgoingPairFfi: FfiConverterRustBuffer<Nip17OutgoingPairFfi> {
+    override fun read(buf: ByteBuffer): Nip17OutgoingPairFfi {
+        return Nip17OutgoingPairFfi(
+            FfiConverterString.read(buf),
+            FfiConverterTypeNostrEvent.read(buf),
+            FfiConverterTypeNostrEvent.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: Nip17OutgoingPairFfi) = (
+            FfiConverterString.allocationSize(value.`rumorId`) +
+            FfiConverterTypeNostrEvent.allocationSize(value.`toRecipient`) +
+            FfiConverterTypeNostrEvent.allocationSize(value.`selfCopy`)
+    )
+
+    override fun write(value: Nip17OutgoingPairFfi, buf: ByteBuffer) {
+            FfiConverterString.write(value.`rumorId`, buf)
+            FfiConverterTypeNostrEvent.write(value.`toRecipient`, buf)
+            FfiConverterTypeNostrEvent.write(value.`selfCopy`, buf)
     }
 }
 
@@ -24946,6 +28305,90 @@ public object FfiConverterTypeNostrEvent: FfiConverterRustBuffer<NostrEvent> {
 
 
 
+data class NostrFilterRecord (
+    var `ids`: List<kotlin.String>?, 
+    var `authors`: List<kotlin.String>?, 
+    var `kinds`: List<kotlin.UInt>?, 
+    var `since`: kotlin.Long?, 
+    var `until`: kotlin.Long?, 
+    var `limit`: kotlin.UInt?, 
+    var `tagFilters`: List<NostrFilterTagEntry>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNostrFilterRecord: FfiConverterRustBuffer<NostrFilterRecord> {
+    override fun read(buf: ByteBuffer): NostrFilterRecord {
+        return NostrFilterRecord(
+            FfiConverterOptionalSequenceString.read(buf),
+            FfiConverterOptionalSequenceString.read(buf),
+            FfiConverterOptionalSequenceUInt.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterSequenceTypeNostrFilterTagEntry.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NostrFilterRecord) = (
+            FfiConverterOptionalSequenceString.allocationSize(value.`ids`) +
+            FfiConverterOptionalSequenceString.allocationSize(value.`authors`) +
+            FfiConverterOptionalSequenceUInt.allocationSize(value.`kinds`) +
+            FfiConverterOptionalLong.allocationSize(value.`since`) +
+            FfiConverterOptionalLong.allocationSize(value.`until`) +
+            FfiConverterOptionalUInt.allocationSize(value.`limit`) +
+            FfiConverterSequenceTypeNostrFilterTagEntry.allocationSize(value.`tagFilters`)
+    )
+
+    override fun write(value: NostrFilterRecord, buf: ByteBuffer) {
+            FfiConverterOptionalSequenceString.write(value.`ids`, buf)
+            FfiConverterOptionalSequenceString.write(value.`authors`, buf)
+            FfiConverterOptionalSequenceUInt.write(value.`kinds`, buf)
+            FfiConverterOptionalLong.write(value.`since`, buf)
+            FfiConverterOptionalLong.write(value.`until`, buf)
+            FfiConverterOptionalUInt.write(value.`limit`, buf)
+            FfiConverterSequenceTypeNostrFilterTagEntry.write(value.`tagFilters`, buf)
+    }
+}
+
+
+
+data class NostrFilterTagEntry (
+    var `tag`: kotlin.String, 
+    var `values`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNostrFilterTagEntry: FfiConverterRustBuffer<NostrFilterTagEntry> {
+    override fun read(buf: ByteBuffer): NostrFilterTagEntry {
+        return NostrFilterTagEntry(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NostrFilterTagEntry) = (
+            FfiConverterString.allocationSize(value.`tag`) +
+            FfiConverterSequenceString.allocationSize(value.`values`)
+    )
+
+    override fun write(value: NostrFilterTagEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`tag`, buf)
+            FfiConverterSequenceString.write(value.`values`, buf)
+    }
+}
+
+
+
 data class NostrKeypair (
     var `privateKeyHex`: kotlin.String, 
     var `publicKeyHex`: kotlin.String
@@ -25005,6 +28448,46 @@ public object FfiConverterTypeNostrPeerModeEntry: FfiConverterRustBuffer<NostrPe
     override fun write(value: NostrPeerModeEntry, buf: ByteBuffer) {
             FfiConverterString.write(value.`pubkey`, buf)
             FfiConverterTypeNostrPeerWireMode.write(value.`mode`, buf)
+    }
+}
+
+
+
+data class NostrPeerRouteRecord (
+    var `peerNoisePublicKey`: kotlin.ByteArray, 
+    var `nostrPubkeyHex`: kotlin.String, 
+    var `peerNickname`: kotlin.String, 
+    var `updatedAtMs`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNostrPeerRouteRecord: FfiConverterRustBuffer<NostrPeerRouteRecord> {
+    override fun read(buf: ByteBuffer): NostrPeerRouteRecord {
+        return NostrPeerRouteRecord(
+            FfiConverterByteArray.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NostrPeerRouteRecord) = (
+            FfiConverterByteArray.allocationSize(value.`peerNoisePublicKey`) +
+            FfiConverterString.allocationSize(value.`nostrPubkeyHex`) +
+            FfiConverterString.allocationSize(value.`peerNickname`) +
+            FfiConverterLong.allocationSize(value.`updatedAtMs`)
+    )
+
+    override fun write(value: NostrPeerRouteRecord, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`peerNoisePublicKey`, buf)
+            FfiConverterString.write(value.`nostrPubkeyHex`, buf)
+            FfiConverterString.write(value.`peerNickname`, buf)
+            FfiConverterLong.write(value.`updatedAtMs`, buf)
     }
 }
 
@@ -25378,6 +28861,50 @@ public object FfiConverterTypePendingDownlinkItem: FfiConverterRustBuffer<Pendin
 
 
 
+data class PendingFavoriteNotificationRecord (
+    var `peerId`: kotlin.String, 
+    var `isFavorite`: kotlin.Boolean, 
+    var `cachedNostrNpub`: kotlin.String?, 
+    var `senderNostrPubkeyHex`: kotlin.String?, 
+    var `customFavoritePayload`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePendingFavoriteNotificationRecord: FfiConverterRustBuffer<PendingFavoriteNotificationRecord> {
+    override fun read(buf: ByteBuffer): PendingFavoriteNotificationRecord {
+        return PendingFavoriteNotificationRecord(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PendingFavoriteNotificationRecord) = (
+            FfiConverterString.allocationSize(value.`peerId`) +
+            FfiConverterBoolean.allocationSize(value.`isFavorite`) +
+            FfiConverterOptionalString.allocationSize(value.`cachedNostrNpub`) +
+            FfiConverterOptionalString.allocationSize(value.`senderNostrPubkeyHex`) +
+            FfiConverterOptionalString.allocationSize(value.`customFavoritePayload`)
+    )
+
+    override fun write(value: PendingFavoriteNotificationRecord, buf: ByteBuffer) {
+            FfiConverterString.write(value.`peerId`, buf)
+            FfiConverterBoolean.write(value.`isFavorite`, buf)
+            FfiConverterOptionalString.write(value.`cachedNostrNpub`, buf)
+            FfiConverterOptionalString.write(value.`senderNostrPubkeyHex`, buf)
+            FfiConverterOptionalString.write(value.`customFavoritePayload`, buf)
+    }
+}
+
+
+
 data class PlaceFeedMediaAttachment (
     var `url`: kotlin.String, 
     var `mimeType`: kotlin.String, 
@@ -25630,6 +29157,118 @@ public object FfiConverterTypePrekeyEntry: FfiConverterRustBuffer<PrekeyEntry> {
 
 
 
+data class PrivacyUserPreferencesFfi (
+    var `torEnabled`: kotlin.Boolean, 
+    var `persistPrivateHistory`: kotlin.Boolean, 
+    var `sendReadReceipts`: kotlin.Boolean, 
+    var `hideAppSwitcherScreen`: kotlin.Boolean, 
+    var `bridgeEnabled`: kotlin.Boolean, 
+    var `crewLocationSharingEnabled`: kotlin.Boolean, 
+    var `wifiAwareEnabled`: kotlin.Boolean, 
+    var `liveVoiceAutoPlayEnabled`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePrivacyUserPreferencesFfi: FfiConverterRustBuffer<PrivacyUserPreferencesFfi> {
+    override fun read(buf: ByteBuffer): PrivacyUserPreferencesFfi {
+        return PrivacyUserPreferencesFfi(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PrivacyUserPreferencesFfi) = (
+            FfiConverterBoolean.allocationSize(value.`torEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`persistPrivateHistory`) +
+            FfiConverterBoolean.allocationSize(value.`sendReadReceipts`) +
+            FfiConverterBoolean.allocationSize(value.`hideAppSwitcherScreen`) +
+            FfiConverterBoolean.allocationSize(value.`bridgeEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`crewLocationSharingEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`wifiAwareEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`liveVoiceAutoPlayEnabled`)
+    )
+
+    override fun write(value: PrivacyUserPreferencesFfi, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`torEnabled`, buf)
+            FfiConverterBoolean.write(value.`persistPrivateHistory`, buf)
+            FfiConverterBoolean.write(value.`sendReadReceipts`, buf)
+            FfiConverterBoolean.write(value.`hideAppSwitcherScreen`, buf)
+            FfiConverterBoolean.write(value.`bridgeEnabled`, buf)
+            FfiConverterBoolean.write(value.`crewLocationSharingEnabled`, buf)
+            FfiConverterBoolean.write(value.`wifiAwareEnabled`, buf)
+            FfiConverterBoolean.write(value.`liveVoiceAutoPlayEnabled`, buf)
+    }
+}
+
+
+
+data class PrivateMessageOptionsFfi (
+    var `format`: EnvelopeFormat, 
+    var `extraRumorTags`: List<List<kotlin.String>>, 
+    var `wrapRecipientPubkeyHex`: kotlin.String?, 
+    var `rumorCreatedAt`: kotlin.Long, 
+    var `nowUnixSecs`: kotlin.Long, 
+    var `timestampRandomization`: TimestampRandomizationFfi?, 
+    var `includeLegacyRecipientPTag`: kotlin.Boolean, 
+    var `maxLegacyCiphertextBytes`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePrivateMessageOptionsFfi: FfiConverterRustBuffer<PrivateMessageOptionsFfi> {
+    override fun read(buf: ByteBuffer): PrivateMessageOptionsFfi {
+        return PrivateMessageOptionsFfi(
+            FfiConverterTypeEnvelopeFormat.read(buf),
+            FfiConverterSequenceSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalTypeTimestampRandomizationFfi.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PrivateMessageOptionsFfi) = (
+            FfiConverterTypeEnvelopeFormat.allocationSize(value.`format`) +
+            FfiConverterSequenceSequenceString.allocationSize(value.`extraRumorTags`) +
+            FfiConverterOptionalString.allocationSize(value.`wrapRecipientPubkeyHex`) +
+            FfiConverterLong.allocationSize(value.`rumorCreatedAt`) +
+            FfiConverterLong.allocationSize(value.`nowUnixSecs`) +
+            FfiConverterOptionalTypeTimestampRandomizationFfi.allocationSize(value.`timestampRandomization`) +
+            FfiConverterBoolean.allocationSize(value.`includeLegacyRecipientPTag`) +
+            FfiConverterUInt.allocationSize(value.`maxLegacyCiphertextBytes`)
+    )
+
+    override fun write(value: PrivateMessageOptionsFfi, buf: ByteBuffer) {
+            FfiConverterTypeEnvelopeFormat.write(value.`format`, buf)
+            FfiConverterSequenceSequenceString.write(value.`extraRumorTags`, buf)
+            FfiConverterOptionalString.write(value.`wrapRecipientPubkeyHex`, buf)
+            FfiConverterLong.write(value.`rumorCreatedAt`, buf)
+            FfiConverterLong.write(value.`nowUnixSecs`, buf)
+            FfiConverterOptionalTypeTimestampRandomizationFfi.write(value.`timestampRandomization`, buf)
+            FfiConverterBoolean.write(value.`includeLegacyRecipientPTag`, buf)
+            FfiConverterUInt.write(value.`maxLegacyCiphertextBytes`, buf)
+    }
+}
+
+
+
 data class PrivateMessagePacket (
     var `messageId`: kotlin.String, 
     var `content`: kotlin.String
@@ -25701,6 +29340,94 @@ public object FfiConverterTypeQueuedUplinkItem: FfiConverterRustBuffer<QueuedUpl
             FfiConverterString.write(value.`eventId`, buf)
             FfiConverterLong.write(value.`createdAtSecs`, buf)
             FfiConverterString.write(value.`eventJson`, buf)
+    }
+}
+
+
+
+data class RelayDirectoryValidationPolicyRecord (
+    var `maxBytes`: kotlin.UInt, 
+    var `maxRows`: kotlin.UInt, 
+    var `maxEntries`: kotlin.UInt, 
+    var `minEntries`: kotlin.UInt, 
+    var `minRetainedFraction`: kotlin.Double, 
+    var `allowOnion`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRelayDirectoryValidationPolicyRecord: FfiConverterRustBuffer<RelayDirectoryValidationPolicyRecord> {
+    override fun read(buf: ByteBuffer): RelayDirectoryValidationPolicyRecord {
+        return RelayDirectoryValidationPolicyRecord(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RelayDirectoryValidationPolicyRecord) = (
+            FfiConverterUInt.allocationSize(value.`maxBytes`) +
+            FfiConverterUInt.allocationSize(value.`maxRows`) +
+            FfiConverterUInt.allocationSize(value.`maxEntries`) +
+            FfiConverterUInt.allocationSize(value.`minEntries`) +
+            FfiConverterDouble.allocationSize(value.`minRetainedFraction`) +
+            FfiConverterBoolean.allocationSize(value.`allowOnion`)
+    )
+
+    override fun write(value: RelayDirectoryValidationPolicyRecord, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`maxBytes`, buf)
+            FfiConverterUInt.write(value.`maxRows`, buf)
+            FfiConverterUInt.write(value.`maxEntries`, buf)
+            FfiConverterUInt.write(value.`minEntries`, buf)
+            FfiConverterDouble.write(value.`minRetainedFraction`, buf)
+            FfiConverterBoolean.write(value.`allowOnion`, buf)
+    }
+}
+
+
+
+data class RelayQuarantineConfigRecord (
+    var `strikeThreshold`: kotlin.UInt, 
+    var `strikeWindowMs`: kotlin.ULong, 
+    var `cooldownLadderMs`: List<kotlin.ULong>, 
+    var `healthyResetMs`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRelayQuarantineConfigRecord: FfiConverterRustBuffer<RelayQuarantineConfigRecord> {
+    override fun read(buf: ByteBuffer): RelayQuarantineConfigRecord {
+        return RelayQuarantineConfigRecord(
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RelayQuarantineConfigRecord) = (
+            FfiConverterUInt.allocationSize(value.`strikeThreshold`) +
+            FfiConverterULong.allocationSize(value.`strikeWindowMs`) +
+            FfiConverterSequenceULong.allocationSize(value.`cooldownLadderMs`) +
+            FfiConverterULong.allocationSize(value.`healthyResetMs`)
+    )
+
+    override fun write(value: RelayQuarantineConfigRecord, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`strikeThreshold`, buf)
+            FfiConverterULong.write(value.`strikeWindowMs`, buf)
+            FfiConverterSequenceULong.write(value.`cooldownLadderMs`, buf)
+            FfiConverterULong.write(value.`healthyResetMs`, buf)
     }
 }
 
@@ -27711,6 +31438,224 @@ public object FfiConverterTypeFailureReason: FfiConverterRustBuffer<FailureReaso
 
 
 
+sealed class FavoriteControlAdmissionFfi {
+    
+    data class Admit(
+        val `isFavorite`: kotlin.Boolean, 
+        val `noisePublicKey`: kotlin.ByteArray, 
+        val `bindNostrNpub`: kotlin.String?, 
+        val `verifiedSigningPublicKey`: kotlin.ByteArray?, 
+        val `pinSigningKey`: kotlin.Boolean, 
+        val `authenticatedOverNoise`: kotlin.Boolean, 
+        val `shouldSendDeliveredAck`: kotlin.Boolean) : FavoriteControlAdmissionFfi() {
+        companion object
+    }
+    
+    data class Reject(
+        val `reason`: FavoriteControlRejectReasonFfi) : FavoriteControlAdmissionFfi() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFavoriteControlAdmissionFfi : FfiConverterRustBuffer<FavoriteControlAdmissionFfi>{
+    override fun read(buf: ByteBuffer): FavoriteControlAdmissionFfi {
+        return when(buf.getInt()) {
+            1 -> FavoriteControlAdmissionFfi.Admit(
+                FfiConverterBoolean.read(buf),
+                FfiConverterByteArray.read(buf),
+                FfiConverterOptionalString.read(buf),
+                FfiConverterOptionalByteArray.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            2 -> FavoriteControlAdmissionFfi.Reject(
+                FfiConverterTypeFavoriteControlRejectReasonFfi.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FavoriteControlAdmissionFfi) = when(value) {
+        is FavoriteControlAdmissionFfi.Admit -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterBoolean.allocationSize(value.`isFavorite`)
+                + FfiConverterByteArray.allocationSize(value.`noisePublicKey`)
+                + FfiConverterOptionalString.allocationSize(value.`bindNostrNpub`)
+                + FfiConverterOptionalByteArray.allocationSize(value.`verifiedSigningPublicKey`)
+                + FfiConverterBoolean.allocationSize(value.`pinSigningKey`)
+                + FfiConverterBoolean.allocationSize(value.`authenticatedOverNoise`)
+                + FfiConverterBoolean.allocationSize(value.`shouldSendDeliveredAck`)
+            )
+        }
+        is FavoriteControlAdmissionFfi.Reject -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFavoriteControlRejectReasonFfi.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: FavoriteControlAdmissionFfi, buf: ByteBuffer) {
+        when(value) {
+            is FavoriteControlAdmissionFfi.Admit -> {
+                buf.putInt(1)
+                FfiConverterBoolean.write(value.`isFavorite`, buf)
+                FfiConverterByteArray.write(value.`noisePublicKey`, buf)
+                FfiConverterOptionalString.write(value.`bindNostrNpub`, buf)
+                FfiConverterOptionalByteArray.write(value.`verifiedSigningPublicKey`, buf)
+                FfiConverterBoolean.write(value.`pinSigningKey`, buf)
+                FfiConverterBoolean.write(value.`authenticatedOverNoise`, buf)
+                FfiConverterBoolean.write(value.`shouldSendDeliveredAck`, buf)
+                Unit
+            }
+            is FavoriteControlAdmissionFfi.Reject -> {
+                buf.putInt(2)
+                FfiConverterTypeFavoriteControlRejectReasonFfi.write(value.`reason`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+enum class FavoriteControlRejectReasonFfi {
+    
+    NOT_FAVORITE_CONTROL,
+    GEOHASH_DM_FORBIDDEN,
+    STORES_NOT_LOADED,
+    SENDER_BLOCKED,
+    SELF_SENDER,
+    NPUB_MISMATCH_WITH_AUTHENTICATED_SENDER,
+    UNVERIFIED_IDENTITY_BINDING,
+    NPUB_OWNED_BY_ANOTHER_PEER;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFavoriteControlRejectReasonFfi: FfiConverterRustBuffer<FavoriteControlRejectReasonFfi> {
+    override fun read(buf: ByteBuffer) = try {
+        FavoriteControlRejectReasonFfi.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FavoriteControlRejectReasonFfi) = 4UL
+
+    override fun write(value: FavoriteControlRejectReasonFfi, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+sealed class FavoriteControlTransportFfi {
+    
+    data class BleMesh(
+        val `senderNoisePublicKey`: kotlin.ByteArray) : FavoriteControlTransportFfi() {
+        companion object
+    }
+    
+    data class NostrAccountDm(
+        val `authenticatedSenderPubkeyHex`: kotlin.String, 
+        val `resolvedNoisePublicKey`: kotlin.ByteArray?) : FavoriteControlTransportFfi() {
+        companion object
+    }
+    
+    object NostrGeohashDm : FavoriteControlTransportFfi()
+    
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFavoriteControlTransportFfi : FfiConverterRustBuffer<FavoriteControlTransportFfi>{
+    override fun read(buf: ByteBuffer): FavoriteControlTransportFfi {
+        return when(buf.getInt()) {
+            1 -> FavoriteControlTransportFfi.BleMesh(
+                FfiConverterByteArray.read(buf),
+                )
+            2 -> FavoriteControlTransportFfi.NostrAccountDm(
+                FfiConverterString.read(buf),
+                FfiConverterOptionalByteArray.read(buf),
+                )
+            3 -> FavoriteControlTransportFfi.NostrGeohashDm
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FavoriteControlTransportFfi) = when(value) {
+        is FavoriteControlTransportFfi.BleMesh -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterByteArray.allocationSize(value.`senderNoisePublicKey`)
+            )
+        }
+        is FavoriteControlTransportFfi.NostrAccountDm -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`authenticatedSenderPubkeyHex`)
+                + FfiConverterOptionalByteArray.allocationSize(value.`resolvedNoisePublicKey`)
+            )
+        }
+        is FavoriteControlTransportFfi.NostrGeohashDm -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: FavoriteControlTransportFfi, buf: ByteBuffer) {
+        when(value) {
+            is FavoriteControlTransportFfi.BleMesh -> {
+                buf.putInt(1)
+                FfiConverterByteArray.write(value.`senderNoisePublicKey`, buf)
+                Unit
+            }
+            is FavoriteControlTransportFfi.NostrAccountDm -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`authenticatedSenderPubkeyHex`, buf)
+                FfiConverterOptionalByteArray.write(value.`resolvedNoisePublicKey`, buf)
+                Unit
+            }
+            is FavoriteControlTransportFfi.NostrGeohashDm -> {
+                buf.putInt(3)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
 sealed class FrameLengthCheck {
     
     object Incomplete : FrameLengthCheck()
@@ -28794,6 +32739,86 @@ public object FfiConverterTypeNostrPeerWireMode: FfiConverterRustBuffer<NostrPee
 
 
 
+sealed class NostrRouteExchangeAdmissionFfi {
+    
+    data class Admit(
+        val `nostrPubkeyHex`: kotlin.String, 
+        val `nostrNpub`: kotlin.String, 
+        val `signingPublicKey`: kotlin.ByteArray, 
+        val `pinSigningKey`: kotlin.Boolean, 
+        val `isRouteRefresh`: kotlin.Boolean) : NostrRouteExchangeAdmissionFfi() {
+        companion object
+    }
+    
+    object Reject : NostrRouteExchangeAdmissionFfi()
+    
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNostrRouteExchangeAdmissionFfi : FfiConverterRustBuffer<NostrRouteExchangeAdmissionFfi>{
+    override fun read(buf: ByteBuffer): NostrRouteExchangeAdmissionFfi {
+        return when(buf.getInt()) {
+            1 -> NostrRouteExchangeAdmissionFfi.Admit(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterByteArray.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            2 -> NostrRouteExchangeAdmissionFfi.Reject
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: NostrRouteExchangeAdmissionFfi) = when(value) {
+        is NostrRouteExchangeAdmissionFfi.Admit -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`nostrPubkeyHex`)
+                + FfiConverterString.allocationSize(value.`nostrNpub`)
+                + FfiConverterByteArray.allocationSize(value.`signingPublicKey`)
+                + FfiConverterBoolean.allocationSize(value.`pinSigningKey`)
+                + FfiConverterBoolean.allocationSize(value.`isRouteRefresh`)
+            )
+        }
+        is NostrRouteExchangeAdmissionFfi.Reject -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: NostrRouteExchangeAdmissionFfi, buf: ByteBuffer) {
+        when(value) {
+            is NostrRouteExchangeAdmissionFfi.Admit -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`nostrPubkeyHex`, buf)
+                FfiConverterString.write(value.`nostrNpub`, buf)
+                FfiConverterByteArray.write(value.`signingPublicKey`, buf)
+                FfiConverterBoolean.write(value.`pinSigningKey`, buf)
+                FfiConverterBoolean.write(value.`isRouteRefresh`, buf)
+                Unit
+            }
+            is NostrRouteExchangeAdmissionFfi.Reject -> {
+                buf.putInt(2)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
 
 enum class NostrRouteKind {
     
@@ -29599,6 +33624,36 @@ public object FfiConverterTypePlaceFeedSort: FfiConverterRustBuffer<PlaceFeedSor
 
 
 
+enum class PrivacyModeFfi {
+    
+    EVERYDAY,
+    STEALTH;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePrivacyModeFfi: FfiConverterRustBuffer<PrivacyModeFfi> {
+    override fun read(buf: ByteBuffer) = try {
+        PrivacyModeFfi.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: PrivacyModeFfi) = 4UL
+
+    override fun write(value: PrivacyModeFfi, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
 enum class PrivateMediaSendDecision {
     
     NEEDS_HANDSHAKE,
@@ -30249,6 +34304,558 @@ public object FfiConverterTypeRelayDecision : FfiConverterRustBuffer<RelayDecisi
 
 
 
+sealed class RelayDirectoryErrorFfi: kotlin.Exception() {
+    
+    class Empty(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class ExceedsMaxBytes(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidUtf8(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class ContainsUtf8Bom(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class TooManyRows(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidHeader(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class MalformedRow(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidRelayAddress(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidCoordinates(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class ConflictingCoordinates(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class TooManyEntries(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class TooFewEntries(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class InvalidRetentionPolicy(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+    class RetentionBelowThreshold(
+        ) : RelayDirectoryErrorFfi() {
+        override val message
+            get() = ""
+    }
+    
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<RelayDirectoryErrorFfi> {
+        override fun lift(error_buf: RustBuffer.ByValue): RelayDirectoryErrorFfi = FfiConverterTypeRelayDirectoryErrorFfi.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRelayDirectoryErrorFfi : FfiConverterRustBuffer<RelayDirectoryErrorFfi> {
+    override fun read(buf: ByteBuffer): RelayDirectoryErrorFfi {
+        
+
+        return when(buf.getInt()) {
+            1 -> RelayDirectoryErrorFfi.Empty()
+            2 -> RelayDirectoryErrorFfi.ExceedsMaxBytes()
+            3 -> RelayDirectoryErrorFfi.InvalidUtf8()
+            4 -> RelayDirectoryErrorFfi.ContainsUtf8Bom()
+            5 -> RelayDirectoryErrorFfi.TooManyRows()
+            6 -> RelayDirectoryErrorFfi.InvalidHeader()
+            7 -> RelayDirectoryErrorFfi.MalformedRow()
+            8 -> RelayDirectoryErrorFfi.InvalidRelayAddress()
+            9 -> RelayDirectoryErrorFfi.InvalidCoordinates()
+            10 -> RelayDirectoryErrorFfi.ConflictingCoordinates()
+            11 -> RelayDirectoryErrorFfi.TooManyEntries()
+            12 -> RelayDirectoryErrorFfi.TooFewEntries()
+            13 -> RelayDirectoryErrorFfi.InvalidRetentionPolicy()
+            14 -> RelayDirectoryErrorFfi.RetentionBelowThreshold()
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: RelayDirectoryErrorFfi): ULong {
+        return when(value) {
+            is RelayDirectoryErrorFfi.Empty -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.ExceedsMaxBytes -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.InvalidUtf8 -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.ContainsUtf8Bom -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.TooManyRows -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.InvalidHeader -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.MalformedRow -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.InvalidRelayAddress -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.InvalidCoordinates -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.ConflictingCoordinates -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.TooManyEntries -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.TooFewEntries -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.InvalidRetentionPolicy -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is RelayDirectoryErrorFfi.RetentionBelowThreshold -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: RelayDirectoryErrorFfi, buf: ByteBuffer) {
+        when(value) {
+            is RelayDirectoryErrorFfi.Empty -> {
+                buf.putInt(1)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.ExceedsMaxBytes -> {
+                buf.putInt(2)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.InvalidUtf8 -> {
+                buf.putInt(3)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.ContainsUtf8Bom -> {
+                buf.putInt(4)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.TooManyRows -> {
+                buf.putInt(5)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.InvalidHeader -> {
+                buf.putInt(6)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.MalformedRow -> {
+                buf.putInt(7)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.InvalidRelayAddress -> {
+                buf.putInt(8)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.InvalidCoordinates -> {
+                buf.putInt(9)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.ConflictingCoordinates -> {
+                buf.putInt(10)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.TooManyEntries -> {
+                buf.putInt(11)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.TooFewEntries -> {
+                buf.putInt(12)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.InvalidRetentionPolicy -> {
+                buf.putInt(13)
+                Unit
+            }
+            is RelayDirectoryErrorFfi.RetentionBelowThreshold -> {
+                buf.putInt(14)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+sealed class RelayEventAdmissionFfi {
+    
+    object Admit : RelayEventAdmissionFfi()
+    
+    
+    object Duplicate : RelayEventAdmissionFfi()
+    
+    
+    object RejectScopeMismatch : RelayEventAdmissionFfi()
+    
+    
+    object RejectFilterMismatch : RelayEventAdmissionFfi()
+    
+    
+    data class InvalidSignature(
+        val `strikeCount`: kotlin.UInt, 
+        val `quarantined`: kotlin.Boolean, 
+        val `cooldownMs`: kotlin.ULong, 
+        val `cooldownUntilMs`: kotlin.ULong) : RelayEventAdmissionFfi() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRelayEventAdmissionFfi : FfiConverterRustBuffer<RelayEventAdmissionFfi>{
+    override fun read(buf: ByteBuffer): RelayEventAdmissionFfi {
+        return when(buf.getInt()) {
+            1 -> RelayEventAdmissionFfi.Admit
+            2 -> RelayEventAdmissionFfi.Duplicate
+            3 -> RelayEventAdmissionFfi.RejectScopeMismatch
+            4 -> RelayEventAdmissionFfi.RejectFilterMismatch
+            5 -> RelayEventAdmissionFfi.InvalidSignature(
+                FfiConverterUInt.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterULong.read(buf),
+                FfiConverterULong.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: RelayEventAdmissionFfi) = when(value) {
+        is RelayEventAdmissionFfi.Admit -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is RelayEventAdmissionFfi.Duplicate -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is RelayEventAdmissionFfi.RejectScopeMismatch -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is RelayEventAdmissionFfi.RejectFilterMismatch -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is RelayEventAdmissionFfi.InvalidSignature -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`strikeCount`)
+                + FfiConverterBoolean.allocationSize(value.`quarantined`)
+                + FfiConverterULong.allocationSize(value.`cooldownMs`)
+                + FfiConverterULong.allocationSize(value.`cooldownUntilMs`)
+            )
+        }
+    }
+
+    override fun write(value: RelayEventAdmissionFfi, buf: ByteBuffer) {
+        when(value) {
+            is RelayEventAdmissionFfi.Admit -> {
+                buf.putInt(1)
+                Unit
+            }
+            is RelayEventAdmissionFfi.Duplicate -> {
+                buf.putInt(2)
+                Unit
+            }
+            is RelayEventAdmissionFfi.RejectScopeMismatch -> {
+                buf.putInt(3)
+                Unit
+            }
+            is RelayEventAdmissionFfi.RejectFilterMismatch -> {
+                buf.putInt(4)
+                Unit
+            }
+            is RelayEventAdmissionFfi.InvalidSignature -> {
+                buf.putInt(5)
+                FfiConverterUInt.write(value.`strikeCount`, buf)
+                FfiConverterBoolean.write(value.`quarantined`, buf)
+                FfiConverterULong.write(value.`cooldownMs`, buf)
+                FfiConverterULong.write(value.`cooldownUntilMs`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+sealed class RelayInboundMessageFfi {
+    
+    data class Event(
+        val `subscriptionId`: kotlin.String, 
+        val `event`: NostrEvent) : RelayInboundMessageFfi() {
+        companion object
+    }
+    
+    data class Eose(
+        val `subscriptionId`: kotlin.String) : RelayInboundMessageFfi() {
+        companion object
+    }
+    
+    data class Ok(
+        val `eventId`: kotlin.String, 
+        val `accepted`: kotlin.Boolean, 
+        val `message`: kotlin.String) : RelayInboundMessageFfi() {
+        companion object
+    }
+    
+    data class Notice(
+        val `message`: kotlin.String) : RelayInboundMessageFfi() {
+        companion object
+    }
+    
+    data class Closed(
+        val `subscriptionId`: kotlin.String, 
+        val `message`: kotlin.String) : RelayInboundMessageFfi() {
+        companion object
+    }
+    
+    data class Auth(
+        val `challenge`: kotlin.String) : RelayInboundMessageFfi() {
+        companion object
+    }
+    
+    data class Unknown(
+        val `messageType`: kotlin.String) : RelayInboundMessageFfi() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRelayInboundMessageFfi : FfiConverterRustBuffer<RelayInboundMessageFfi>{
+    override fun read(buf: ByteBuffer): RelayInboundMessageFfi {
+        return when(buf.getInt()) {
+            1 -> RelayInboundMessageFfi.Event(
+                FfiConverterString.read(buf),
+                FfiConverterTypeNostrEvent.read(buf),
+                )
+            2 -> RelayInboundMessageFfi.Eose(
+                FfiConverterString.read(buf),
+                )
+            3 -> RelayInboundMessageFfi.Ok(
+                FfiConverterString.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterString.read(buf),
+                )
+            4 -> RelayInboundMessageFfi.Notice(
+                FfiConverterString.read(buf),
+                )
+            5 -> RelayInboundMessageFfi.Closed(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            6 -> RelayInboundMessageFfi.Auth(
+                FfiConverterString.read(buf),
+                )
+            7 -> RelayInboundMessageFfi.Unknown(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: RelayInboundMessageFfi) = when(value) {
+        is RelayInboundMessageFfi.Event -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`subscriptionId`)
+                + FfiConverterTypeNostrEvent.allocationSize(value.`event`)
+            )
+        }
+        is RelayInboundMessageFfi.Eose -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`subscriptionId`)
+            )
+        }
+        is RelayInboundMessageFfi.Ok -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`eventId`)
+                + FfiConverterBoolean.allocationSize(value.`accepted`)
+                + FfiConverterString.allocationSize(value.`message`)
+            )
+        }
+        is RelayInboundMessageFfi.Notice -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`message`)
+            )
+        }
+        is RelayInboundMessageFfi.Closed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`subscriptionId`)
+                + FfiConverterString.allocationSize(value.`message`)
+            )
+        }
+        is RelayInboundMessageFfi.Auth -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`challenge`)
+            )
+        }
+        is RelayInboundMessageFfi.Unknown -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`messageType`)
+            )
+        }
+    }
+
+    override fun write(value: RelayInboundMessageFfi, buf: ByteBuffer) {
+        when(value) {
+            is RelayInboundMessageFfi.Event -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`subscriptionId`, buf)
+                FfiConverterTypeNostrEvent.write(value.`event`, buf)
+                Unit
+            }
+            is RelayInboundMessageFfi.Eose -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`subscriptionId`, buf)
+                Unit
+            }
+            is RelayInboundMessageFfi.Ok -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`eventId`, buf)
+                FfiConverterBoolean.write(value.`accepted`, buf)
+                FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
+            is RelayInboundMessageFfi.Notice -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
+            is RelayInboundMessageFfi.Closed -> {
+                buf.putInt(5)
+                FfiConverterString.write(value.`subscriptionId`, buf)
+                FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
+            is RelayInboundMessageFfi.Auth -> {
+                buf.putInt(6)
+                FfiConverterString.write(value.`challenge`, buf)
+                Unit
+            }
+            is RelayInboundMessageFfi.Unknown -> {
+                buf.putInt(7)
+                FfiConverterString.write(value.`messageType`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+
 sealed class RemoteMediaException: kotlin.Exception() {
     
     class EmptyPayload(
@@ -30646,6 +35253,76 @@ public object FfiConverterTypeSpamVerdict: FfiConverterRustBuffer<SpamVerdict> {
 
     override fun write(value: SpamVerdict, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+sealed class TimestampRandomizationFfi {
+    
+    data class Backdate(
+        val `maxPastSecs`: kotlin.Long) : TimestampRandomizationFfi() {
+        companion object
+    }
+    
+    data class SymmetricJitter(
+        val `maxJitterSecs`: kotlin.Long) : TimestampRandomizationFfi() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTimestampRandomizationFfi : FfiConverterRustBuffer<TimestampRandomizationFfi>{
+    override fun read(buf: ByteBuffer): TimestampRandomizationFfi {
+        return when(buf.getInt()) {
+            1 -> TimestampRandomizationFfi.Backdate(
+                FfiConverterLong.read(buf),
+                )
+            2 -> TimestampRandomizationFfi.SymmetricJitter(
+                FfiConverterLong.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: TimestampRandomizationFfi) = when(value) {
+        is TimestampRandomizationFfi.Backdate -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`maxPastSecs`)
+            )
+        }
+        is TimestampRandomizationFfi.SymmetricJitter -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`maxJitterSecs`)
+            )
+        }
+    }
+
+    override fun write(value: TimestampRandomizationFfi, buf: ByteBuffer) {
+        when(value) {
+            is TimestampRandomizationFfi.Backdate -> {
+                buf.putInt(1)
+                FfiConverterLong.write(value.`maxPastSecs`, buf)
+                Unit
+            }
+            is TimestampRandomizationFfi.SymmetricJitter -> {
+                buf.putInt(2)
+                FfiConverterLong.write(value.`maxJitterSecs`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 }
 
@@ -31897,6 +36574,70 @@ public object FfiConverterOptionalTypeFavoriteControlMessage: FfiConverterRustBu
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeFavoriteRelationshipRecord: FfiConverterRustBuffer<FavoriteRelationshipRecord?> {
+    override fun read(buf: ByteBuffer): FavoriteRelationshipRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFavoriteRelationshipRecord.read(buf)
+    }
+
+    override fun allocationSize(value: FavoriteRelationshipRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFavoriteRelationshipRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FavoriteRelationshipRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFavoriteRelationshipRecord.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFriendInviteRecord: FfiConverterRustBuffer<FriendInviteRecord?> {
+    override fun read(buf: ByteBuffer): FriendInviteRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFriendInviteRecord.read(buf)
+    }
+
+    override fun allocationSize(value: FriendInviteRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFriendInviteRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FriendInviteRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFriendInviteRecord.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeGroupKeySyncRequest: FfiConverterRustBuffer<GroupKeySyncRequest?> {
     override fun read(buf: ByteBuffer): GroupKeySyncRequest? {
         if (buf.get().toInt() == 0) {
@@ -32185,6 +36926,70 @@ public object FfiConverterOptionalTypeNostrEvent: FfiConverterRustBuffer<NostrEv
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeNostrFilterRecord: FfiConverterRustBuffer<NostrFilterRecord?> {
+    override fun read(buf: ByteBuffer): NostrFilterRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeNostrFilterRecord.read(buf)
+    }
+
+    override fun allocationSize(value: NostrFilterRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeNostrFilterRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: NostrFilterRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeNostrFilterRecord.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeNostrPeerRouteRecord: FfiConverterRustBuffer<NostrPeerRouteRecord?> {
+    override fun read(buf: ByteBuffer): NostrPeerRouteRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeNostrPeerRouteRecord.read(buf)
+    }
+
+    override fun allocationSize(value: NostrPeerRouteRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeNostrPeerRouteRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: NostrPeerRouteRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeNostrPeerRouteRecord.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeParsedPlaceFeedDeletion: FfiConverterRustBuffer<ParsedPlaceFeedDeletion?> {
     override fun read(buf: ByteBuffer): ParsedPlaceFeedDeletion? {
         if (buf.get().toInt() == 0) {
@@ -32335,6 +37140,38 @@ public object FfiConverterOptionalTypePendingDownlinkItem: FfiConverterRustBuffe
         } else {
             buf.put(1)
             FfiConverterTypePendingDownlinkItem.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypePendingFavoriteNotificationRecord: FfiConverterRustBuffer<PendingFavoriteNotificationRecord?> {
+    override fun read(buf: ByteBuffer): PendingFavoriteNotificationRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypePendingFavoriteNotificationRecord.read(buf)
+    }
+
+    override fun allocationSize(value: PendingFavoriteNotificationRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypePendingFavoriteNotificationRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: PendingFavoriteNotificationRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypePendingFavoriteNotificationRecord.write(value, buf)
         }
     }
 }
@@ -32697,6 +37534,38 @@ public object FfiConverterOptionalTypeParsedSlashCommand: FfiConverterRustBuffer
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeTimestampRandomizationFfi: FfiConverterRustBuffer<TimestampRandomizationFfi?> {
+    override fun read(buf: ByteBuffer): TimestampRandomizationFfi? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeTimestampRandomizationFfi.read(buf)
+    }
+
+    override fun allocationSize(value: TimestampRandomizationFfi?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeTimestampRandomizationFfi.allocationSize(value)
+        }
+    }
+
+    override fun write(value: TimestampRandomizationFfi?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeTimestampRandomizationFfi.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeTransportKind: FfiConverterRustBuffer<TransportKind?> {
     override fun read(buf: ByteBuffer): TransportKind? {
         if (buf.get().toInt() == 0) {
@@ -32761,6 +37630,38 @@ public object FfiConverterOptionalTypeWirePayloadEncoding: FfiConverterRustBuffe
 /**
  * @suppress
  */
+public object FfiConverterOptionalSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>?> {
+    override fun read(buf: ByteBuffer): List<kotlin.UInt>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceUInt.read(buf)
+    }
+
+    override fun allocationSize(value: List<kotlin.UInt>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceUInt.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<kotlin.UInt>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceUInt.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalSequenceString: FfiConverterRustBuffer<List<kotlin.String>?> {
     override fun read(buf: ByteBuffer): List<kotlin.String>? {
         if (buf.get().toInt() == 0) {
@@ -32815,6 +37716,38 @@ public object FfiConverterOptionalSequenceByteArray: FfiConverterRustBuffer<List
         } else {
             buf.put(1)
             FfiConverterSequenceByteArray.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalSequenceTypeGeoRelayEntry: FfiConverterRustBuffer<List<GeoRelayEntry>?> {
+    override fun read(buf: ByteBuffer): List<GeoRelayEntry>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceTypeGeoRelayEntry.read(buf)
+    }
+
+    override fun allocationSize(value: List<GeoRelayEntry>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceTypeGeoRelayEntry.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<GeoRelayEntry>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceTypeGeoRelayEntry.write(value, buf)
         }
     }
 }
@@ -33281,6 +38214,34 @@ public object FfiConverterSequenceTypeDmRelayStartedLookup: FfiConverterRustBuff
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFavoriteRelationshipRecord: FfiConverterRustBuffer<List<FavoriteRelationshipRecord>> {
+    override fun read(buf: ByteBuffer): List<FavoriteRelationshipRecord> {
+        val len = buf.getInt()
+        return List<FavoriteRelationshipRecord>(len) {
+            FfiConverterTypeFavoriteRelationshipRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FavoriteRelationshipRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFavoriteRelationshipRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FavoriteRelationshipRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFavoriteRelationshipRecord.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFragmentPayload: FfiConverterRustBuffer<List<FragmentPayload>> {
     override fun read(buf: ByteBuffer): List<FragmentPayload> {
         val len = buf.getInt()
@@ -33673,6 +38634,62 @@ public object FfiConverterSequenceTypeNoiseHandshakeRecoveryRequest: FfiConverte
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeNostrFilterRecord: FfiConverterRustBuffer<List<NostrFilterRecord>> {
+    override fun read(buf: ByteBuffer): List<NostrFilterRecord> {
+        val len = buf.getInt()
+        return List<NostrFilterRecord>(len) {
+            FfiConverterTypeNostrFilterRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<NostrFilterRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeNostrFilterRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<NostrFilterRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeNostrFilterRecord.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeNostrFilterTagEntry: FfiConverterRustBuffer<List<NostrFilterTagEntry>> {
+    override fun read(buf: ByteBuffer): List<NostrFilterTagEntry> {
+        val len = buf.getInt()
+        return List<NostrFilterTagEntry>(len) {
+            FfiConverterTypeNostrFilterTagEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<NostrFilterTagEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeNostrFilterTagEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<NostrFilterTagEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeNostrFilterTagEntry.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeNostrPeerModeEntry: FfiConverterRustBuffer<List<NostrPeerModeEntry>> {
     override fun read(buf: ByteBuffer): List<NostrPeerModeEntry> {
         val len = buf.getInt()
@@ -33691,6 +38708,34 @@ public object FfiConverterSequenceTypeNostrPeerModeEntry: FfiConverterRustBuffer
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeNostrPeerModeEntry.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeNostrPeerRouteRecord: FfiConverterRustBuffer<List<NostrPeerRouteRecord>> {
+    override fun read(buf: ByteBuffer): List<NostrPeerRouteRecord> {
+        val len = buf.getInt()
+        return List<NostrPeerRouteRecord>(len) {
+            FfiConverterTypeNostrPeerRouteRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<NostrPeerRouteRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeNostrPeerRouteRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<NostrPeerRouteRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeNostrPeerRouteRecord.write(it, buf)
         }
     }
 }
@@ -33775,6 +38820,34 @@ public object FfiConverterSequenceTypePendingDownlinkItem: FfiConverterRustBuffe
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypePendingDownlinkItem.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypePendingFavoriteNotificationRecord: FfiConverterRustBuffer<List<PendingFavoriteNotificationRecord>> {
+    override fun read(buf: ByteBuffer): List<PendingFavoriteNotificationRecord> {
+        val len = buf.getInt()
+        return List<PendingFavoriteNotificationRecord>(len) {
+            FfiConverterTypePendingFavoriteNotificationRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PendingFavoriteNotificationRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePendingFavoriteNotificationRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PendingFavoriteNotificationRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePendingFavoriteNotificationRecord.write(it, buf)
         }
     }
 }
@@ -35705,12 +40778,31 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     )
     }
     
+ fun `nostrClosedShouldKeepSubscription`(`message`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_closed_should_keep_subscription(
+        FfiConverterString.lower(`message`),_status)
+}
+    )
+    }
+    
 
     @Throws(NostrException::class) fun `nostrComputeEventId`(`event`: NostrEvent): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCallWithError(NostrException) { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_compute_event_id(
         FfiConverterTypeNostrEvent.lower(`event`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrCreateBitchatPrivateMessage`(`content`: kotlin.String, `recipientPubkeyHex`: kotlin.String, `senderPrivateKeyHex`: kotlin.String, `preferredFormat`: EnvelopeFormat, `rumorCreatedAt`: kotlin.Long, `nowUnixSecs`: kotlin.Long, `maxPastSecs`: kotlin.Long, `maxLegacyCiphertextBytes`: kotlin.UInt): NostrEvent {
+            return FfiConverterTypeNostrEvent.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_create_bitchat_private_message(
+        FfiConverterString.lower(`content`),FfiConverterString.lower(`recipientPubkeyHex`),FfiConverterString.lower(`senderPrivateKeyHex`),FfiConverterTypeEnvelopeFormat.lower(`preferredFormat`),FfiConverterLong.lower(`rumorCreatedAt`),FfiConverterLong.lower(`nowUnixSecs`),FfiConverterLong.lower(`maxPastSecs`),FfiConverterUInt.lower(`maxLegacyCiphertextBytes`),_status)
 }
     )
     }
@@ -35746,6 +40838,16 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     }
     
 
+    @Throws(NostrException::class) fun `nostrCreateNip17PrivateMessageWithSelfCopy`(`content`: kotlin.String, `recipientPubkeyHex`: kotlin.String, `senderPrivateKeyHex`: kotlin.String, `extraRumorTags`: List<List<kotlin.String>>, `rumorCreatedAt`: kotlin.Long, `nowUnixSecs`: kotlin.Long, `maxPastSecs`: kotlin.Long): Nip17OutgoingPairFfi {
+            return FfiConverterTypeNip17OutgoingPairFfi.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_create_nip17_private_message_with_self_copy(
+        FfiConverterString.lower(`content`),FfiConverterString.lower(`recipientPubkeyHex`),FfiConverterString.lower(`senderPrivateKeyHex`),FfiConverterSequenceSequenceString.lower(`extraRumorTags`),FfiConverterLong.lower(`rumorCreatedAt`),FfiConverterLong.lower(`nowUnixSecs`),FfiConverterLong.lower(`maxPastSecs`),_status)
+}
+    )
+    }
+    
+
     @Throws(NostrException::class) fun `nostrCreateNip17SelfCopy`(`content`: kotlin.String, `peerRecipientPubkeyHex`: kotlin.String, `senderPrivateKeyHex`: kotlin.String, `originalMessageId`: kotlin.String?, `nowUnixSecs`: kotlin.Long): NostrEvent {
             return FfiConverterTypeNostrEvent.lift(
     uniffiRustCallWithError(NostrException) { _status ->
@@ -35761,6 +40863,16 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     uniffiRustCallWithError(NostrException) { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_create_private_message(
         FfiConverterString.lower(`content`),FfiConverterString.lower(`recipientPubkeyHex`),FfiConverterString.lower(`senderPrivateKeyHex`),FfiConverterTypeEnvelopeFormat.lower(`format`),FfiConverterLong.lower(`nowUnixSecs`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrCreatePrivateMessageConfigured`(`content`: kotlin.String, `recipientPubkeyHex`: kotlin.String, `senderPrivateKeyHex`: kotlin.String, `options`: PrivateMessageOptionsFfi): NostrEvent {
+            return FfiConverterTypeNostrEvent.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_create_private_message_configured(
+        FfiConverterString.lower(`content`),FfiConverterString.lower(`recipientPubkeyHex`),FfiConverterString.lower(`senderPrivateKeyHex`),FfiConverterTypePrivateMessageOptionsFfi.lower(`options`),_status)
 }
     )
     }
@@ -35806,11 +40918,31 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     }
     
 
+    @Throws(NostrException::class) fun `nostrDecryptLegacyV2WithLimit`(`ciphertext`: kotlin.String, `recipientPrivateKey`: kotlin.ByteArray, `senderXonlyPubkey`: kotlin.ByteArray, `maxCiphertextBytes`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_decrypt_legacy_v2_with_limit(
+        FfiConverterString.lower(`ciphertext`),FfiConverterByteArray.lower(`recipientPrivateKey`),FfiConverterByteArray.lower(`senderXonlyPubkey`),FfiConverterUInt.lower(`maxCiphertextBytes`),_status)
+}
+    )
+    }
+    
+
     @Throws(NostrException::class) fun `nostrDecryptPrivateMessage`(`giftWrap`: NostrEvent, `recipientPrivateKeyHex`: kotlin.String): DecryptedPrivateMessage {
             return FfiConverterTypeDecryptedPrivateMessage.lift(
     uniffiRustCallWithError(NostrException) { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_decrypt_private_message(
         FfiConverterTypeNostrEvent.lower(`giftWrap`),FfiConverterString.lower(`recipientPrivateKeyHex`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrDecryptPrivateMessageWithOptions`(`giftWrap`: NostrEvent, `recipientPrivateKeyHex`: kotlin.String, `maxLegacyCiphertextBytes`: kotlin.UInt, `verifyOuterSignature`: kotlin.Boolean): DecryptedPrivateMessage {
+            return FfiConverterTypeDecryptedPrivateMessage.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_decrypt_private_message_with_options(
+        FfiConverterTypeNostrEvent.lower(`giftWrap`),FfiConverterString.lower(`recipientPrivateKeyHex`),FfiConverterUInt.lower(`maxLegacyCiphertextBytes`),FfiConverterBoolean.lower(`verifyOuterSignature`),_status)
 }
     )
     }
@@ -35892,11 +41024,51 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     )
     }
     
+
+    @Throws(NostrException::class) fun `nostrEncodeClientClose`(`subscriptionId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_encode_client_close(
+        FfiConverterString.lower(`subscriptionId`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrEncodeClientEvent`(`event`: NostrEvent): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_encode_client_event(
+        FfiConverterTypeNostrEvent.lower(`event`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrEncodeClientReq`(`subscriptionId`: kotlin.String, `filters`: List<NostrFilterRecord>): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_encode_client_req(
+        FfiConverterString.lower(`subscriptionId`),FfiConverterSequenceTypeNostrFilterRecord.lower(`filters`),_status)
+}
+    )
+    }
+    
  fun `nostrEncodeFavoriteControl`(`isFavorite`: kotlin.Boolean, `npub`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_encode_favorite_control(
         FfiConverterBoolean.lower(`isFavorite`),FfiConverterOptionalString.lower(`npub`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrEncodeGroupPayloadEmbedded`(`packetType`: kotlin.UByte, `payload`: kotlin.ByteArray, `senderPeerIdHex`: kotlin.String, `recipientPubkeyOrPeerIdHex`: kotlin.String?, `timestampMillis`: kotlin.ULong): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_encode_group_payload_embedded(
+        FfiConverterUByte.lower(`packetType`),FfiConverterByteArray.lower(`payload`),FfiConverterString.lower(`senderPeerIdHex`),FfiConverterOptionalString.lower(`recipientPubkeyOrPeerIdHex`),FfiConverterULong.lower(`timestampMillis`),_status)
 }
     )
     }
@@ -35942,11 +41114,49 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     }
     
 
+    @Throws(NostrException::class) fun `nostrEncodeSignedFavoriteControl`(`nostrNpub`: kotlin.String, `noisePublicKey`: kotlin.ByteArray, `signingPublicKey`: kotlin.ByteArray, `bindingSignature`: kotlin.ByteArray, `ed25519BindingSignature`: kotlin.ByteArray?, `routeRefresh`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_encode_signed_favorite_control(
+        FfiConverterString.lower(`nostrNpub`),FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterByteArray.lower(`signingPublicKey`),FfiConverterByteArray.lower(`bindingSignature`),FfiConverterOptionalByteArray.lower(`ed25519BindingSignature`),FfiConverterBoolean.lower(`routeRefresh`),_status)
+}
+    )
+    }
+    
+
     @Throws(NostrException::class) fun `nostrEncryptLegacyV2`(`plaintext`: kotlin.String, `senderPrivateKey`: kotlin.ByteArray, `recipientXonlyPubkey`: kotlin.ByteArray): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCallWithError(NostrException) { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_encrypt_legacy_v2(
         FfiConverterString.lower(`plaintext`),FfiConverterByteArray.lower(`senderPrivateKey`),FfiConverterByteArray.lower(`recipientXonlyPubkey`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrEncryptLegacyV2WithLimit`(`plaintext`: kotlin.String, `senderPrivateKey`: kotlin.ByteArray, `recipientXonlyPubkey`: kotlin.ByteArray, `maxCiphertextBytes`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_encrypt_legacy_v2_with_limit(
+        FfiConverterString.lower(`plaintext`),FfiConverterByteArray.lower(`senderPrivateKey`),FfiConverterByteArray.lower(`recipientXonlyPubkey`),FfiConverterUInt.lower(`maxCiphertextBytes`),_status)
+}
+    )
+    }
+    
+ fun `nostrEvaluateInboundFavoriteControl`(`input`: FavoriteControlAdmissionInputFfi): FavoriteControlAdmissionFfi {
+            return FfiConverterTypeFavoriteControlAdmissionFfi.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_evaluate_inbound_favorite_control(
+        FfiConverterTypeFavoriteControlAdmissionInputFfi.lower(`input`),_status)
+}
+    )
+    }
+    
+ fun `nostrEvaluateRouteExchangeInbound`(`payloadUtf8`: kotlin.String, `senderNoisePublicKey`: kotlin.ByteArray, `localNoisePublicKey`: kotlin.ByteArray, `allowNostrRouteExchange`: kotlin.Boolean, `hasLocalConsent`: kotlin.Boolean, `isSenderOrNostrBlocked`: kotlin.Boolean, `existingNpubOwnerNoiseKey`: kotlin.ByteArray?): NostrRouteExchangeAdmissionFfi {
+            return FfiConverterTypeNostrRouteExchangeAdmissionFfi.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_evaluate_route_exchange_inbound(
+        FfiConverterString.lower(`payloadUtf8`),FfiConverterByteArray.lower(`senderNoisePublicKey`),FfiConverterByteArray.lower(`localNoisePublicKey`),FfiConverterBoolean.lower(`allowNostrRouteExchange`),FfiConverterBoolean.lower(`hasLocalConsent`),FfiConverterBoolean.lower(`isSenderOrNostrBlocked`),FfiConverterOptionalByteArray.lower(`existingNpubOwnerNoiseKey`),_status)
 }
     )
     }
@@ -35971,12 +41181,41 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     )
     }
     
+ fun `nostrFilterMatches`(`filter`: NostrFilterRecord, `event`: NostrEvent): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_filter_matches(
+        FfiConverterTypeNostrFilterRecord.lower(`filter`),FfiConverterTypeNostrEvent.lower(`event`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrFilterToJson`(`filter`: NostrFilterRecord): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_filter_to_json(
+        FfiConverterTypeNostrFilterRecord.lower(`filter`),_status)
+}
+    )
+    }
+    
 
     @Throws(NostrException::class) fun `nostrFriendInviteBindingDigest`(`noisePublicKey`: kotlin.ByteArray, `signingPublicKey`: kotlin.ByteArray): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(NostrException) { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_friend_invite_binding_digest(
         FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterByteArray.lower(`signingPublicKey`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrFriendInviteCreateSigned`(`nickname`: kotlin.String, `noisePublicKey`: kotlin.ByteArray, `signingPublicKey`: kotlin.ByteArray, `nostrPrivateKeyHex`: kotlin.String, `ed25519SigningSeed`: kotlin.ByteArray?): FriendInviteRecord {
+            return FfiConverterTypeFriendInviteRecord.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_friend_invite_create_signed(
+        FfiConverterString.lower(`nickname`),FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterByteArray.lower(`signingPublicKey`),FfiConverterString.lower(`nostrPrivateKeyHex`),FfiConverterOptionalByteArray.lower(`ed25519SigningSeed`),_status)
 }
     )
     }
@@ -35990,12 +41229,61 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     )
     }
     
+ fun `nostrFriendInviteParseFromText`(`input`: kotlin.String): FriendInviteRecord? {
+            return FfiConverterOptionalTypeFriendInviteRecord.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_friend_invite_parse_from_text(
+        FfiConverterString.lower(`input`),_status)
+}
+    )
+    }
+    
 
     @Throws(NostrException::class) fun `nostrFriendInviteSignBinding`(`nostrPrivateKey`: kotlin.ByteArray, `noisePublicKey`: kotlin.ByteArray, `signingPublicKey`: kotlin.ByteArray): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(NostrException) { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_friend_invite_sign_binding(
         FfiConverterByteArray.lower(`nostrPrivateKey`),FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterByteArray.lower(`signingPublicKey`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrFriendInviteSignEd25519Binding`(`ed25519SigningSeed`: kotlin.ByteArray, `noisePublicKey`: kotlin.ByteArray, `signingPublicKey`: kotlin.ByteArray, `nostrNpub`: kotlin.String): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_friend_invite_sign_ed25519_binding(
+        FfiConverterByteArray.lower(`ed25519SigningSeed`),FfiConverterByteArray.lower(`noisePublicKey`),FfiConverterByteArray.lower(`signingPublicKey`),FfiConverterString.lower(`nostrNpub`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrFriendInviteToDeepLinkUrl`(`invite`: FriendInviteRecord): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_friend_invite_to_deep_link_url(
+        FfiConverterTypeFriendInviteRecord.lower(`invite`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrFriendInviteToFavoriteAcceptancePayload`(`invite`: FriendInviteRecord, `includeEd25519`: kotlin.Boolean, `routeRefresh`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_friend_invite_to_favorite_acceptance_payload(
+        FfiConverterTypeFriendInviteRecord.lower(`invite`),FfiConverterBoolean.lower(`includeEd25519`),FfiConverterBoolean.lower(`routeRefresh`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `nostrFriendInviteToUniversalUrl`(`invite`: FriendInviteRecord, `useFragment`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_friend_invite_to_universal_url(
+        FfiConverterTypeFriendInviteRecord.lower(`invite`),FfiConverterBoolean.lower(`useFragment`),_status)
 }
     )
     }
@@ -36028,11 +41316,29 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     )
     }
     
+ fun `nostrGeodmConversationKey`(`pubkeyHex`: kotlin.String, `geohash`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_geodm_conversation_key(
+        FfiConverterString.lower(`pubkeyHex`),FfiConverterString.lower(`geohash`),_status)
+}
+    )
+    }
+    
  fun `nostrIsAcceptableGiftWrapTimestamp`(`createdAtSecs`: kotlin.Long, `nowSecs`: kotlin.Long): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_is_acceptable_gift_wrap_timestamp(
         FfiConverterLong.lower(`createdAtSecs`),FfiConverterLong.lower(`nowSecs`),_status)
+}
+    )
+    }
+    
+ fun `nostrIsFavoriteControlContent`(`content`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_is_favorite_control_content(
+        FfiConverterString.lower(`content`),_status)
 }
     )
     }
@@ -36069,6 +41375,15 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_missed_inbox_relays(
         FfiConverterSequenceString.lower(`resolvedRelays`),FfiConverterSequenceString.lower(`alreadySentTo`),_status)
+}
+    )
+    }
+    
+ fun `nostrNip17FallbackMessageId`(`senderPubkeyHex`: kotlin.String, `rumorTimestampSecs`: kotlin.Long, `content`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_nip17_fallback_message_id(
+        FfiConverterString.lower(`senderPubkeyHex`),FfiConverterLong.lower(`rumorTimestampSecs`),FfiConverterString.lower(`content`),_status)
 }
     )
     }
@@ -36149,6 +41464,16 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     )
     }
     
+
+    @Throws(NostrException::class) fun `nostrParseRelayMessage`(`rawJson`: kotlin.String, `maxBytes`: kotlin.UInt): RelayInboundMessageFfi {
+            return FfiConverterTypeRelayInboundMessageFfi.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_parse_relay_message(
+        FfiConverterString.lower(`rawJson`),FfiConverterUInt.lower(`maxBytes`),_status)
+}
+    )
+    }
+    
  fun `nostrParseRemoteMediaStrictHttps`(`content`: kotlin.String): RemoteMediaDescriptor? {
             return FfiConverterOptionalTypeRemoteMediaDescriptor.lift(
     uniffiRustCall() { _status ->
@@ -36182,6 +41507,24 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_pow_validate_difficulty(
         FfiConverterTypeNostrEvent.lower(`event`),FfiConverterUInt.lower(`minimumDifficulty`),_status)
+}
+    )
+    }
+    
+ fun `nostrRelayDirectoryLivePolicy`(): RelayDirectoryValidationPolicyRecord {
+            return FfiConverterTypeRelayDirectoryValidationPolicyRecord.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_relay_directory_live_policy(
+        _status)
+}
+    )
+    }
+    
+ fun `nostrRelayDirectoryLocalPolicy`(): RelayDirectoryValidationPolicyRecord {
+            return FfiConverterTypeRelayDirectoryValidationPolicyRecord.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_relay_directory_local_policy(
+        _status)
 }
     )
     }
@@ -36228,6 +41571,25 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     uniffiRustCallWithError(NostrException) { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_sign_event(
         FfiConverterTypeNostrEvent.lower(`event`),FfiConverterString.lower(`privateKeyHex`),_status)
+}
+    )
+    }
+    
+ fun `nostrValidateDirectoryRelayAddress`(`raw`: kotlin.String, `allowOnion`: kotlin.Boolean): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_validate_directory_relay_address(
+        FfiConverterString.lower(`raw`),FfiConverterBoolean.lower(`allowOnion`),_status)
+}
+    )
+    }
+    
+
+    @Throws(RelayDirectoryErrorFfi::class) fun `nostrValidateRelayDirectoryCsv`(`csvBytes`: kotlin.ByteArray, `policy`: RelayDirectoryValidationPolicyRecord, `baseline`: List<GeoRelayEntry>?): List<GeoRelayEntry> {
+            return FfiConverterSequenceTypeGeoRelayEntry.lift(
+    uniffiRustCallWithError(RelayDirectoryErrorFfi) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_nostr_validate_relay_directory_csv(
+        FfiConverterByteArray.lower(`csvBytes`),FfiConverterTypeRelayDirectoryValidationPolicyRecord.lower(`policy`),FfiConverterOptionalSequenceTypeGeoRelayEntry.lower(`baseline`),_status)
 }
     )
     }
@@ -36437,6 +41799,97 @@ public object FfiConverterSequenceSequenceString: FfiConverterRustBuffer<List<Li
     uniffiRustCallWithError(WireException) { _status ->
     UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_prekey_bundle_signable_bytes(
         FfiConverterTypePrekeyBundle.lower(`bundle`),_status)
+}
+    )
+    }
+    
+ fun `privacyEffectivePolicy`(`mode`: PrivacyModeFfi, `prefs`: PrivacyUserPreferencesFfi): EffectivePrivacyPolicyFfi {
+            return FfiConverterTypeEffectivePrivacyPolicyFfi.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_effective_policy(
+        FfiConverterTypePrivacyModeFfi.lower(`mode`),FfiConverterTypePrivacyUserPreferencesFfi.lower(`prefs`),_status)
+}
+    )
+    }
+    
+ fun `privacyFilterPassiveSamplingTargets`(`availableGeohashes`: List<kotlin.String>, `bookmarkedGeohashes`: List<kotlin.String>, `activeGeohash`: kotlin.String?, `allowLiveLocation`: kotlin.Boolean): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_filter_passive_sampling_targets(
+        FfiConverterSequenceString.lower(`availableGeohashes`),FfiConverterSequenceString.lower(`bookmarkedGeohashes`),FfiConverterOptionalString.lower(`activeGeohash`),FfiConverterBoolean.lower(`allowLiveLocation`),_status)
+}
+    )
+    }
+    
+ fun `privacyFilterPresenceTargets`(`availableGeohashes`: List<kotlin.String>, `allowLiveLocation`: kotlin.Boolean, `isForeground`: kotlin.Boolean): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_filter_presence_targets(
+        FfiConverterSequenceString.lower(`availableGeohashes`),FfiConverterBoolean.lower(`allowLiveLocation`),FfiConverterBoolean.lower(`isForeground`),_status)
+}
+    )
+    }
+    
+
+    @Throws(NostrException::class) fun `privacyGenerateOpaqueSubscriptionId`(`prefix`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(NostrException) { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_generate_opaque_subscription_id(
+        FfiConverterString.lower(`prefix`),_status)
+}
+    )
+    }
+    
+ fun `privacyIsPassiveSamplingAllowed`(`geohash`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_is_passive_sampling_allowed(
+        FfiConverterString.lower(`geohash`),_status)
+}
+    )
+    }
+    
+ fun `privacyIsPresencePrecisionAllowed`(`geohash`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_is_presence_precision_allowed(
+        FfiConverterString.lower(`geohash`),_status)
+}
+    )
+    }
+    
+ fun `privacyPanicWipeNextMode`(`current`: PrivacyModeFfi): PrivacyModeFfi {
+            return FfiConverterTypePrivacyModeFfi.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_panic_wipe_next_mode(
+        FfiConverterTypePrivacyModeFfi.lower(`current`),_status)
+}
+    )
+    }
+    
+ fun `privacyPlanLiveSubscriptionRevocation`(`relaysForLiveSubs`: List<kotlin.String>, `relaysUsedByNonLiveSubs`: List<kotlin.String>): LiveSubscriptionRevocationPlanFfi {
+            return FfiConverterTypeLiveSubscriptionRevocationPlanFfi.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_plan_live_subscription_revocation(
+        FfiConverterSequenceString.lower(`relaysForLiveSubs`),FfiConverterSequenceString.lower(`relaysUsedByNonLiveSubs`),_status)
+}
+    )
+    }
+    
+ fun `privacyShouldWarnSharePrecision`(`geohash`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_should_warn_share_precision(
+        FfiConverterString.lower(`geohash`),_status)
+}
+    )
+    }
+    
+ fun `privacyShouldWipeOnTransition`(`from`: PrivacyModeFfi, `to`: PrivacyModeFfi): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_bitchat_core_fn_func_privacy_should_wipe_on_transition(
+        FfiConverterTypePrivacyModeFfi.lower(`from`),FfiConverterTypePrivacyModeFfi.lower(`to`),_status)
 }
     )
     }
