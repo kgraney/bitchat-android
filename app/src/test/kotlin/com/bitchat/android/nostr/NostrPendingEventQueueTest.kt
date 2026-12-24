@@ -171,6 +171,83 @@ class NostrPendingEventQueueTest {
         assertEquals(0, queue.size())
     }
 
+    @Test
+    fun `in-flight writes are rescued on disconnect until NIP-01 OK arrives`() {
+        var nowMonoMs = 1_000L
+        val queue = NostrPendingEventQueue(capacity = 4, monotonicClockMs = { nowMonoMs })
+        val ev1 = event("unacked")
+        val ev2 = event("acked")
+
+        queue.recordInFlightWrite(
+            event = ev1,
+            encodedMessage = """["EVENT",{}]""",
+            relayUrl = "wss://relay.example",
+            connectionId = 7L,
+            liveLocationToken = null,
+            owner = "dm",
+            enqueuedAtMonoMs = 1_000L,
+            expiresAtMonoMs = 10_000L
+        )
+        queue.recordInFlightWrite(
+            event = ev2,
+            encodedMessage = """["EVENT",{}]""",
+            relayUrl = "wss://relay.example",
+            connectionId = 7L,
+            liveLocationToken = null,
+            owner = "dm",
+            enqueuedAtMonoMs = 1_100L,
+            expiresAtMonoMs = 10_000L
+        )
+        assertEquals(true, queue.hasInFlightFor("wss://relay.example"))
+
+        queue.resolveFireAndForgetOk(ev2.id, "wss://relay.example", accepted = true)
+        val rescued = queue.requeueInFlightForConnection(
+            relayUrl = "wss://relay.example",
+            connectionId = 7L,
+            poolStillTracked = true,
+            locationAuthorized = true
+        )
+        assertEquals(1, rescued)
+        val pending = queue.pendingForRelay("wss://relay.example")
+        assertEquals(listOf(ev1.id), pending.map { it.event.id })
+        assertEquals(1, pending.single().retryCount)
+        assertEquals("dm", pending.single().owner)
+    }
+
+    @Test
+    fun `in-flight live-location writes refuse rescue after revocation and cancel by owner`() {
+        val queue = NostrPendingEventQueue(capacity = 4, monotonicClockMs = { 1_000L })
+        val liveEv = event("live-geo")
+        val ownedEv = event("owned-cancel")
+
+        queue.recordInFlightWrite(
+            event = liveEv,
+            encodedMessage = """["EVENT",{}]""",
+            relayUrl = "wss://geo.example",
+            connectionId = 1L,
+            liveLocationToken = 99L,
+            owner = "live-owner"
+        )
+        queue.recordInFlightWrite(
+            event = ownedEv,
+            encodedMessage = """["EVENT",{}]""",
+            relayUrl = "wss://geo.example",
+            connectionId = 1L,
+            liveLocationToken = null,
+            owner = "bridge-out"
+        )
+        queue.removeByOwner("bridge-out")
+
+        val rescued = queue.requeueInFlightForConnection(
+            relayUrl = "wss://geo.example",
+            connectionId = 1L,
+            poolStillTracked = true,
+            locationAuthorized = false
+        )
+        assertEquals(0, rescued)
+        assertEquals(emptyList<String>(), queue.pendingForRelay("wss://geo.example").map { it.event.id })
+    }
+
     private fun event(content: String): NostrEvent {
         val privateKey = "0".repeat(63) + "1"
         return NostrEvent(

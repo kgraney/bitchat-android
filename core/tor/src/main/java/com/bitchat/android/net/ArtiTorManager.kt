@@ -837,4 +837,18 @@ class ArtiTorManager internal constructor(
     }
 
     fun isTorAvailable(): Boolean = true
+
+    /**
+     * Requests a cooldown-gated Arti restart when standing DM relay waves fail over Tor.
+     * Returns true when a restart coroutine was launched, or false when Tor is off/not ready
+     * or a restart is already in flight.
+     */
+    fun requestStalledTorRestart(): Boolean {
+        if (shuttingDown || desiredMode != TorMode.ON || !isProxyEnabled()) return false
+        val app = currentApplication ?: return false
+        if (restartInFlight.get()) return false
+        Log.w(TAG, "Standing DM relay failure wave over Tor; scheduling Arti restart")
+        launchRestart(app)
+        return true
+    }
 }

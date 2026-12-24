@@ -4,6 +4,7 @@ import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -82,5 +83,27 @@ class OkHttpProviderTest {
             "Fail-closed client must not open a direct connection",
             acceptedConnections.get() == 0
         )
+    }
+
+    @Test
+    fun `webSocketClient isolates connection pools per context while sharing dispatcher and resetting cleanly`() {
+        OkHttpProvider.reset()
+        val base = OkHttpProvider.webSocketClient()
+        val dm1 = OkHttpProvider.webSocketClient("nostr-dm")
+        val dm2 = OkHttpProvider.webSocketClient(" nostr-dm ")
+        val geo = OkHttpProvider.webSocketClient("nostr-geo:u4p")
+
+        assertSame(base, OkHttpProvider.webSocketClient(null))
+        assertSame(base, OkHttpProvider.webSocketClient("   "))
+        assertSame(dm1, dm2)
+        assertNotSame(dm1, geo)
+        assertNotSame(dm1.connectionPool, geo.connectionPool)
+        assertSame(base.dispatcher, dm1.dispatcher)
+        assertSame(base.dispatcher, geo.dispatcher)
+
+        OkHttpProvider.reset()
+        val dmAfterReset = OkHttpProvider.webSocketClient("nostr-dm")
+        assertNotSame(dm1, dmAfterReset)
+        assertNotSame(dm1.connectionPool, dmAfterReset.connectionPool)
     }
 }
