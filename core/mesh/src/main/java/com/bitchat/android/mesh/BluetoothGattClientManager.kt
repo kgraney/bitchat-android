@@ -486,6 +486,7 @@ class BluetoothGattClientManager(
 
         val mtuConfigured = AtomicBoolean(false)
         val disconnected = AtomicBoolean(false)
+        val streamAssembler = BleStreamAssembler()
 
         val gattCallback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -505,6 +506,7 @@ class BluetoothGattClientManager(
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     disconnected.set(true)
+                    streamAssembler.close()
                     inFlightConnectAddresses.remove(deviceAddress)
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         Log.w(TAG, "Disconnected from $deviceAddress with error status $status (client)")
@@ -537,10 +539,15 @@ class BluetoothGattClientManager(
                 val deviceAddress = gatt.device.address
 
                 if (status == BluetoothGatt.GATT_SUCCESS) {
+                    val negotiatedMtu = mtu.coerceIn(23, 512)
                     // Android can fire onMtuChanged twice on a shared BLE ACL (cached MTU + explicit
-                    // requestMtu). Register the link and start service discovery only once per GATT.
+                    // requestMtu). Register the link and start service discovery only once per GATT,
+                    // while still persisting any updated MTU.
                     if (!mtuConfigured.compareAndSet(false, true)) {
-                        Log.d(TAG, "Ignoring duplicate onMtuChanged for $deviceAddress (mtu=$mtu)")
+                        connectionTracker.updateDeviceConnectionIfCurrent(deviceAddress, linkID) {
+                            it.copy(mtu = negotiatedMtu)
+                        }
+                        Log.d(TAG, "Updated MTU on duplicate onMtuChanged for $deviceAddress (mtu=$negotiatedMtu)")
                         return
                     }
                     // Keep pendingConnections armed until onServicesDiscovered succeeds so
@@ -551,7 +558,8 @@ class BluetoothGattClientManager(
                         rssi = rssi,
                         role = BluetoothConnectionTracker.ConnectionRole.CLIENT,
                         peerID = peerID, // Store the peerID discovered during scan
-                        linkID = linkID
+                        linkID = linkID,
+                        mtu = negotiatedMtu
                     )
                     connectionTracker.addDeviceConnection(deviceAddress, deviceConn)
                     if (disconnected.get()) {
@@ -623,13 +631,16 @@ class BluetoothGattClientManager(
             }
             
             override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-                val value = characteristic.value
-                val packet = BitchatPacket.fromBinaryData(value)
-                if (packet != null) {
-                    val peerID = packet.senderID.toHexString(8)
-                    delegate?.onPacketReceived(packet, peerID, gatt.device, linkID)
-                } else {
-                    Log.d(TAG, "Failed to parse packet from ${gatt.device.address}, size: ${value.size} bytes")
+                val value = characteristic.value ?: return
+                val frames = streamAssembler.appendChunk(value)
+                for (frame in frames) {
+                    val packet = BitchatPacket.fromBinaryData(frame)
+                    if (packet != null) {
+                        val peerID = packet.senderID.toHexString(8)
+                        delegate?.onPacketReceived(packet, peerID, gatt.device, linkID)
+                    } else {
+                        Log.d(TAG, "Failed to parse packet from ${gatt.device.address}, size: ${frame.size} bytes")
+                    }
                 }
             }
 

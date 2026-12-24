@@ -55,12 +55,6 @@ object PacketPayloadLimits {
     /** Largest deflate expansion accepted for a packet of [type]. */
     fun maxDeflateRatio(type: UByte): Int = maxDeflateRatioForType(type).toInt()
 
-    private const val FRAGMENT_BYTES = 1_280
-    private const val CONTROL_BYTES = 4 * 1024
-    private const val REQUEST_SYNC_BYTES = 8 * 1024
-    private const val ENVELOPE_BYTES = 64 * 1024
-    private const val TWICE_V1_FRAME_BYTES = 128 * 1024
-
     /**
      * Worst-case framed file payload size matching iOS `FileTransferLimits.maxFramedFileBytes`:
      * 1 MiB file + max fileName/mimeType TLVs (18 + 2 * 65,535) +
@@ -75,14 +69,6 @@ object PacketPayloadLimits {
      * field (4), signature (64), and maximum MessagePadding (255). Matches iOS.
      */
     const val MAX_FRAME_OVERHEAD_BYTES = 16 + 8 + 8 + (1 + 255 * 8) + 4 + 64 + 255
-
-    // iOS-only types this client does not decode yet; capped the same way iOS caps them
-    // so they stay relayable without becoming a memory amplifier.
-    private const val COURIER_ENVELOPE: UByte = 0x04u
-    private const val BOARD_POST: UByte = 0x23u
-    private const val PREKEY_BUNDLE: UByte = 0x24u
-    private const val PING: UByte = 0x26u
-    private const val PONG: UByte = 0x27u
 
     /** Largest decoded payload accepted for a packet of [type], whether it arrived compressed or not. */
     fun maxPayloadBytes(type: UByte): Int = when (MessageType.fromValue(type)) {

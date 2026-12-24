@@ -7,8 +7,10 @@ import com.bitchat.android.model.BitchatMessageType
 import com.bitchat.android.model.AuthenticatedPeerState
 import com.bitchat.android.model.PeerNickname
 import com.bitchat.android.model.RoutedPacket
+import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
+import com.bitchat.android.services.meshgraph.RoutePlanner
 import com.bitchat.android.sync.PacketIdUtil
 import com.bitchat.android.util.toHexString
 import com.bitchat.android.features.voice.LiveVoiceManager
@@ -19,6 +21,7 @@ import com.bitchat.core.EarlyCiphertextBuffer
 import com.bitchat.core.IncomingFileValidationResult
 import com.bitchat.core.NoiseDecryptFailureAction
 import com.bitchat.core.cryptoClassifyNoiseDecryptFailure
+import com.bitchat.core.liveVoicePublicFrameFresh
 import com.bitchat.core.protocolEvaluateAnnounceTrust
 import com.bitchat.core.protocolIsFileTransferSelfEcho
 import com.bitchat.core.protocolPlanIncomingFileDelivery
@@ -364,8 +367,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val signature = packet.signature
         if (signature != null) {
             val signingPublicKey = peerInfo.signingPublicKey ?: return
-            val signingData = packet.toBinaryDataForSigning() ?: return
-            if (delegate?.verifyEd25519Signature(signature, signingData, signingPublicKey) != true) {
+            val signingPreimages = BinaryProtocol.signingPreimagesForVerification(packet)
+            if (signingPreimages.isEmpty() || signingPreimages.none { preimage ->
+                    delegate?.verifyEd25519Signature(signature, preimage, signingPublicKey) == true
+                }
+            ) {
                 Log.w(TAG, "Ignoring decrypt failure from $peerID with invalid packet signature")
                 return
             }
@@ -750,10 +756,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val recipient = packet.recipientID
         if (recipient != null && !recipient.contentEquals(delegate?.getBroadcastRecipient())) return false
         if (packet.timestamp > Long.MAX_VALUE.toULong()) return false
-        val ageMs = System.currentTimeMillis() - packet.timestamp.toLong()
-        if (ageMs !in -30_000L..30_000L) return false
+        val nowMs = System.currentTimeMillis().coerceAtLeast(0L).toULong()
+        if (!liveVoicePublicFrameFresh(packet.timestamp, nowMs)) return false
         val peerInfo = delegate?.getPeerInfo(peerID)
         if (peerInfo == null || !peerInfo.isVerifiedNickname) return false
+        RoutePlanner.noteInboundActivity(peerID)
         return LiveVoiceManager.getInstance(appContext).handleFrame(
             peerID = peerID,
             nickname = delegate?.getPeerNickname(peerID) ?: peerID,

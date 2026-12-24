@@ -262,15 +262,8 @@ object TransportBridgeService {
         }
     }
 
-    private fun logicalPacketId(packet: BitchatPacket): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        digest.update(packet.type.toByte())
-        digest.update(packet.senderID)
-        packet.recipientID?.let { digest.update(it) }
-        digest.update(packet.timestamp.toString().toByteArray(Charsets.UTF_8))
-        digest.update(packet.payload)
-        packet.route?.forEach { digest.update(it) }
-        packet.signature?.let { digest.update(it) }
-        return digest.digest().toHexString()
-    }
+    private fun logicalPacketId(packet: BitchatPacket): String =
+        com.bitchat.core.computePacketId(
+            com.bitchat.android.protocol.BinaryProtocol.toCorePacket(packet)
+        ).toHexString()
 }

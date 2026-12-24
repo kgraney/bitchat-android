@@ -53,7 +53,9 @@ class BluetoothConnectionTracker(
         /** Peer ID verified via a direct, non-relayed ANNOUNCE on this exact link. */
         val observedPeerID: String? = null,
         /** Server links only: whether the remote central enabled characteristic notifications. */
-        val isSubscribed: Boolean = false
+        val isSubscribed: Boolean = false,
+        /** Negotiated BLE GATT ATT MTU in bytes (defaults to standard 512 B until negotiated). */
+        val mtu: Int = 512
     ) {
         val isClient: Boolean
             get() = role == ConnectionRole.CLIENT

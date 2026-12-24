@@ -9,6 +9,8 @@ import com.bitchat.core.cryptoEd25519Sign
 import com.bitchat.core.cryptoEd25519Verify
 import com.bitchat.core.cryptoGenerateEd25519Keypair
 import com.bitchat.core.cryptoGenerateX25519Keypair
+import com.bitchat.core.cryptoSignPacket
+import com.bitchat.core.cryptoVerifyPacketSignature
 import com.bitchat.core.publicKeyFingerprintHex
 
 /**
@@ -481,30 +483,35 @@ class NoiseEncryptionService(private val context: Context) {
     // MARK: - Packet Signing/Verification
 
     /**
-     * Sign a BitchatPacket using our Ed25519 signing key
+     * Sign a BitchatPacket using our Ed25519 signing key via `bitchat-core`.
      */
     fun signPacket(packet: com.bitchat.android.protocol.BitchatPacket): com.bitchat.android.protocol.BitchatPacket? {
-        // Create canonical packet bytes for signing
-        val packetData = packet.toBinaryDataForSigning() ?: return null
-        
-        // Sign with our Ed25519 signing private key
-        val signature = signData(packetData) ?: return null
-        
-        // Return new packet with signature
-        return packet.copy(signature = signature)
+        return try {
+            val signed = cryptoSignPacket(
+                com.bitchat.android.protocol.BinaryProtocol.toCorePacket(packet),
+                signingPrivateKey
+            )
+            com.bitchat.android.protocol.BinaryProtocol.fromCorePacket(signed)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to sign packet: ${e.message}")
+            null
+        }
     }
 
     /**
-     * Verify a BitchatPacket signature using the provided public key
+     * Verify a BitchatPacket signature (including legacy preimages) via `bitchat-core`.
      */
     fun verifyPacketSignature(packet: com.bitchat.android.protocol.BitchatPacket, publicKey: ByteArray): Boolean {
-        val signature = packet.signature ?: return false
-        
-        // Create canonical packet bytes for verification (without signature)
-        val packetData = packet.toBinaryDataForSigning() ?: return false
-        
-        // Verify signature using the provided Ed25519 public key
-        return verifySignature(signature, packetData, publicKey)
+        if (packet.signature == null) return false
+        return try {
+            cryptoVerifyPacketSignature(
+                com.bitchat.android.protocol.BinaryProtocol.toCorePacket(packet),
+                publicKey
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to verify packet signature: ${e.message}")
+            false
+        }
     }
 
     /**

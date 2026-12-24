@@ -5,6 +5,9 @@ import com.bitchat.core.AuthenticatedNoiseSession as CoreAuthenticatedNoiseSessi
 import com.bitchat.core.CryptoException
 import com.bitchat.core.NoiseSessionManager as CoreNoiseSessionManager
 import com.bitchat.core.NoiseSessionState as CoreNoiseSessionState
+import com.bitchat.core.iosParityOpJson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -117,6 +120,18 @@ class NoiseSessionManager(
 
     private val sessionHandles = ConcurrentHashMap<String, SessionHandle>()
 
+    private fun normalizeSlotKey(peerID: String): String {
+        if (peerID.length == 16 && peerID.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return peerID
+        }
+        return runCatching {
+            val req = JsonObject().apply { addProperty("peer_id", peerID) }
+            JsonParser.parseString(
+                iosParityOpJson("noise_normalize_slot_key", req.toString())
+            ).asJsonObject.get("slot_key")?.asString
+        }.getOrNull() ?: peerID.lowercase()
+    }
+
     private val sweepLock = Any()
     private var sweepScheduler: ScheduledExecutorService? = null
     private var pendingSweep: ScheduledFuture<*>? = null
@@ -176,19 +191,20 @@ class NoiseSessionManager(
         peerID: String,
         defaultInitiatorOnNewHandshaking: Boolean = false
     ) {
+        val slotKey = normalizeSlotKey(peerID)
         when (core.sessionState(peerID)) {
             CoreNoiseSessionState.UNINITIALIZED -> {
-                sessionHandles.remove(peerID)
+                sessionHandles.remove(slotKey)
             }
             CoreNoiseSessionState.HANDSHAKING -> {
                 val isResponder = core.isAwaitingResponderHandshakeCompletion(peerID)
                 val isInit = if (isResponder) false else defaultInitiatorOnNewHandshaking
-                val existing = sessionHandles[peerID]
+                val existing = sessionHandles[slotKey]
                 if (existing != null && existing.sessionToken == null && existing.isInitiator == isInit) {
                     existing.view.updateViewState(NoiseSession.NoiseSessionState.Handshaking)
                 } else {
-                    sessionHandles[peerID] = SessionHandle(
-                        view = newView(peerID, isInit, NoiseSession.NoiseSessionState.Handshaking),
+                    sessionHandles[slotKey] = SessionHandle(
+                        view = newView(slotKey, isInit, NoiseSession.NoiseSessionState.Handshaking),
                         isInitiator = isInit,
                         sessionToken = null
                     )
@@ -197,7 +213,7 @@ class NoiseSessionManager(
             CoreNoiseSessionState.ESTABLISHED -> {
                 val auth = core.authenticatedSession(peerID)
                 val token = auth?.sessionToken
-                val existing = sessionHandles[peerID]
+                val existing = sessionHandles[slotKey]
                 if (existing != null &&
                     token != null &&
                     existing.sessionToken != null &&
@@ -206,8 +222,8 @@ class NoiseSessionManager(
                     existing.view.updateViewState(NoiseSession.NoiseSessionState.Established)
                 } else {
                     val isInit = existing?.isInitiator ?: defaultInitiatorOnNewHandshaking
-                    sessionHandles[peerID] = SessionHandle(
-                        view = newView(peerID, isInit, NoiseSession.NoiseSessionState.Established),
+                    sessionHandles[slotKey] = SessionHandle(
+                        view = newView(slotKey, isInit, NoiseSession.NoiseSessionState.Established),
                         isInitiator = isInit,
                         sessionToken = token?.copyOf()
                     )
@@ -232,13 +248,13 @@ class NoiseSessionManager(
     // MARK: - Session Management
 
     /** Get a read-only session view for [peerID], or null when no primary session exists. */
-    fun getSession(peerID: String): NoiseSession? = sessionHandles[peerID]?.view
+    fun getSession(peerID: String): NoiseSession? = sessionHandles[normalizeSlotKey(peerID)]?.view
 
     /** Remove all active, candidate, previous, and recovery state for [peerID]. */
     @Synchronized
     fun removeSession(peerID: String) {
         core.removeSession(peerID)
-        sessionHandles.remove(peerID)
+        sessionHandles.remove(normalizeSlotKey(peerID))
     }
 
     /**

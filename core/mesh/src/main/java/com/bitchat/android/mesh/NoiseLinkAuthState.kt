@@ -64,6 +64,28 @@ class NoiseLinkAuthState(
         core.clearAllIncludingCooldowns()
     }
 
+    /** Rate-limits link rebinding containment for [linkID] via `bitchat-core`. */
+    fun permitRebind(
+        linkID: String,
+        nowMs: Long = System.currentTimeMillis(),
+        cooldownMs: Long = minimumRetryIntervalMs
+    ): Boolean = core.permitRebind(
+        linkUuid = linkID,
+        nowMs = nowMs.coerceAtLeast(0L).toULong(),
+        cooldownMs = cooldownMs.coerceAtLeast(0L).toULong()
+    )
+
+    /** Rate-limits redundant dual-role link retirement for [peerID] via `bitchat-core`. */
+    fun permitRedundantRetirement(
+        peerID: String,
+        nowMs: Long = System.currentTimeMillis(),
+        cooldownMs: Long = minimumRetryIntervalMs
+    ): Boolean = core.permitRedundantRetirement(
+        peerId = peerID,
+        nowMs = nowMs.coerceAtLeast(0L).toULong(),
+        cooldownMs = cooldownMs.coerceAtLeast(0L).toULong()
+    )
+
     /**
      * Reserve a revalidation attempt when a verified direct ANNOUNCE from [peerID] on [linkID]
      * warrants revalidating the cached session. Returns null when no revalidation should run.

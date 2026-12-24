@@ -50,6 +50,7 @@ class BluetoothGattServerManager(
     
     // State management
     private var isActive = false
+    private val linkStreamAssemblers = java.util.concurrent.ConcurrentHashMap<String, BleStreamAssembler>()
 
     private fun isBleTransportEnabled(): Boolean {
         return try {
@@ -138,7 +139,9 @@ class BluetoothGattServerManager(
             }
         } catch (_: Exception) { }
 
-        // Close GATT server
+        // Close GATT server and release per-link stream assemblers
+        linkStreamAssemblers.values.forEach { it.close() }
+        linkStreamAssemblers.clear()
         gattServer?.close()
         gattServer = null
 
@@ -195,6 +198,7 @@ class BluetoothGattServerManager(
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         Log.i(TAG, "Disconnected from ${device.address} (server)")
                         val removed = connectionTracker.removeServerConnection(device.address)
+                        removed?.linkID?.let { linkStreamAssemblers.remove(it)?.close() }
                         // Notify delegate about device disconnection using ONLY this link's observed peer
                         delegate?.onDeviceDisconnected(device, removed?.linkID, removed?.observedPeerID)
                     }
@@ -241,12 +245,16 @@ class BluetoothGattServerManager(
                         }
                         return
                     }
-                    val packet = BitchatPacket.fromBinaryData(value)
-                    if (packet != null) {
-                        val peerID = packet.senderID.toHexString(8)
-                        delegate?.onPacketReceived(packet, peerID, device, linkID)
-                    } else {
-                        Log.d(TAG, "Server: Failed to parse packet from ${device.address}, size: ${value.size} bytes")
+                    val assembler = linkStreamAssemblers.computeIfAbsent(linkID) { BleStreamAssembler() }
+                    val frames = assembler.appendChunk(value)
+                    for (frame in frames) {
+                        val packet = BitchatPacket.fromBinaryData(frame)
+                        if (packet != null) {
+                            val peerID = packet.senderID.toHexString(8)
+                            delegate?.onPacketReceived(packet, peerID, device, linkID)
+                        } else {
+                            Log.d(TAG, "Server: Failed to parse packet from ${device.address}, size: ${frame.size} bytes")
+                        }
                     }
                     
                     if (responseNeeded) {

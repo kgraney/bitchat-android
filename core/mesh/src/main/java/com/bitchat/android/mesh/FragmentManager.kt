@@ -8,7 +8,12 @@ import com.bitchat.android.util.AppConstants
 import com.bitchat.android.util.toHexString
 import com.bitchat.core.FragmentReassembler
 import com.bitchat.core.WireException
+import com.bitchat.core.encodeFragmentPayload
+import com.bitchat.core.iosParityOpJson
 import com.bitchat.core.planOutboundFragments
+import com.bitchat.core.splitFrameIntoFragments
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
@@ -61,7 +66,8 @@ class FragmentManager internal constructor(
     fun createFragments(
         packet: BitchatPacket,
         maxFragments: Int,
-        maxFrameBytes: Int?
+        maxFrameBytes: Int?,
+        mtuBytes: Int? = null
     ): List<BitchatPacket> {
         try {
             if (maxFragments !in 1..0xFFFF) {
@@ -77,6 +83,52 @@ class FragmentManager internal constructor(
                 return emptyList()
             }
             val fragmentId = FragmentPayload.generateFragmentID()
+            if (mtuBytes != null && mtuBytes < FRAGMENT_SIZE_THRESHOLD) {
+                val fullData = packet.toBinaryData() ?: return emptyList()
+                if (maxFrameBytes != null && fullData.size > maxFrameBytes) {
+                    Log.w(TAG, "Fragment planning rejected: frame ${fullData.size}B exceeds cap $maxFrameBytes")
+                    return emptyList()
+                }
+                val hasRecipient = packet.recipientID != null
+                val routeHops = packet.route?.takeIf { it.isNotEmpty() }?.size
+                val req = JsonObject().apply {
+                    addProperty("mtu", mtuBytes)
+                    addProperty("has_recipient", hasRecipient)
+                    if (routeHops != null) addProperty("route_hops", routeHops)
+                }
+                val chunkSize = JsonParser.parseString(
+                    iosParityOpJson("fragment_chunk_size_mtu", req.toString())
+                ).asJsonObject.get("chunk_size")?.takeUnless { it.isJsonNull }?.asInt
+                if (chunkSize != null && chunkSize > 0) {
+                    if (fullData.size <= chunkSize) {
+                        return listOf(packet)
+                    }
+                    val fragments = splitFrameIntoFragments(
+                        frameBytes = fullData,
+                        originalType = packet.type,
+                        fragmentId = fragmentId,
+                        chunkSize = chunkSize.toUInt()
+                    )
+                    if (fragments.size > maxFragments) {
+                        Log.w(TAG, "Custom-MTU fragment count ${fragments.size} exceeds max $maxFragments")
+                        return emptyList()
+                    }
+                    val outerVersion: UByte = if (routeHops != null) 2u else 1u
+                    return fragments.map { frag ->
+                        BitchatPacket(
+                            version = outerVersion,
+                            type = com.bitchat.android.protocol.MessageType.FRAGMENT.value,
+                            senderID = packet.senderID,
+                            recipientID = packet.recipientID,
+                            timestamp = packet.timestamp,
+                            payload = encodeFragmentPayload(frag),
+                            signature = null,
+                            ttl = packet.ttl,
+                            route = if (routeHops != null) packet.route else null
+                        )
+                    }
+                }
+            }
             val planned = planOutboundFragments(
                 packet = BinaryProtocol.toCorePacket(packet),
                 fragmentId = fragmentId,

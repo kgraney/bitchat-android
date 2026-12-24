@@ -254,23 +254,31 @@ class BluetoothPacketBroadcaster(
             (conn.observedPeerID == null &&
                 connectionTracker.getObservedPeerForAddress(conn.device.address) == targetPeerID)
 
-    private fun findServerTargetForPeer(targetPeerID: String): BluetoothConnectionTracker.DeviceConnection? =
+    private fun findServerTargetForPeer(
+        targetPeerID: String,
+        excludeAddress: String? = null
+    ): BluetoothConnectionTracker.DeviceConnection? =
         connectionTracker.getSubscribedServerConnections()
-            .firstOrNull { matchesPeer(it, targetPeerID) }
+            .firstOrNull { it.device.address != excludeAddress && matchesPeer(it, targetPeerID) }
 
-    private fun findClientTargetForPeer(targetPeerID: String): BluetoothConnectionTracker.DeviceConnection? =
+    private fun findClientTargetForPeer(
+        targetPeerID: String,
+        excludeAddress: String? = null
+    ): BluetoothConnectionTracker.DeviceConnection? =
         connectionTracker.getClientConnections()
-            .firstOrNull { it.isReady && matchesPeer(it, targetPeerID) }
+            .firstOrNull { it.isReady && it.device.address != excludeAddress && matchesPeer(it, targetPeerID) }
 
     private fun sendDirectToPeer(
         targetPeerID: String,
         data: ByteArray,
         gattServer: BluetoothGattServer?,
         characteristic: BluetoothGattCharacteristic?,
-        logCtx: RelayLogContext
+        logCtx: RelayLogContext,
+        excludeAddress: String? = null
     ): Boolean {
-        // Prefer server-side subscriptions, falling back to ready client connections
-        val serverTarget = findServerTargetForPeer(targetPeerID)
+        // Prefer server-side subscriptions, falling back to ready client connections,
+        // never looping a relayed packet back onto its ingress link.
+        val serverTarget = findServerTargetForPeer(targetPeerID, excludeAddress)
         if (serverTarget != null && notifyDeviceConn(serverTarget, data, gattServer, characteristic)) {
             val addr = serverTarget.device.address
             val toPeer = serverTarget.observedPeerID ?: connectionTracker.getObservedPeerForAddress(addr)
@@ -282,7 +290,7 @@ class BluetoothPacketBroadcaster(
             return true
         }
 
-        val clientTarget = findClientTargetForPeer(targetPeerID)
+        val clientTarget = findClientTargetForPeer(targetPeerID, excludeAddress)
         if (clientTarget != null && writeToDeviceConn(clientTarget, data)) {
             val addr = clientTarget.device.address
             val toPeer = clientTarget.observedPeerID ?: connectionTracker.getObservedPeerForAddress(addr)
@@ -431,15 +439,16 @@ class BluetoothPacketBroadcaster(
         // If we are the sender and a source route is defined, we must send ONLY to the first hop.
         if (packetSenderHex == myPeerID && !route.isNullOrEmpty()) {
             val firstHop = route[0].toHexString()
-            if (sendDirectToPeer(firstHop, data, gattServer, characteristic, logCtx)) {
+            if (sendDirectToPeer(firstHop, data, gattServer, characteristic, logCtx, excludeAddress = routed.relayAddress)) {
                 return true
             }
             Log.d(TAG, "Source Routing: First hop $firstHop not connected. Falling back to standard broadcast logic.")
         }
 
-        if (packet.recipientID != SpecialRecipients.BROADCAST) {
-            val recipientID = packet.recipientID?.toHexString() ?: ""
-            if (sendDirectToPeer(recipientID, data, gattServer, characteristic, logCtx)) {
+        val recipientBytes = packet.recipientID
+        if (recipientBytes != null && !recipientBytes.contentEquals(SpecialRecipients.BROADCAST)) {
+            val recipientID = recipientBytes.toHexString()
+            if (sendDirectToPeer(recipientID, data, gattServer, characteristic, logCtx, excludeAddress = routed.relayAddress)) {
                 return true
             }
         }
