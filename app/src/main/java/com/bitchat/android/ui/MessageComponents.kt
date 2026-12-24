@@ -1551,7 +1551,11 @@ private fun IncomingMessageAccessibilityAnnouncer(
 private fun messagePreviewForAccessibility(context: Context, message: BitchatMessage): String {
     return when (message.type) {
         BitchatMessageType.Message ->
-            message.content.replace('\n', ' ').trim().take(120)
+            com.bitchat.android.service.notifications.NotificationTextUtils
+                .sanitizePreview(message.content)
+                .replace('\n', ' ')
+                .trim()
+                .take(120)
         BitchatMessageType.Audio ->
             getStringOrFallback(context, R.string.a11y_incoming_voice_message, "Voice message")
         BitchatMessageType.Image ->

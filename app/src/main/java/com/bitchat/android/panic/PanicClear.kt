@@ -10,6 +10,8 @@ import com.bitchat.android.features.voice.LiveVoiceManager
 import com.bitchat.android.geohash.LocationChannelManager
 import com.bitchat.android.groups.GroupRuntime
 import com.bitchat.android.identity.SecureIdentityStateManager
+import com.bitchat.android.nostr.placefeed.PlaceFeedMediaService
+import com.bitchat.android.privacy.PrivacyModeManager
 import com.bitchat.android.service.MeshForegroundService
 import com.bitchat.android.service.MeshServiceHolder
 import com.bitchat.android.services.AppStateStore
@@ -114,6 +116,8 @@ class PanicClear internal constructor(
             runCatching { bridgeRuntime.suspendForPanic() }
             runCatching { mediaSendingManager.clearPendingPrivateMediaConsent() }
             runCatching { remoteMediaService.cancelAll() }
+            runCatching { PlaceFeedMediaService.clearCache() }
+            runCatching { PrivacyModeManager.onPanicWipe() }
             runCatching { liveVoiceManager.reset() }
         },
         releaseRelays = {

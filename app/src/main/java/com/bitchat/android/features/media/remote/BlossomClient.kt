@@ -39,7 +39,7 @@ internal class BlossomClient(
     private val awaitRoute: suspend () -> Boolean = {
         ArtiTorManager.getInstance().awaitSelectedRoute(ROUTE_TIMEOUT_MS)
     },
-    private val validateUrl: (String) -> HttpUrl? = PublicInternet::httpsUrl,
+    private val validateUrl: (String) -> HttpUrl? = { PublicInternet.httpsUrl(it) },
     private val dns: Dns = PublicInternet.dns,
     private val contentType: String = OCTET_STREAM_CONTENT_TYPE,
     private val isCustomServer: Boolean = false
@@ -47,6 +47,11 @@ internal class BlossomClient(
     /** Shared cooldown & sticky-server ordering delegated to `bitchat-core`. */
     private val serverPool = BlossomServerPool.withDefaults()
     private val uploadMediaType = contentType.toMediaType()
+
+    /** Clears sticky last-working Blossom server and cooldown state on panic wipe. */
+    fun resetForPanic() {
+        serverPool.resetForPanic()
+    }
 
     /** Uploads [blob] to the first server that accepts it and returns its download URL. */
     suspend fun upload(
@@ -211,6 +216,7 @@ internal class BlossomClient(
             )
             return BlossomClient(
                 servers = targets.servers,
+                validateUrl = { PublicInternet.httpsUrl(it, allowOnion = allowOnion) },
                 contentType = contentType,
                 isCustomServer = targets.isCustomServer
             )

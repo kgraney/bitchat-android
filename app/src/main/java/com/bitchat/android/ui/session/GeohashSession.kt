@@ -31,6 +31,7 @@ import com.bitchat.android.ui.GeoPerson
 import com.bitchat.android.ui.MessageManager
 import com.bitchat.android.service.notifications.NotificationManager
 import com.bitchat.android.ui.PeerIdentity
+import com.bitchat.core.privacyGenerateOpaqueSubscriptionId
 import dagger.Lazy
 import dagger.hilt.android.scopes.ActivityRetainedScoped
 import kotlinx.coroutines.Dispatchers
@@ -493,7 +494,7 @@ class GeohashSession @Inject constructor(
     }
 
     private fun subscribeChannelPresence(geohash: String, liveLocationToken: Long?) {
-        val subId = "geohash-presence-${UUID.randomUUID()}"
+        val subId = privacyGenerateOpaqueSubscriptionId("geo")
         currentGeohashPresenceSubId = subId
         subscriptionManager.subscribeGeohashPresence(
             geohash = geohash,
@@ -561,7 +562,7 @@ class GeohashSession @Inject constructor(
 
     private fun performSubscribeSampling(geohash: String) {
         val subscriptionId = samplingSubscriptionIds.getOrPut(geohash) {
-            "sampling-${UUID.randomUUID()}"
+            privacyGenerateOpaqueSubscriptionId("samp")
         }
         val subscribe = {
             liveSamplingSubscriptionGeohashes.remove(geohash)

@@ -209,11 +209,13 @@ class PrivateChatSession @Inject constructor(
         return true
     }
 
-    /** Lifts every block that [blockPerson] sets. Returns false if there was none. */
+    /** Lifts every block that [blockPerson] sets without unblocking Nostr keys owned by another blocked peer. */
     fun unblockPerson(peerID: String): Boolean {
         if (!privateChatManager.isPeerBlocked(peerID)) return false
+        val candidatePubkeys = privateChatManager.nostrPubkeysOf(peerID)
         privateChatManager.unblockPeer(peerID, meshAccess.unified, announces = false)
-        privateChatManager.nostrPubkeysOf(peerID).forEach(geohashSession::unblockPubkey)
+        privateChatManager.safeNostrPubkeysToUnblock(candidatePubkeys)
+            .forEach(geohashSession::unblockPubkey)
         return true
     }
 

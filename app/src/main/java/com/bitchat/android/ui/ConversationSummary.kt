@@ -335,9 +335,9 @@ private fun isNostrConversationKey(value: String): Boolean =
 
 private fun BitchatMessage.conversationPreview(): String {
     val preview = when (type) {
-        // A reply previews what its author wrote, not the quote, as on iOS.
+        // A reply previews what its author wrote, not the quote, and redacts Cashu / media markers.
         BitchatMessageType.Message -> actionLineOf(this)
-            ?: com.bitchat.android.model.MessageReplyCodec.bodyOf(content)
+            ?: com.bitchat.android.service.notifications.NotificationTextUtils.sanitizePreview(content)
         else -> mediaFileName
     }
     return preview

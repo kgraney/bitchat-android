@@ -18,6 +18,7 @@ import com.bitchat.core.PlaceFeedSession
 import com.bitchat.core.PlaceFeedSessionStateFfi
 import com.bitchat.core.PlaceFeedThreadReference
 import com.bitchat.core.placeFeedComputeCells
+import com.bitchat.core.privacyGenerateOpaqueSubscriptionId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1135,7 +1136,7 @@ class PlaceFeedManager internal constructor(
         }
     }
 
-    private fun newSubscriptionId(): String = "pfeed-${UUID.randomUUID().toString().take(12)}"
+    private fun newSubscriptionId(): String = privacyGenerateOpaqueSubscriptionId("pfeed")
 
     private fun isLiveSubscription(subId: String): Boolean =
         subId == activeSubscriptionId || subId in auxSubscriptionIds

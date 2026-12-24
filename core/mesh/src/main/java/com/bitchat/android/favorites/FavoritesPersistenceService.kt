@@ -370,6 +370,34 @@ class FavoritesPersistenceService private constructor(
         return byHex.values.toList()
     }
 
+    /**
+     * Silently removes any favorite relationship for [noisePublicKey] on peer block without
+     * notifying the peer, preserving known Nostr route metadata in [routeStore] so blocklist
+     * display and later unblock can still resolve associated Nostr pubkeys.
+     */
+    fun clearFavoriteOnBlock(noisePublicKey: ByteArray) {
+        if (noisePublicKey.size != 32) return
+        val keyHex = ContactIdentityResolver.noiseKeyHex(noisePublicKey)
+        val removed = synchronized(dataLock) {
+            val prev = coreStore.clearRelationship(noisePublicKey) ?: return@synchronized false
+            val retainedNpub = prev.peerNostrPublicKey
+            if (retainedNpub != null) {
+                routeStore.upsert(
+                    peerNoisePublicKey = noisePublicKey,
+                    nostrPubkeyOrNpub = retainedNpub,
+                    peerNickname = prev.peerNickname,
+                    nowMs = System.currentTimeMillis(),
+                    authenticatedOverNoise = true
+                )
+            }
+            saveFavoritesLocked()
+            true
+        }
+        if (removed) {
+            notifyChanged(keyHex)
+        }
+    }
+
     fun clearAllFavorites() {
         synchronized(dataLock) {
             coreStore.clearAll()

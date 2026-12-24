@@ -1,6 +1,7 @@
 package com.bitchat.android.net
 
 import com.bitchat.core.nostrValidateRemoteHttpsUrl
+import com.bitchat.core.nostrValidateRemoteHttpsUrlWithOptions
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -17,9 +18,9 @@ import java.net.UnknownHostException
  * verified in Kani for IPv4/IPv6 private/reserved/mapped range blocking).
  */
 object PublicInternet {
-    /** Parses [raw] if it is an HTTPS URL without credentials on a public host. */
-    fun httpsUrl(raw: String): HttpUrl? {
-        val validated = nostrValidateRemoteHttpsUrl(raw) ?: return null
+    /** Parses [raw] if it is an HTTPS URL without credentials on a public host (or `.onion` when [allowOnion]). */
+    fun httpsUrl(raw: String, allowOnion: Boolean = false): HttpUrl? {
+        val validated = nostrValidateRemoteHttpsUrlWithOptions(raw, allowOnion) ?: return null
         return validated.toHttpUrlOrNull()
     }
 

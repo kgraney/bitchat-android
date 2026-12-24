@@ -331,6 +331,7 @@ class RemoteMediaService internal constructor(
     suspend fun cancelAll() {
         uploads.clear()
         downloads.clear()
+        blossom.resetForPanic()
         scope.coroutineContext.job.cancelChildren()
         scope.coroutineContext.job.children.toList().joinAll()
         _loads.value = emptyMap()

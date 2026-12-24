@@ -915,7 +915,7 @@ class NotificationManager(
         val contentText = if (isReaction && !reactionText.isNullOrBlank()) {
             text(R.string.notification_place_feed_reaction_body, senderNickname, reactionText)
         } else {
-            "$senderNickname: ${MessageReplyCodec.bodyOf(body)}"
+            "$senderNickname: ${NotificationTextUtils.sanitizePreview(body)}"
         }
         val publicVersion = NotificationCompat.Builder(context, PLACE_FEED_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
@@ -1108,7 +1108,7 @@ class NotificationManager(
         val notification = GeohashNotification(
             geohash = geohash,
             senderNickname = senderNickname,
-            messageContent = MessageReplyCodec.bodyOf(messageContent),
+            messageContent = NotificationTextUtils.sanitizePreview(messageContent),
             timestamp = System.currentTimeMillis(),
             isMention = isMention,
             isFirstMessage = isFirstMessage,
@@ -1382,7 +1382,7 @@ class NotificationManager(
         val notification = PendingNotification(
             senderPeerID = senderPeerID ?: meshMentionKey,
             senderNickname = senderNickname,
-            messageContent = MessageReplyCodec.bodyOf(messageContent),
+            messageContent = NotificationTextUtils.sanitizePreview(messageContent),
             timestamp = System.currentTimeMillis(),
             isReply = isReply
         )

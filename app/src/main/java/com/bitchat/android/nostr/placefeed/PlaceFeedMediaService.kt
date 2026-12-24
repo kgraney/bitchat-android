@@ -140,6 +140,7 @@ object PlaceFeedMediaService {
     }
 
     fun clearCache() {
+        blossomClient.resetForPanic()
         synchronized(cacheLock) {
             mediaCache.clear()
             cachedBytesTotal = 0
