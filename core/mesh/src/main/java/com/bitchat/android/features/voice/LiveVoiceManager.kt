@@ -9,6 +9,13 @@ import com.bitchat.android.model.BitchatMessageType
 import com.bitchat.android.model.mediaFileName
 import com.bitchat.android.model.remoteMedia
 import com.bitchat.android.services.AppStateStore
+import com.bitchat.core.LiveVoiceActionFfi
+import com.bitchat.core.LiveVoiceFinishedSummaryFfi
+import com.bitchat.core.LiveVoiceKeyFfi
+import com.bitchat.core.LiveVoiceNoteAbsorptionFfi
+import com.bitchat.core.LiveVoiceReassembler
+import com.bitchat.core.LiveVoiceScopeFfi
+import com.bitchat.core.liveVoiceBurstIdFromFilename
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,7 +31,6 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Date
-import java.util.TreeMap
 import java.util.UUID
 
 enum class LiveVoiceScope { DIRECT_MESSAGE, PUBLIC_MESH, GROUP }
@@ -75,18 +81,14 @@ sealed interface LiveVoiceEvent {
     ) : LiveVoiceEvent
 }
 
-/** Shared phone/Wear receiver: bounded assembly, live playback, bubble state and note absorption. */
+/**
+ * Shared phone/Wear receiver: platform audio/file I/O and UI state shell backed by the
+ * sans-I/O [LiveVoiceReassembler] state machine in `bitchat-core`.
+ */
 class LiveVoiceManager private constructor(private val context: Context) {
     companion object {
         private const val TAG = "LiveVoiceManager"
-        private const val MAX_CONCURRENT_ASSEMBLIES = 8
-        private const val MAX_BURST_BYTES = 384 * 1_024
-        private const val INBOUND_BYTES_PER_SECOND = 6_000
-        private const val MAX_BUFFERED_PACKETS = 128
-        private const val GAP_SKIP_MS = 550L
-        private const val IDLE_TIMEOUT_MS = 3_000L
-        private const val FINISHED_TTL_MS = 10 * 60 * 1_000L
-        private const val FINISHED_CAP = 32
+        private const val FINISHED_FILE_CAP = 32
 
         // The manager constructor immediately narrows this to context.applicationContext.
         @SuppressLint("StaticFieldLeak")
@@ -96,13 +98,8 @@ class LiveVoiceManager private constructor(private val context: Context) {
             instance ?: LiveVoiceManager(context.applicationContext).also { instance = it }
         }
 
-        fun burstIDFromVoiceFileName(fileName: String): String? {
-            if (!fileName.startsWith("voice_")) return null
-            val id = fileName.removePrefix("voice_").take(16)
-            return id.takeIf { value ->
-                value.length == 16 && value.all { it.digitToIntOrNull(16) != null }
-            }?.lowercase()
-        }
+        fun burstIDFromVoiceFileName(fileName: String): String? =
+            liveVoiceBurstIdFromFilename(fileName)
 
         /**
          * The name a recorded voice note is sent under. A live burst keeps its own, so the
@@ -114,66 +111,23 @@ class LiveVoiceManager private constructor(private val context: Context) {
                 ?: com.bitchat.android.model.OutgoingMediaFileName.voiceNote()
     }
 
-    private data class AssemblyKey(
-        val peerID: String,
-        val scope: LiveVoiceScope,
-        val burstID: String,
-        val groupConversationID: String? = null
-    ) {
-        /** Where the row lives, or null for the public timeline. */
-        val privateConversationID: String?
-            get() = when (scope) {
-                LiveVoiceScope.PUBLIC_MESH -> null
-                LiveVoiceScope.DIRECT_MESSAGE -> peerID
-                LiveVoiceScope.GROUP -> groupConversationID
-            }
-
-        val fileSuffix: String
-            get() = when (scope) {
-                LiveVoiceScope.PUBLIC_MESH -> "mesh"
-                LiveVoiceScope.DIRECT_MESSAGE -> "dm"
-                LiveVoiceScope.GROUP -> requireNotNull(groupConversationID)
-            }
-    }
-
-    private class Assembly(
-        val key: AssemblyKey,
+    private class StreamHandle(
+        val key: LiveVoiceKeyFfi,
         val nickname: String,
         var message: BitchatMessage,
         var file: File,
         val output: FileOutputStream,
-        val startedAtMs: Long,
-        val player: PttAudioPlayer?
-    ) {
-        val buffered = TreeMap<Int, List<ByteArray>>()
-        var nextSequence = 1
-        var deliveredFrames = 0
-        var deliveredPackets = 0
-        var missingPackets = 0
-        var receivedBytes = 0
-        var endTotalPackets: Int? = null
-        /** The finalized group note, once it arrived while the stream was still coming in. */
-        var note: BitchatMessage? = null
-        var idleJob: Job? = null
-        var gapJob: Job? = null
-    }
-
-    private data class FinishedBurst(
-        val key: AssemblyKey,
-        val messageID: String,
-        val nickname: String,
-        val file: File,
-        val timestamp: Date,
-        val expiresAtMs: Long,
-        val dataPackets: Int,
-        val frames: Int,
-        val bytes: Int,
-        val isComplete: Boolean
+        val player: PttAudioPlayer?,
+        /** The finalized group note, once it arrived before or during the live stream. */
+        var note: BitchatMessage?
     )
 
+    private val reassembler = LiveVoiceReassembler()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val assemblies = linkedMapOf<AssemblyKey, Assembly>()
-    private val finishedBursts = linkedMapOf<AssemblyKey, FinishedBurst>()
+    private val activeStreams = linkedMapOf<LiveVoiceKeyFfi, StreamHandle>()
+    private val finishedFiles = linkedMapOf<LiveVoiceKeyFfi, File>()
+    private var deadlineJob: Job? = null
+
     private val _liveMessageIDs = MutableStateFlow<Set<String>>(emptySet())
     val liveMessageIDs: StateFlow<Set<String>> = _liveMessageIDs.asStateFlow()
     private val _activePublicTalker = MutableStateFlow<String?>(null)
@@ -206,7 +160,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
             synchronized(this) {
                 activePlayer?.stop()
                 activePlayer = null
-                assemblies.values.forEach { assembly -> assembly.player?.stop() }
+                activeStreams.values.forEach { handle -> handle.player?.stop() }
                 _playbackLevel.value = 0f
             }
         }
@@ -261,10 +215,22 @@ class LiveVoiceManager private constructor(private val context: Context) {
         payload: ByteArray,
         timestampMs: Long
     ): Boolean {
-        val packet = VoiceBurstPacket.decode(payload) ?: return false
-        if (packet.groupID != null || scope == LiveVoiceScope.GROUP) return false
-        val key = AssemblyKey(peerID, scope, VoiceBurstPacket.burstIDHex(packet.burstID))
-        return ingest(key, nickname, AppStateStore.nickname.value, packet, payload.size, timestampMs)
+        if (scope == LiveVoiceScope.GROUP) return false
+        if (!LiveVoicePreferences.isEnabled(context)) return true
+        val scopeFfi = when (scope) {
+            LiveVoiceScope.DIRECT_MESSAGE -> LiveVoiceScopeFfi.DirectMessage
+            LiveVoiceScope.PUBLIC_MESH -> LiveVoiceScopeFfi.PublicMesh
+            LiveVoiceScope.GROUP -> return false
+        }
+        return ingestRaw(
+            peerID = peerID,
+            nickname = nickname,
+            recipientNickname = AppStateStore.nickname.value,
+            scopeFfi = scopeFfi,
+            payload = payload,
+            timestampMs = timestampMs,
+            existingGroupNote = null
+        )
     }
 
     /** Ingests a frame spoken into a group by a member that [route] vouches for. */
@@ -275,118 +241,104 @@ class LiveVoiceManager private constructor(private val context: Context) {
         payload: ByteArray,
         timestampMs: Long
     ): Boolean {
+        if (!LiveVoicePreferences.isEnabled(context)) return true
         val packet = VoiceBurstPacket.decode(payload) ?: return false
         if (packet.groupID == null) return false
-        val key = AssemblyKey(
-            peerID,
-            LiveVoiceScope.GROUP,
-            VoiceBurstPacket.burstIDHex(packet.burstID),
-            route.conversationID
+        val burstID = VoiceBurstPacket.burstIDHex(packet.burstID)
+        val key = LiveVoiceKeyFfi(
+            peerId = peerID,
+            scope = LiveVoiceScopeFfi.Group(route.conversationID),
+            burstId = burstID
         )
-        return ingest(
-            key, route.senderNickname, route.groupName, packet, payload.size, timestampMs
+        val existingNote = if (key !in activeStreams) {
+            val note = groupNote(key)
+            // The whole note was already fetched or recorded before this frame arrived.
+            if (note != null && note.remoteMedia == null) return true
+            note
+        } else {
+            null
+        }
+        return ingestRaw(
+            peerID = peerID,
+            nickname = route.senderNickname,
+            recipientNickname = route.groupName,
+            scopeFfi = key.scope,
+            payload = payload,
+            timestampMs = timestampMs,
+            existingGroupNote = existingNote
         )
     }
 
-    private fun ingest(
-        key: AssemblyKey,
+    private fun ingestRaw(
+        peerID: String,
         nickname: String,
         recipientNickname: String,
-        packet: VoiceBurstPacket,
-        payloadSize: Int,
-        timestampMs: Long
+        scopeFfi: LiveVoiceScopeFfi,
+        payload: ByteArray,
+        timestampMs: Long,
+        existingGroupNote: BitchatMessage?
     ): Boolean {
-        if (!LiveVoicePreferences.isEnabled(context)) return true
-        var assembly = assemblies[key]
-        if (assembly == null) {
-            if (packet.kind is VoiceBurstPacket.Kind.End || packet.kind == VoiceBurstPacket.Kind.Canceled) {
-                return true
-            }
-            if (assemblies.size >= MAX_CONCURRENT_ASSEMBLIES) return false
-            val note = groupNote(key)
-            // The whole note was fetched before the first frame arrived.
-            if (note != null && note.remoteMedia == null) return true
-            assembly = createAssembly(key, nickname, recipientNickname, timestampMs, note)
-                ?: return false
-            assemblies[key] = assembly
-            publishLiveState()
-            _events.tryEmit(LiveVoiceEvent.Started(key.peerID, key.burstID, key.scope))
-        }
-
-        assembly.receivedBytes += payloadSize
-        val elapsedSeconds = ((System.currentTimeMillis() - assembly.startedAtMs).coerceAtLeast(0L) / 1_000.0) + 2.0
-        if (
-            assembly.receivedBytes > MAX_BURST_BYTES ||
-            assembly.receivedBytes > (INBOUND_BYTES_PER_SECOND * elapsedSeconds).toInt()
-        ) {
-            Log.w(TAG, "Dropping over-quota live voice burst")
-            finalizeAssembly(assembly)
-            return false
-        }
-        rescheduleIdle(assembly)
-
-        when (val kind = packet.kind) {
-            is VoiceBurstPacket.Kind.Start -> if (kind.codec != VoiceBurstCodec.AAC_LC_16K_MONO) {
-                cancelAssembly(assembly)
-                return false
-            }
-            is VoiceBurstPacket.Kind.Frames -> {
-                if (packet.sequence < assembly.nextSequence || packet.sequence in assembly.buffered) return true
-                if (assembly.buffered.size >= MAX_BUFFERED_PACKETS) return false
-                assembly.buffered[packet.sequence] = kind.frames
-                drainInOrder(assembly)
-            }
-            is VoiceBurstPacket.Kind.End -> {
-                assembly.endTotalPackets = kind.totalDataPackets
-                drainInOrder(assembly)
-                finalizeIfComplete(assembly)
-            }
-            VoiceBurstPacket.Kind.Canceled -> cancelAssembly(assembly)
-        }
-        return true
+        val nowMs = System.currentTimeMillis().coerceAtLeast(0L).toULong()
+        val result = reassembler.ingestPacket(
+            peerId = peerID,
+            nickname = nickname,
+            scope = scopeFfi,
+            payload = payload,
+            packetTimestampMs = timestampMs.coerceAtLeast(0L).toULong(),
+            fallbackMessageId = UUID.randomUUID().toString().uppercase(),
+            existingGroupNoteMessageId = existingGroupNote?.id,
+            enforcePublicFreshness = false,
+            nowMs = nowMs
+        )
+        applyActions(
+            actions = result.actions,
+            recipientNickname = recipientNickname,
+            pendingGroupNote = existingGroupNote
+        )
+        rescheduleDeadline(result.nextDeadlineMs)
+        return result.accepted
     }
 
     /** Swaps a finalized `voice_<burstID>.m4a` into its existing live row. */
     @Synchronized
     fun absorbFinalizedVoiceNote(message: BitchatMessage): Boolean {
         if (message.type != BitchatMessageType.Audio) return false
-        val burstID = burstIDFromVoiceFileName(File(message.content).name) ?: return false
-        val messageScope = if (message.isPrivate) LiveVoiceScope.DIRECT_MESSAGE else LiveVoiceScope.PUBLIC_MESH
         val peerID = message.senderPeerID ?: return false
-        assemblies.entries.firstOrNull {
-            it.key.peerID == peerID && it.key.scope == messageScope && it.key.burstID == burstID
-        }?.value?.let(::finalizeAssembly)
-        pruneFinished()
-        val entry = finishedBursts.entries.firstOrNull {
-            it.key.peerID == peerID && it.key.scope == messageScope && it.key.burstID == burstID
-        } ?: return false
-        val finished = entry.value
-        // A private note that both ends know by the same ID takes that ID, as on iOS, so
-        // reactions and receipts can find it. The live bubble it replaces goes.
+        val fileName = File(message.content).name
+        val messageScope = if (message.isPrivate) LiveVoiceScope.DIRECT_MESSAGE else LiveVoiceScope.PUBLIC_MESH
+        val scopeFfi = if (message.isPrivate) LiveVoiceScopeFfi.DirectMessage else LiveVoiceScopeFfi.PublicMesh
+        val nowMs = System.currentTimeMillis().coerceAtLeast(0L).toULong()
+
+        val absorption = reassembler.absorbNote(peerID, scopeFfi, fileName, nowMs)
+        if (absorption !is LiveVoiceNoteAbsorptionFfi.AbsorbedFinished) return false
+
+        applyActions(absorption.extraActions, recipientNickname = AppStateStore.nickname.value, pendingGroupNote = null)
+        rescheduleDeadline(reassembler.nextDeadlineMs())
+
+        val finishedFile = finishedFiles.remove(absorption.key)
         val sharedID = message.id.takeIf {
             messageScope == LiveVoiceScope.DIRECT_MESSAGE &&
                 com.bitchat.android.model.PrivateMediaMessageIdentity.isStableID(it)
         }
         val replacement = message.copy(
-            id = sharedID ?: finished.messageID,
-            timestamp = finished.timestamp,
-            sender = finished.nickname,
+            id = sharedID ?: absorption.finishedMessageId,
+            timestamp = Date(absorption.timestampMs.toLong()),
+            sender = absorption.nickname,
             senderPeerID = peerID,
             isPrivate = messageScope == LiveVoiceScope.DIRECT_MESSAGE
         )
         if (messageScope == LiveVoiceScope.DIRECT_MESSAGE) {
             AppStateStore.replacePrivateMessage(
                 peerID = peerID,
-                oldID = finished.messageID,
+                oldID = absorption.finishedMessageId,
                 replacement = replacement,
                 forceRead = isVisible(messageScope, peerID)
             )
         } else {
             AppStateStore.upsertPublicMessage(replacement)
         }
-        finished.file.delete()
-        finishedBursts.remove(entry.key)
-        _events.tryEmit(LiveVoiceEvent.Absorbed(peerID, burstID, messageScope, message.content))
+        finishedFile?.delete()
+        _events.tryEmit(LiveVoiceEvent.Absorbed(peerID, absorption.key.burstId, messageScope, message.content))
         return true
     }
 
@@ -395,38 +347,256 @@ class LiveVoiceManager private constructor(private val context: Context) {
      * reference to a file on a server. The row keeps playing the recording made from the stream,
      * so nothing has to be downloaded to hear it again. If parts of the stream were lost, the row
      * becomes the note instead, which can be fetched whole. Returns false if there is no such row.
-     *
-     * The note comes over the internet and the stream over the mesh, so the note may well arrive
-     * first. A stream still coming in goes on, and its frames keep landing in the same row.
      */
     @Synchronized
     fun absorbFinalizedGroupNote(conversationID: String, message: BitchatMessage): Boolean {
-        val burstID = groupNoteBurstID(message) ?: return false
+        if (message.type != BitchatMessageType.Audio) return false
         val peerID = message.senderPeerID ?: return false
-        val key = AssemblyKey(peerID, LiveVoiceScope.GROUP, burstID, conversationID)
-        assemblies[key]?.let { assembly ->
-            if (assembly.note != null) return false
-            assembly.note = message
-            val row = message.copy(
-                content = assembly.file.absolutePath, timestamp = assembly.message.timestamp
+        val nowMs = System.currentTimeMillis().coerceAtLeast(0L).toULong()
+
+        return when (
+            val absorption = reassembler.absorbNote(
+                peerId = peerID,
+                scope = LiveVoiceScopeFfi.Group(conversationID),
+                fileName = message.mediaFileName,
+                nowMs = nowMs
             )
-            replaceLiveRow(conversationID, assembly.message.id, row)
-            assembly.message = row
-            publishLiveState()
-            return true
+        ) {
+            LiveVoiceNoteAbsorptionFfi.NotMatched -> false
+
+            is LiveVoiceNoteAbsorptionFfi.AttachedToActiveGroupStream -> {
+                val handle = activeStreams[absorption.key] ?: return false
+                reassembler.updateActiveMessageId(absorption.key, message.id)
+                handle.note = message
+                val row = message.copy(
+                    content = handle.file.absolutePath,
+                    timestamp = handle.message.timestamp
+                )
+                replaceLiveRow(conversationID, absorption.liveMessageId, row)
+                handle.message = row
+                publishLiveState()
+                true
+            }
+
+            is LiveVoiceNoteAbsorptionFfi.AbsorbedFinished -> {
+                val finishedFile = finishedFiles.remove(absorption.key)
+                val path = finishedFile?.absolutePath.orEmpty()
+                val row = message.copy(timestamp = Date(absorption.timestampMs.toLong()))
+                replaceLiveRow(
+                    conversationID,
+                    absorption.finishedMessageId,
+                    if (absorption.isComplete && finishedFile != null) row.copy(content = path) else row
+                )
+                if (!absorption.isComplete) finishedFile?.delete()
+                _events.tryEmit(
+                    LiveVoiceEvent.Absorbed(peerID, absorption.key.burstId, LiveVoiceScope.GROUP, path)
+                )
+                true
+            }
         }
-        pruneFinished()
-        val finished = finishedBursts.remove(key) ?: return false
-        val path = finished.file.absolutePath
-        val row = message.copy(timestamp = finished.timestamp)
-        replaceLiveRow(
-            conversationID,
-            finished.messageID,
-            if (finished.isComplete) row.copy(content = path) else row
+    }
+
+    /** We are no longer in this group: stop its voices and forget them. */
+    @Synchronized
+    fun discardGroup(conversationID: String) {
+        val actions = reassembler.discardGroup(conversationID)
+        applyActions(actions, recipientNickname = "", pendingGroupNote = null)
+        finishedFiles.keys.removeAll { (it.scope as? LiveVoiceScopeFfi.Group)?.conversationId == conversationID }
+        rescheduleDeadline(reassembler.nextDeadlineMs())
+    }
+
+    @Synchronized
+    fun reset() {
+        val actions = reassembler.reset()
+        applyActions(actions, recipientNickname = "", pendingGroupNote = null)
+        deadlineJob?.cancel()
+        deadlineJob = null
+        activePlayer?.stop()
+        activePlayer = null
+        _playbackLevel.value = 0f
+        finishedFiles.clear()
+        publishLiveState()
+    }
+
+    private fun applyActions(
+        actions: List<LiveVoiceActionFfi>,
+        recipientNickname: String,
+        pendingGroupNote: BitchatMessage?
+    ) {
+        if (actions.isEmpty()) return
+        for (action in actions) {
+            when (action) {
+                is LiveVoiceActionFfi.Started -> handleStarted(
+                    action = action,
+                    recipientNickname = recipientNickname,
+                    note = if (action.hadExistingGroupNote) pendingGroupNote else null
+                )
+                is LiveVoiceActionFfi.DeliverFrames -> handleDeliverFrames(action)
+                is LiveVoiceActionFfi.Finished -> handleFinished(action.summary)
+                is LiveVoiceActionFfi.RemovedEmpty -> handleRemovedEmpty(action)
+                is LiveVoiceActionFfi.Canceled -> handleCanceled(action)
+            }
+        }
+        publishLiveState()
+    }
+
+    private fun handleStarted(
+        action: LiveVoiceActionFfi.Started,
+        recipientNickname: String,
+        note: BitchatMessage?
+    ) {
+        val key = action.key
+        val file = File(
+            liveDirectory(),
+            "voice_live_${key.burstId}_${key.peerId}_${key.fileSuffix()}.aac"
         )
-        if (!finished.isComplete) finished.file.delete()
-        _events.tryEmit(LiveVoiceEvent.Absorbed(peerID, burstID, LiveVoiceScope.GROUP, path))
-        return true
+        file.parentFile?.mkdirs()
+        file.delete()
+        val output = runCatching { FileOutputStream(file) }.getOrNull()
+        if (output == null) {
+            Log.e(TAG, "Failed to create live voice recording file")
+            return
+        }
+        val conversationID = key.privateConversationID()
+        val message = note?.copy(content = file.absolutePath) ?: BitchatMessage(
+            id = action.messageId,
+            sender = action.nickname,
+            content = file.absolutePath,
+            type = BitchatMessageType.Audio,
+            timestamp = Date(action.timestampMs.toLong()),
+            isPrivate = conversationID != null,
+            recipientNickname = recipientNickname.takeIf { conversationID != null },
+            senderPeerID = key.peerId
+        )
+        if (conversationID != null) {
+            val isRead = isVisible(key.scope.toAndroidScope(), conversationID)
+            if (note != null) AppStateStore.upsertPrivateMessage(conversationID, message, isRead)
+            else AppStateStore.addPrivateMessage(conversationID, message, isRead)
+        } else {
+            AppStateStore.addPublicMessage(message)
+        }
+        val player = if (canAutoplay(key)) {
+            activePlayer?.stop()
+            lateinit var created: PttAudioPlayer
+            // Only the newest player may drive the level; a superseded one finishing late
+            // must not zero the meter under the voice now playing.
+            created = PttAudioPlayer { level -> if (activePlayer === created) _playbackLevel.value = level }
+            created.also { activePlayer = it }
+        } else null
+        activeStreams[key] = StreamHandle(key, action.nickname, message, file, output, player, note)
+        _events.tryEmit(LiveVoiceEvent.Started(key.peerId, key.burstId, key.scope.toAndroidScope()))
+    }
+
+    private fun handleDeliverFrames(action: LiveVoiceActionFfi.DeliverFrames) {
+        val handle = activeStreams[action.key] ?: return
+        action.frames.forEach { frame ->
+            runCatching { handle.output.write(AdtsFramer.frame(frame)) }
+        }
+        runCatching { handle.output.flush() }
+        handle.player?.enqueue(action.frames)
+    }
+
+    private fun handleFinished(summary: LiveVoiceFinishedSummaryFfi) {
+        val handle = activeStreams.remove(summary.key) ?: return
+        runCatching { handle.output.close() }
+        handle.player?.finishAfterDrain()
+
+        val note = handle.note
+        val fallback = File(
+            handle.file.parentFile,
+            finalizedFileName(summary.key)
+        )
+        fallback.delete()
+        val keepsRecording = note == null || (summary.isComplete && showsRecording(handle))
+        if (note != null && !keepsRecording) showNote(handle, note)
+        if (handle.file.renameTo(fallback)) handle.file = fallback
+
+        val finalizedMessage = handle.message.copy(content = handle.file.absolutePath)
+        val conversationID = summary.key.privateConversationID()
+        if (conversationID != null) {
+            if (keepsRecording) {
+                AppStateStore.upsertPrivateMessage(
+                    conversationID,
+                    finalizedMessage,
+                    isVisible(summary.key.scope.toAndroidScope(), conversationID)
+                )
+            }
+        } else {
+            AppStateStore.upsertPublicMessage(finalizedMessage)
+        }
+
+        if (note == null) {
+            finishedFiles[summary.key] = handle.file
+            while (finishedFiles.size > FINISHED_FILE_CAP) {
+                val oldest = finishedFiles.keys.firstOrNull() ?: break
+                finishedFiles.remove(oldest)
+            }
+        }
+
+        val androidScope = summary.key.scope.toAndroidScope()
+        _events.tryEmit(
+            LiveVoiceEvent.Finished(
+                peerID = summary.key.peerId,
+                burstID = summary.key.burstId,
+                scope = androidScope,
+                dataPackets = summary.dataPackets.toInt(),
+                frames = summary.frames.toInt(),
+                bytes = summary.bytes.toInt(),
+                expectedPackets = summary.expectedPackets?.toInt(),
+                missingPackets = summary.missingPackets.toInt(),
+                path = handle.file.absolutePath
+            )
+        )
+        if (note != null) {
+            _events.tryEmit(
+                LiveVoiceEvent.Absorbed(
+                    summary.key.peerId,
+                    summary.key.burstId,
+                    androidScope,
+                    handle.file.absolutePath
+                )
+            )
+            if (!keepsRecording) handle.file.delete()
+        }
+    }
+
+    private fun handleRemovedEmpty(action: LiveVoiceActionFfi.RemovedEmpty) {
+        val handle = activeStreams.remove(action.key) ?: return
+        runCatching { handle.output.close() }
+        handle.player?.finishAfterDrain()
+        val note = handle.note
+        if (note != null) showNote(handle, note) else removeBubble(handle)
+        handle.file.delete()
+    }
+
+    private fun handleCanceled(action: LiveVoiceActionFfi.Canceled) {
+        val handle = activeStreams.remove(action.key) ?: return
+        handle.player?.stop()
+        runCatching { handle.output.close() }
+        removeBubble(handle)
+        handle.file.delete()
+        _events.tryEmit(
+            LiveVoiceEvent.Canceled(
+                action.key.peerId,
+                action.key.burstId,
+                action.key.scope.toAndroidScope()
+            )
+        )
+    }
+
+    private fun rescheduleDeadline(nextDeadlineMs: ULong?) {
+        deadlineJob?.cancel()
+        deadlineJob = null
+        val target = nextDeadlineMs?.toLong() ?: return
+        val delayMs = (target - System.currentTimeMillis()).coerceAtLeast(1L)
+        deadlineJob = scope.launch {
+            delay(delayMs)
+            synchronized(this@LiveVoiceManager) {
+                val tick = reassembler.tick(System.currentTimeMillis().coerceAtLeast(0L).toULong())
+                applyActions(tick.actions, recipientNickname = "", pendingGroupNote = null)
+                rescheduleDeadline(tick.nextDeadlineMs)
+            }
+        }
     }
 
     private fun replaceLiveRow(conversationID: String, liveID: String, row: BitchatMessage) =
@@ -443,276 +613,66 @@ class LiveVoiceManager private constructor(private val context: Context) {
     }
 
     /** The finalized note of this group burst, if it got here before any of the stream did. */
-    private fun groupNote(key: AssemblyKey): BitchatMessage? {
-        val conversationID = key.groupConversationID ?: return null
+    private fun groupNote(key: LiveVoiceKeyFfi): BitchatMessage? {
+        val conversationID = (key.scope as? LiveVoiceScopeFfi.Group)?.conversationId ?: return null
+        val recordedName = finalizedFileName(key)
         return groupRows(conversationID).lastOrNull {
-            it.wireMessageID != null && it.senderPeerID == key.peerID &&
-                groupNoteBurstID(it) == key.burstID
+            it.wireMessageID != null && it.senderPeerID == key.peerId &&
+                (groupNoteBurstID(it) == key.burstId || File(it.content).name == recordedName)
         }
     }
+
+    private fun finalizedFileName(key: LiveVoiceKeyFfi): String =
+        "voice_${key.burstId}_${key.peerId}_${key.fileSuffix()}.aac"
 
     private fun groupRows(conversationID: String): List<BitchatMessage> =
         AppStateStore.privateMessages.value[conversationID].orEmpty()
 
-    /** We are no longer in this group: stop its voices and forget them. */
-    @Synchronized
-    fun discardGroup(conversationID: String) {
-        assemblies.values.filter { it.key.groupConversationID == conversationID }
-            .forEach(::cancelAssembly)
-        finishedBursts.keys.removeAll { it.groupConversationID == conversationID }
-    }
-
-    @Synchronized
-    fun reset() {
-        assemblies.values.toList().forEach(::cancelAssembly)
-        activePlayer?.stop()
-        activePlayer = null
-        _playbackLevel.value = 0f
-        finishedBursts.clear()
-        publishLiveState()
-    }
-
-    private fun createAssembly(
-        key: AssemblyKey,
-        nickname: String,
-        recipientNickname: String,
-        timestampMs: Long,
-        note: BitchatMessage?
-    ): Assembly? {
-        val file = File(
-            liveDirectory(),
-            "voice_live_${key.burstID}_${key.peerID}_${key.fileSuffix}.aac"
-        )
-        file.parentFile?.mkdirs()
-        file.delete()
-        val output = runCatching { FileOutputStream(file) }.getOrNull() ?: return null
-        val conversationID = key.privateConversationID
-        val message = note?.copy(content = file.absolutePath) ?: BitchatMessage(
-            id = UUID.randomUUID().toString().uppercase(),
-            sender = nickname,
-            content = file.absolutePath,
-            type = BitchatMessageType.Audio,
-            timestamp = Date(timestampMs),
-            isPrivate = conversationID != null,
-            recipientNickname = recipientNickname.takeIf { conversationID != null },
-            senderPeerID = key.peerID
-        )
-        if (conversationID != null) {
-            val isRead = isVisible(key.scope, conversationID)
-            if (note != null) AppStateStore.upsertPrivateMessage(conversationID, message, isRead)
-            else AppStateStore.addPrivateMessage(conversationID, message, isRead)
-        } else {
-            AppStateStore.addPublicMessage(message)
-        }
-        val player = if (canAutoplay(key)) {
-            activePlayer?.stop()
-            lateinit var created: PttAudioPlayer
-            // Only the newest player may drive the level; a superseded one finishing late
-            // must not zero the meter under the voice now playing.
-            created = PttAudioPlayer { level -> if (activePlayer === created) _playbackLevel.value = level }
-            created.also { activePlayer = it }
-        } else null
-        return Assembly(key, nickname, message, file, output, System.currentTimeMillis(), player)
-            .also { it.note = note }
-    }
-
-    private fun drainInOrder(assembly: Assembly) {
-        while (true) {
-            val frames = assembly.buffered.remove(assembly.nextSequence)
-            if (frames != null) {
-                frames.forEach { frame ->
-                    runCatching { assembly.output.write(AdtsFramer.frame(frame)) }
-                }
-                runCatching { assembly.output.flush() }
-                assembly.deliveredFrames += frames.size
-                assembly.deliveredPackets++
-                assembly.player?.enqueue(frames)
-                assembly.nextSequence = (assembly.nextSequence + 1) and 0xFFFF
-                assembly.gapJob?.cancel()
-                assembly.gapJob = null
-                continue
-            }
-            if (assembly.buffered.isNotEmpty() && assembly.gapJob == null) {
-                val key = assembly.key
-                assembly.gapJob = scope.launch {
-                    delay(GAP_SKIP_MS)
-                    synchronized(this@LiveVoiceManager) {
-                        val current = assemblies[key] ?: return@synchronized
-                        current.buffered.firstKey()?.let { skipGap(current, it) }
-                        current.gapJob = null
-                        drainInOrder(current)
-                        finalizeIfComplete(current)
-                    }
-                }
-            }
-            return
-        }
-    }
-
-    private fun finalizeIfComplete(assembly: Assembly) {
-        val total = assembly.endTotalPackets ?: return
-        if (assembly.nextSequence > total) finalizeAssembly(assembly)
-    }
-
-    private fun finalizeAssembly(assembly: Assembly) {
-        if (assemblies.remove(assembly.key) == null) return
-        assembly.idleJob?.cancel()
-        assembly.gapJob?.cancel()
-        while (assembly.buffered.isNotEmpty()) {
-            skipGap(assembly, assembly.buffered.firstKey())
-            drainInOrder(assembly)
-            if (assembly.gapJob != null) {
-                assembly.gapJob?.cancel()
-                assembly.gapJob = null
-            }
-        }
-        runCatching { assembly.output.close() }
-        assembly.player?.finishAfterDrain()
-        val missingPackets = assembly.endTotalPackets
-            ?.let { total -> (total - assembly.deliveredPackets).coerceAtLeast(assembly.missingPackets) }
-            ?: assembly.missingPackets
-        val note = assembly.note
-        if (assembly.deliveredFrames == 0) {
-            if (note != null) showNote(assembly, note) else removeBubble(assembly)
-            assembly.file.delete()
-            publishLiveState()
-            return
-        }
-        val fallback = File(
-            assembly.file.parentFile,
-            "voice_${assembly.key.burstID}_${assembly.key.peerID}_${assembly.key.fileSuffix}.aac"
-        )
-        fallback.delete()
-        val isComplete = assembly.endTotalPackets != null && missingPackets == 0
-        val keepsRecording = note == null || (isComplete && showsRecording(assembly))
-        if (note != null && !keepsRecording) showNote(assembly, note)
-        if (assembly.file.renameTo(fallback)) assembly.file = fallback
-        val finalizedMessage = assembly.message.copy(content = assembly.file.absolutePath)
-        val conversationID = assembly.key.privateConversationID
-        if (conversationID != null) {
-            if (keepsRecording) AppStateStore.upsertPrivateMessage(
-                conversationID,
-                finalizedMessage,
-                isVisible(assembly.key.scope, conversationID)
-            )
-        } else {
-            AppStateStore.upsertPublicMessage(finalizedMessage)
-        }
-        pruneFinished()
-        if (note == null) finishedBursts[assembly.key] = FinishedBurst(
-            key = assembly.key,
-            messageID = assembly.message.id,
-            nickname = assembly.nickname,
-            file = assembly.file,
-            timestamp = assembly.message.timestamp,
-            expiresAtMs = System.currentTimeMillis() + FINISHED_TTL_MS,
-            dataPackets = assembly.deliveredPackets,
-            frames = assembly.deliveredFrames,
-            bytes = assembly.receivedBytes,
-            isComplete = isComplete
-        )
-        _events.tryEmit(
-            LiveVoiceEvent.Finished(
-                assembly.key.peerID,
-                assembly.key.burstID,
-                assembly.key.scope,
-                assembly.deliveredPackets,
-                assembly.deliveredFrames,
-                assembly.receivedBytes,
-                assembly.endTotalPackets,
-                missingPackets,
-                assembly.file.absolutePath
-            )
-        )
-        if (note != null) {
-            _events.tryEmit(
-                LiveVoiceEvent.Absorbed(
-                    assembly.key.peerID, assembly.key.burstID, assembly.key.scope,
-                    assembly.file.absolutePath
-                )
-            )
-            if (!keepsRecording) assembly.file.delete()
-        }
-        publishLiveState()
-    }
-
     /** Turns the row back into the note that can be fetched whole, unless that already happened. */
-    private fun showNote(assembly: Assembly, note: BitchatMessage) {
-        if (!showsRecording(assembly)) return
-        val conversationID = requireNotNull(assembly.key.groupConversationID)
+    private fun showNote(handle: StreamHandle, note: BitchatMessage) {
+        if (!showsRecording(handle)) return
+        val conversationID = requireNotNull((handle.key.scope as? LiveVoiceScopeFfi.Group)?.conversationId)
         AppStateStore.upsertPrivateMessage(
             conversationID,
-            note.copy(timestamp = assembly.message.timestamp),
-            isVisible(assembly.key.scope, conversationID)
+            note.copy(timestamp = handle.message.timestamp),
+            isVisible(LiveVoiceScope.GROUP, conversationID)
         )
     }
 
-    /** Whether the row still plays the recording this assembly is writing. */
-    private fun showsRecording(assembly: Assembly): Boolean =
-        groupRows(requireNotNull(assembly.key.groupConversationID))
-            .any { it.id == assembly.message.id && it.content == assembly.message.content }
-
-    private fun cancelAssembly(assembly: Assembly) {
-        if (assemblies.remove(assembly.key) == null) return
-        assembly.idleJob?.cancel()
-        assembly.gapJob?.cancel()
-        assembly.player?.stop()
-        runCatching { assembly.output.close() }
-        removeBubble(assembly)
-        assembly.file.delete()
-        _events.tryEmit(
-            LiveVoiceEvent.Canceled(assembly.key.peerID, assembly.key.burstID, assembly.key.scope)
-        )
-        publishLiveState()
+    /** Whether the row still plays the recording this stream is writing. */
+    private fun showsRecording(handle: StreamHandle): Boolean {
+        val conversationID = requireNotNull((handle.key.scope as? LiveVoiceScopeFfi.Group)?.conversationId)
+        return groupRows(conversationID)
+            .any { it.id == handle.message.id && it.content == handle.message.content }
     }
 
-    private fun skipGap(assembly: Assembly, nextAvailableSequence: Int) {
-        val distance = (nextAvailableSequence - assembly.nextSequence) and 0xFFFF
-        if (distance in 1..0x7FFF) assembly.missingPackets += distance
-        assembly.nextSequence = nextAvailableSequence
-    }
-
-    private fun removeBubble(assembly: Assembly) {
-        if (assembly.key.privateConversationID != null) {
-            AppStateStore.removePrivateMessage(assembly.message.id)
+    private fun removeBubble(handle: StreamHandle) {
+        if (handle.key.privateConversationID() != null) {
+            AppStateStore.removePrivateMessage(handle.message.id)
         } else {
-            AppStateStore.removePublicMessage(assembly.message.id)
-        }
-    }
-
-    private fun rescheduleIdle(assembly: Assembly) {
-        assembly.idleJob?.cancel()
-        val key = assembly.key
-        assembly.idleJob = scope.launch {
-            delay(IDLE_TIMEOUT_MS)
-            synchronized(this@LiveVoiceManager) {
-                assemblies[key]?.let(::finalizeAssembly)
-            }
+            AppStateStore.removePublicMessage(handle.message.id)
         }
     }
 
     private fun publishLiveState() {
-        _liveMessageIDs.value = assemblies.values.mapTo(linkedSetOf()) { it.message.id }
-        _activeTalkers.value = assemblies.values.map {
-            LiveTalker(it.key.peerID, it.nickname, it.key.scope, it.key.groupConversationID)
+        val talkers = reassembler.activeTalkers()
+        _liveMessageIDs.value = talkers.mapTo(linkedSetOf()) { it.messageId }
+        _activeTalkers.value = talkers.map {
+            LiveTalker(
+                peerID = it.key.peerId,
+                nickname = it.nickname,
+                scope = it.key.scope.toAndroidScope(),
+                groupConversationID = (it.key.scope as? LiveVoiceScopeFfi.Group)?.conversationId
+            )
         }
-        _activePublicTalker.value = assemblies.values
-            .firstOrNull { it.key.scope == LiveVoiceScope.PUBLIC_MESH }
+        _activePublicTalker.value = talkers
+            .firstOrNull { it.key.scope is LiveVoiceScopeFfi.PublicMesh }
             ?.nickname
     }
 
-    private fun pruneFinished() {
-        val now = System.currentTimeMillis()
-        finishedBursts.entries.removeAll { it.value.expiresAtMs <= now }
-        while (finishedBursts.size >= FINISHED_CAP) {
-            val oldest = finishedBursts.minByOrNull { it.value.expiresAtMs }?.key ?: break
-            finishedBursts.remove(oldest)
-        }
-    }
-
-    private fun canAutoplay(key: AssemblyKey): Boolean =
+    private fun canAutoplay(key: LiveVoiceKeyFfi): Boolean =
         LiveVoicePreferences.isEnabled(context) && appForeground &&
-            isAudible(key.scope, key.privateConversationID)
+            isAudible(key.scope.toAndroidScope(), key.privateConversationID())
 
     private fun isAudible(scope: LiveVoiceScope, conversationID: String?): Boolean {
         val tuned = tunedScope ?: return isVisible(scope, conversationID)
@@ -725,4 +685,22 @@ class LiveVoiceManager private constructor(private val context: Context) {
             (scope == LiveVoiceScope.PUBLIC_MESH || visiblePeerID == conversationID)
 
     private fun liveDirectory(): File = File(context.cacheDir, "files/incoming").apply { mkdirs() }
+
+    private fun LiveVoiceScopeFfi.toAndroidScope(): LiveVoiceScope = when (this) {
+        LiveVoiceScopeFfi.DirectMessage -> LiveVoiceScope.DIRECT_MESSAGE
+        LiveVoiceScopeFfi.PublicMesh -> LiveVoiceScope.PUBLIC_MESH
+        is LiveVoiceScopeFfi.Group -> LiveVoiceScope.GROUP
+    }
+
+    private fun LiveVoiceKeyFfi.privateConversationID(): String? = when (val s = scope) {
+        LiveVoiceScopeFfi.PublicMesh -> null
+        LiveVoiceScopeFfi.DirectMessage -> peerId
+        is LiveVoiceScopeFfi.Group -> s.conversationId
+    }
+
+    private fun LiveVoiceKeyFfi.fileSuffix(): String = when (val s = scope) {
+        LiveVoiceScopeFfi.PublicMesh -> "mesh"
+        LiveVoiceScopeFfi.DirectMessage -> "dm"
+        is LiveVoiceScopeFfi.Group -> s.conversationId
+    }
 }

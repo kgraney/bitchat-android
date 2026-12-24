@@ -15,6 +15,7 @@ import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.services.ConversationRepository
 import com.bitchat.android.services.InMemoryConversationStorageCipher
 import com.bitchat.android.services.MessageRouter
+import com.bitchat.core.PrivacyModeFfi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +74,7 @@ class RemoteMediaServiceTest {
     private val groups = mock<GroupMediaRoute>()
     private val group = GroupIds.peerID(ByteArray(16) { 7 })
     private var isTrusted = true
+    private var privacyMode = PrivacyModeFfi.EVERYDAY
     private var routeReady = CompletableDeferred(true)
     private lateinit var server: MockWebServer
     private lateinit var repository: ConversationRepository
@@ -103,7 +105,8 @@ class RemoteMediaServiceTest {
             router = { router },
             isTrustedSender = { isTrusted },
             scope = scope,
-            groups = groups
+            groups = groups,
+            privacyModeProvider = { privacyMode }
         )
     }
 
@@ -244,6 +247,32 @@ class RemoteMediaServiceTest {
         service.cancelAll()
 
         assertNull(loadState("received"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `stealth mode blocks auto fetch even for trusted contacts`(): Unit = runBlocking {
+        isTrusted = true
+        privacyMode = PrivacyModeFfi.STEALTH
+        storeMessage(received("stealth", markerFor(jpeg(8, 8)).first))
+
+        service.loadIfTrusted(message("stealth"))
+        service.cancelAll()
+
+        assertNull(loadState("stealth"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `public messages never auto fetch remote media`(): Unit = runBlocking {
+        isTrusted = true
+        privacyMode = PrivacyModeFfi.EVERYDAY
+        val publicMsg = received("pub", markerFor(jpeg(8, 8)).first).copy(isPrivate = false)
+
+        service.loadIfTrusted(publicMsg)
+        service.cancelAll()
+
+        assertNull(loadState("pub"))
         assertEquals(0, server.requestCount)
     }
 

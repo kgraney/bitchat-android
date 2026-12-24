@@ -1,7 +1,6 @@
 package com.bitchat.android.sync
 
 import android.content.Context
-import com.bitchat.android.mesh.AnnouncementIdentityValidator
 import com.bitchat.android.mesh.BroadcastPacketPolicy
 import com.bitchat.android.mesh.PeerManager
 import com.bitchat.android.model.BitchatMessage
@@ -9,11 +8,13 @@ import com.bitchat.android.model.IdentityAnnouncement
 import com.bitchat.android.model.PeerNickname
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.services.AppStateStore
-import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.spam.SpamFilter
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.GossipArchiveAuthenticatedKeyFfi
+import com.bitchat.core.GossipArchivePeerKeysFfi
+import com.bitchat.core.GossipArchiveRestoreInputFfi
+import com.bitchat.core.protocolValidateRestoredGossipArchive
 import java.util.Date
 
 /**
@@ -46,89 +47,64 @@ class GossipArchiveRestoreCoordinator(
             return GossipMessageArchive.ArchiveSnapshot(emptyList(), emptyList())
         }
 
-        val now = clockMs()
+        val now = clockMs().coerceAtLeast(0L)
         val blockedFingerprints = try {
-            blockedFingerprintsProvider().mapTo(HashSet()) { it.lowercase() }
+            blockedFingerprintsProvider().toList()
         } catch (_: Exception) {
-            emptySet()
-        }
-        val blockedPeerPrefixes = blockedFingerprints.mapNotNullTo(HashSet()) { fp ->
-            if (fp.length >= 16) fp.take(16) else null
+            emptyList()
         }
 
-        val verifiedAnnouncesBySender = LinkedHashMap<String, Pair<BitchatPacket, IdentityAnnouncement>>()
+        val senderIds = LinkedHashSet<String>()
+        snapshot.announcements.forEach { senderIds.add(it.senderID.toHexString().lowercase()) }
+        snapshot.messages.forEach { senderIds.add(it.senderID.toHexString().lowercase()) }
+
+        val livePeers = ArrayList<GossipArchivePeerKeysFfi>()
+        val historicalPeers = ArrayList<GossipArchivePeerKeysFfi>()
+        for (sender in senderIds) {
+            peerManager.getPeerInfo(sender)?.let { peer ->
+                livePeers += GossipArchivePeerKeysFfi(
+                    peerIdHex = sender,
+                    noisePublicKey = peer.noisePublicKey,
+                    signingPublicKey = peer.signingPublicKey
+                )
+            }
+            peerManager.getHistoricalPeerInfo(sender)?.let { peer ->
+                historicalPeers += GossipArchivePeerKeysFfi(
+                    peerIdHex = sender,
+                    noisePublicKey = peer.noisePublicKey,
+                    signingPublicKey = peer.signingPublicKey
+                )
+            }
+        }
+
+        val authenticatedSigningKeys = ArrayList<GossipArchiveAuthenticatedKeyFfi>()
         for (packet in snapshot.announcements) {
-            val sender = packet.senderID.toHexString()
-            if (sender != myPeerKey && sender in blockedPeerPrefixes) continue
-            val announcement = AnnouncementIdentityValidator.verify(
-                packet = packet,
-                claimedPeerID = sender,
-                nowMs = now,
-                allowHistorical = true,
-                verifyEd25519 = verifyEd25519
-            ) ?: continue
-            val fingerprint = ContactIdentityResolver.fingerprintHex(announcement.noisePublicKey).lowercase()
-            if (sender != myPeerKey && fingerprint in blockedFingerprints) continue
-
-            val persistedSigningKey = authenticatedSigningKeyProvider(announcement.noisePublicKey)
-            if (persistedSigningKey != null &&
-                !persistedSigningKey.contentEquals(announcement.signingPublicKey)
-            ) {
-                continue
-            }
-            val matchesAuthenticatedSigningKey = persistedSigningKey != null &&
-                persistedSigningKey.contentEquals(announcement.signingPublicKey)
-
-            val existingPeer = peerManager.getPeerInfo(sender) ?: peerManager.getHistoricalPeerInfo(sender)
-            if (existingPeer?.noisePublicKey != null &&
-                !existingPeer.noisePublicKey!!.contentEquals(announcement.noisePublicKey)
-            ) {
-                continue
-            }
-            if (!matchesAuthenticatedSigningKey &&
-                existingPeer?.signingPublicKey != null &&
-                !existingPeer.signingPublicKey!!.contentEquals(announcement.signingPublicKey)
-            ) {
-                continue
-            }
-
-            val prev = verifiedAnnouncesBySender[sender]
-            if (prev == null || packet.timestamp >= prev.first.timestamp) {
-                verifiedAnnouncesBySender[sender] = packet to announcement
-            }
+            val noiseKey = IdentityAnnouncement.decode(packet.payload)?.noisePublicKey ?: continue
+            val signingKey = authenticatedSigningKeyProvider(noiseKey) ?: continue
+            authenticatedSigningKeys += GossipArchiveAuthenticatedKeyFfi(
+                noisePublicKey = noiseKey,
+                signingPublicKey = signingKey
+            )
         }
 
-        val validMessages = ArrayList<BitchatPacket>(snapshot.messages.size)
-        val validSenders = HashSet<String>()
-        for (packet in snapshot.messages) {
-            if (packet.type != MessageType.MESSAGE.value) continue
-            if (!BroadcastPacketPolicy.isBroadcast(packet)) continue
-            if (!BroadcastPacketPolicy.isFreshBroadcast(packet, now)) continue
-            val signature = packet.signature ?: continue
-            if (signature.size != ED25519_SIGNATURE_BYTES) continue
+        val plan = protocolValidateRestoredGossipArchive(
+            GossipArchiveRestoreInputFfi(
+                myPeerIdHex = myPeerKey,
+                localSigningPublicKey = localSigningPublicKeyProvider(),
+                messages = snapshot.messages.map(BinaryProtocol::toCorePacket),
+                announcements = snapshot.announcements.map(BinaryProtocol::toCorePacket),
+                blockedFingerprints = blockedFingerprints,
+                livePeers = livePeers,
+                historicalPeers = historicalPeers,
+                authenticatedSigningKeys = authenticatedSigningKeys,
+                nowMs = now.toULong()
+            )
+        )
 
-            val sender = packet.senderID.toHexString()
-            if (sender != myPeerKey && sender in blockedPeerPrefixes) continue
-
-            val signingKey = if (sender == myPeerKey) {
-                localSigningPublicKeyProvider()
-            } else {
-                verifiedAnnouncesBySender[sender]?.second?.signingPublicKey
-                    ?: peerManager.getPeerInfo(sender)?.signingPublicKey
-                    ?: peerManager.getHistoricalPeerInfo(sender)?.signingPublicKey
-            } ?: continue
-
-            val preimages = BinaryProtocol.signingPreimagesForVerification(packet)
-            if (preimages.isEmpty() || !preimages.any { verifyEd25519(signature, it, signingKey) }) continue
-
-            validMessages.add(packet)
-            validSenders.add(sender)
-        }
-
-        val validAnnouncements = validSenders.mapNotNull { sender ->
-            verifiedAnnouncesBySender[sender]?.first
-        }
-        return GossipMessageArchive.ArchiveSnapshot(validMessages, validAnnouncements)
+        return GossipMessageArchive.ArchiveSnapshot(
+            messages = plan.validMessages.map(BinaryProtocol::fromCorePacket),
+            announcements = plan.validAnnouncements.map { BinaryProtocol.fromCorePacket(it.packet) }
+        )
     }
 
     override fun onPublicMessagesRestored(snapshot: GossipMessageArchive.ArchiveSnapshot) {
@@ -219,7 +195,6 @@ class GossipArchiveRestoreCoordinator(
     }
 
     companion object {
-        private const val ED25519_SIGNATURE_BYTES = 64
         private const val PREFS_NAME = "bitchat_prefs"
         private const val BLOCKED_USERS_KEY = "blocked_users"
 

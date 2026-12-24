@@ -8,6 +8,8 @@ import com.bitchat.android.nostr.NostrIdentity
 import com.bitchat.android.nostr.NostrProtocol
 import com.bitchat.core.BridgeCarrierOutcome
 import com.bitchat.core.BridgeClassifiedEvent
+import com.bitchat.core.BridgeRendezvousAdmission
+import com.bitchat.core.BridgeRendezvousPreflight
 import com.bitchat.core.BridgeSession as CoreBridgeSession
 import com.bitchat.core.InboundBridgeMessage as CoreInboundBridgeMessage
 import com.bitchat.core.PendingDownlinkItem as CorePendingDownlinkItem
@@ -325,28 +327,43 @@ internal class BridgeEngine(
     /** Entry point for events arriving on the `#r` rendezvous relay subscription. */
     fun handleRendezvousEvent(event: NostrEvent) {
         if (!isEnabled) return
-        val cell = event.tagValue("r") ?: return
-        if (cell !in subscribedCells || session.hasPublished(event.id)) return
-        val classified = classify(event, cell) ?: return
-        if (!session.allowSignatureAttempt(nowMsU64()) || !event.isValidSignature()) return
-        if (isOwnRendezvousEvent(event.pubkey, cell)) {
-            session.markPublished(event.id)
-            return
-        }
-        if (deps.isSenderBlocked(event.pubkey)) return
-        if (!session.markReceivedEvent(event.id) || !session.allowInbound(event.pubkey, nowMsU64())) return
+        val now = nowMsU64()
+        val preflight = session.verifyRendezvousEvent(
+            event = event.toCoreEvent(),
+            subscribedCells = subscribedCells.toList(),
+            nowMs = now,
+            alreadyVerified = false
+        )
+        if (preflight !is BridgeRendezvousPreflight.Verified) return
 
-        when (classified) {
-            ClassifiedEvent.Presence -> recordParticipant(event.pubkey, nickname = null)
-            is ClassifiedEvent.Message -> {
-                val message = classified.inbound
-                val localRadio = message.radioMessageIdHint?.let(::radioCopyAlreadyPresent) == true
+        val isOwn = isOwnRendezvousEvent(event.pubkey, preflight.cell)
+        val isBlocked = !isOwn && deps.isSenderBlocked(event.pubkey)
+        when (
+            val admission = session.admitVerifiedRendezvousEvent(
+                eventId = event.id,
+                pubkey = event.pubkey,
+                cell = preflight.cell,
+                classified = preflight.classified,
+                isOwnEvent = isOwn,
+                isSenderBlocked = isBlocked,
+                nowMs = now
+            )
+        ) {
+            BridgeRendezvousAdmission.Rejected,
+            is BridgeRendezvousAdmission.OwnEvent -> return
+            is BridgeRendezvousAdmission.Presence -> {
+                recordParticipant(admission.pubkey, nickname = null)
+            }
+            is BridgeRendezvousAdmission.Message -> {
+                val message = admission.message.toInbound()
+                val localRadio = admission.radioAlreadyObserved ||
+                    message.radioMessageIdHint?.let(::radioCopyAlreadyPresent) == true
                 if (!localRadio && inject(message)) {
                     session.incrementRendezvousInjected()
                     recordParticipant(event.pubkey, message.participantNickname)
                 }
                 if (!localRadio) {
-                    enqueueJitteredDownlink(cell, event, message.radioMessageIdHint)
+                    enqueueJitteredDownlink(admission.cell, event, message.radioMessageIdHint)
                 }
             }
         }

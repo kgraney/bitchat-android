@@ -906,8 +906,13 @@ private fun MessageTextWithClickableNicknames(
     imageGallery: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
-    // Received media that has not been downloaded yet
-    if (message.remoteMedia != null) {
+    // Received media that has not been downloaded yet (never rendered in public channels)
+    if (message.remoteMedia != null &&
+        com.bitchat.core.privacyRemoteMediaAllowsRendering(
+            isPrivate = message.isPrivate,
+            channel = com.bitchat.android.features.media.remote.RemoteMediaService.channelKindFor(message)
+        )
+    ) {
         com.bitchat.android.ui.media.RemoteMediaMessageItem(
             message = message,
             currentUserNickname = currentUserNickname,

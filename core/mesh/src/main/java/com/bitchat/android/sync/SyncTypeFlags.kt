@@ -1,32 +1,30 @@
 package com.bitchat.android.sync
 
 import com.bitchat.android.protocol.MessageType
+import com.bitchat.core.protocolIsGossipSyncableType
+import com.bitchat.core.syncTypeFlagsContainsType
+import com.bitchat.core.syncTypeFlagsDecode
+import com.bitchat.core.syncTypeFlagsEncode
+import com.bitchat.core.syncTypeFlagsFragmentsAndFiles
+import com.bitchat.core.syncTypeFlagsFromMessageTypes
+import com.bitchat.core.syncTypeFlagsFromRaw
+import com.bitchat.core.syncTypeFlagsPublicMessages
 
 /**
  * Packet types covered by one REQUEST_SYNC filter.
  *
- * The wire format matches iOS: a minimal little-endian bitfield. Unknown bits
- * are discarded because they do not map to a packet type this build can serve.
+ * Wire encoding, bit-index mapping, and unknown-bit masking are delegated to `bitchat-core`
+ * so iOS and Android share identical little-endian bitfields.
  */
 class SyncTypeFlags private constructor(val rawValue: Long) {
-    fun contains(type: MessageType): Boolean {
-        val bit = bitIndex(type) ?: return false
-        return (rawValue and (1L shl bit)) != 0L
-    }
+    fun contains(type: MessageType): Boolean =
+        syncTypeFlagsContainsType(rawValue.toULong(), type.value)
 
     fun union(other: SyncTypeFlags): SyncTypeFlags =
         fromRawValue(rawValue or other.rawValue)
 
-    fun encoded(): ByteArray? {
-        if (rawValue == 0L) return null
-        var remaining = rawValue
-        val bytes = mutableListOf<Byte>()
-        while (remaining != 0L && bytes.size < Long.SIZE_BYTES) {
-            bytes += remaining.toByte()
-            remaining = remaining ushr 8
-        }
-        return bytes.toByteArray()
-    }
+    fun encoded(): ByteArray? =
+        syncTypeFlagsEncode(rawValue.toULong())
 
     override fun equals(other: Any?): Boolean =
         other is SyncTypeFlags && rawValue == other.rawValue
@@ -38,63 +36,30 @@ class SyncTypeFlags private constructor(val rawValue: Long) {
         val MESSAGE = of(MessageType.MESSAGE)
         val FRAGMENT = of(MessageType.FRAGMENT)
         val FILE_TRANSFER = of(MessageType.FILE_TRANSFER)
-        val PUBLIC_MESSAGES = of(MessageType.ANNOUNCE, MessageType.MESSAGE)
-        val FRAGMENTS_AND_FILES = of(MessageType.FRAGMENT, MessageType.FILE_TRANSFER)
+        val PUBLIC_MESSAGES = SyncTypeFlags(syncTypeFlagsPublicMessages().toLong())
+        val FRAGMENTS_AND_FILES = SyncTypeFlags(syncTypeFlagsFragmentsAndFiles().toLong())
         val GROUP_MESSAGE = of(MessageType.GROUP_MESSAGE)
 
-        fun of(vararg types: MessageType): SyncTypeFlags {
-            var raw = 0L
-            types.forEach { type ->
-                bitIndex(type)?.let { raw = raw or (1L shl it) }
-            }
-            return fromRawValue(raw)
-        }
+        fun of(vararg types: MessageType): SyncTypeFlags =
+            SyncTypeFlags(
+                syncTypeFlagsFromMessageTypes(ByteArray(types.size) { types[it].value.toByte() }).toLong()
+            )
 
-        fun decode(data: ByteArray): SyncTypeFlags? {
-            if (data.size !in 1..Long.SIZE_BYTES) return null
-            var raw = 0L
-            data.forEachIndexed { index, byte ->
-                raw = raw or ((byte.toLong() and 0xffL) shl (index * 8))
-            }
-            return fromRawValue(raw)
-        }
+        fun decode(data: ByteArray): SyncTypeFlags? =
+            syncTypeFlagsDecode(data)?.let { SyncTypeFlags(it.toLong()) }
 
-        internal fun fromRawValue(rawValue: Long): SyncTypeFlags {
-            var knownMask = 0L
-            MessageType.entries.forEach { type ->
-                bitIndex(type)?.let { knownMask = knownMask or (1L shl it) }
-            }
-            return SyncTypeFlags(rawValue and knownMask)
-        }
+        internal fun fromRawValue(rawValue: Long): SyncTypeFlags =
+            SyncTypeFlags(syncTypeFlagsFromRaw(rawValue.toULong()).toLong())
 
         /**
          * Returns true only for public broadcast packet types that may be fragmented and replayed
          * through gossip sync. Ephemeral types (`NOSTR_CARRIER`, `VOICE_FRAME`), nested fragments,
          * local control frames, and directed Noise frames are rejected fail-closed.
          */
-        fun isSyncableFragmentOriginalType(type: MessageType): Boolean = when (type) {
-            MessageType.ANNOUNCE,
-            MessageType.MESSAGE,
-            MessageType.FILE_TRANSFER,
-            MessageType.GROUP_MESSAGE -> true
-            else -> false
-        }
+        fun isSyncableFragmentOriginalType(type: MessageType): Boolean =
+            protocolIsGossipSyncableType(type.value)
 
         fun isSyncableFragmentOriginalType(rawType: UByte): Boolean =
             MessageType.fromValue(rawType)?.let(::isSyncableFragmentOriginalType) ?: false
-
-        private fun bitIndex(type: MessageType): Int? = when (type) {
-            MessageType.ANNOUNCE -> 0
-            MessageType.MESSAGE -> 1
-            MessageType.LEAVE -> 2
-            MessageType.NOISE_HANDSHAKE -> 3
-            MessageType.NOISE_ENCRYPTED -> 4
-            MessageType.FRAGMENT -> 5
-            MessageType.REQUEST_SYNC -> 6
-            MessageType.FILE_TRANSFER -> 7
-            MessageType.GROUP_MESSAGE -> 10
-            // Ephemeral gateway/bridge carriers and live voice are never replayed through sync.
-            MessageType.NOSTR_CARRIER, MessageType.VOICE_FRAME -> null
-        }
     }
 }
