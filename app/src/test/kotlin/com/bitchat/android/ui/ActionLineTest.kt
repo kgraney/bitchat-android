@@ -51,4 +51,16 @@ class ActionLineTest {
         assertFalse(MessageGrouping.shouldGroup(before, action))
         assertFalse(MessageGrouping.shouldGroup(action, before))
     }
+
+    @Test
+    fun `canonical wave and interop templates are recognized while spoofed Unicode is rejected`() {
+        assertEquals("alice waves at bob", actionLineOf(message("* alice waves at bob *")))
+        assertEquals("alice hugs bob", actionLineOf(message("* alice hugs bob *")))
+        assertEquals(
+            "alice sent bob a warm hug",
+            actionLineOf(message("* alice sent bob a warm hug *"))
+        )
+        assertNull(actionLineOf(message("* alice hugs \u202ebob *")))
+        assertNull(actionLineOf(message("* alice hugs https://evil.test *")))
+    }
 }

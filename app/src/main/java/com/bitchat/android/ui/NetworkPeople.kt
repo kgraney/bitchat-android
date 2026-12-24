@@ -12,6 +12,7 @@ import com.bitchat.android.identity.SecureIdentityStateManager
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.nicknameDuplicateBaseNames
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -42,10 +43,10 @@ internal data class NetworkPeople(
 
 /** Orders people for the network sheet and marks nicknames that more than one of them uses. */
 internal fun arrangeNetworkPeople(people: List<NetworkPerson>): NetworkPeople {
-    val nameCounts = people.groupingBy { canonicalNicknameBase(it.displayName) }.eachCount()
+    val duplicateBases = nicknameDuplicateBaseNames(people.map { it.displayName }).toSet()
     val (favorites, others) = people
         .map { person ->
-            val isShared = (nameCounts[canonicalNicknameBase(person.displayName)] ?: 0) > 1
+            val isShared = canonicalNicknameBase(person.displayName) in duplicateBases
             person.copy(suffix = meshIdentitySuffix(person.peerID, person.displayName, isShared))
         }
         .sortedWith(compareBy({ it.displayName.lowercase() }, { it.peerID }))

@@ -1,7 +1,10 @@
 package com.bitchat.android.ui
 
 import com.bitchat.android.model.BitchatMessage
-import java.security.MessageDigest
+import com.bitchat.core.contactFingerprintFromConversationId
+import com.bitchat.core.contactIsConversationId
+import com.bitchat.core.contactIsNoiseKeyHex
+import com.bitchat.core.contactPeerIdForNoiseKeyHex
 import java.util.Locale
 
 /**
@@ -13,9 +16,7 @@ import java.util.Locale
 @JvmInline
 value class PeerIdentity private constructor(val stableKey: String) {
     companion object {
-        private const val CONTACT_PREFIX = "contact_"
         private const val SHORT_ID_LENGTH = 16
-        private val key64 = Regex("^[0-9a-f]{64}$")
 
         /**
          * A mesh user, by any ID the app holds for them: the 16-character peer ID, a saved
@@ -24,11 +25,15 @@ value class PeerIdentity private constructor(val stableKey: String) {
          */
         fun mesh(peerID: String): PeerIdentity {
             val id = normalize(peerID)
-            return when {
-                isContact(id) -> fingerprint(id.removePrefix(CONTACT_PREFIX))
-                key64.matches(id) -> fingerprint(sha256Hex(id))
-                else -> PeerIdentity("noise:$id")
+            val contactFp = contactFingerprintFromConversationId(id)
+            if (contactFp != null) {
+                return fingerprint(contactFp)
             }
+            if (contactIsNoiseKeyHex(id)) {
+                val shortPeerId = contactPeerIdForNoiseKeyHex(id) ?: id.take(SHORT_ID_LENGTH)
+                return PeerIdentity("noise:$shortPeerId")
+            }
+            return PeerIdentity("noise:$id")
         }
 
         /** A mesh user known by the fingerprint of their Noise key, whose start is the peer ID. */
@@ -37,8 +42,7 @@ value class PeerIdentity private constructor(val stableKey: String) {
 
         /** True for the conversation ID of a saved mesh contact. */
         internal fun isContact(id: String): Boolean =
-            id.startsWith(CONTACT_PREFIX, ignoreCase = true) &&
-                key64.matches(normalize(id).removePrefix(CONTACT_PREFIX))
+            contactIsConversationId(normalize(id))
 
         /**
          * Preserve the established geohash-chat color mapping while accepting a full public key.
@@ -57,12 +61,6 @@ value class PeerIdentity private constructor(val stableKey: String) {
          */
         fun nickname(nickname: String): PeerIdentity =
             PeerIdentity(normalize(nickname))
-
-        private fun sha256Hex(keyHex: String): String {
-            val key = keyHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-            return MessageDigest.getInstance("SHA-256").digest(key)
-                .joinToString("") { "%02x".format(Locale.ROOT, it) }
-        }
 
         private fun normalize(value: String): String =
             value.trim().lowercase(Locale.ROOT)

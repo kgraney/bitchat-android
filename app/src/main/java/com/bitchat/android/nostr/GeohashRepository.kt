@@ -7,8 +7,11 @@ import com.bitchat.android.ui.GeoPerson
 import com.bitchat.core.NamedPeerEntryFfi
 import com.bitchat.core.NicknameResolutionFfi
 import com.bitchat.core.NicknameSuffixModeFfi
+import com.bitchat.core.nicknameDisambiguatedDisplayName
+import com.bitchat.core.nicknameDuplicateBaseNames
 import com.bitchat.core.nicknameFindGeohashPubkeyForBlock
 import com.bitchat.core.nicknameFindPubkeyByShortId
+import com.bitchat.core.nicknameIdentitySuffix4
 import com.bitchat.core.nicknameResolvePeerId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -263,7 +266,7 @@ class GeohashRepository(
 
     @Synchronized
     fun displayNameForNostrPubkey(pubkeyHex: String): String {
-        val suffix = pubkeyHex.takeLast(4)
+        val suffix = nicknameIdentitySuffix4(pubkeyHex, NicknameSuffixModeFfi.GEOHASH_SUFFIX4)
         val lower = pubkeyHex.lowercase()
         // Self nickname if matches current identity of current geohash
         val current = currentGeohash
@@ -282,7 +285,6 @@ class GeohashRepository(
     @Synchronized
     fun displayNameForNostrPubkeyUI(pubkeyHex: String): String {
         val lower = pubkeyHex.lowercase()
-        val suffix = pubkeyHex.takeLast(4)
         val current = currentGeohash
         val base: String = try {
             if (current != null) {
@@ -293,17 +295,12 @@ class GeohashRepository(
             } else geoNicknames[lower] ?: "anon"
         } catch (_: Exception) { geoNicknames[lower] ?: "anon" }
         if (current == null) return base
-        return try {
-            val participants = geohashParticipants[current] ?: emptyMap()
-            var count = 0
-            for (k in participants.keys) {
-                if (dataManager.isGeohashUserBlocked(k)) continue
-                val name = if (k.equals(lower, true)) base else (geoNicknames[k.lowercase()] ?: "anon")
-                if (name.equals(base, true)) { count++; if (count > 1) break }
-            }
-            if (!participants.containsKey(lower)) count += 1
-            if (count > 1) "$base#$suffix" else base
-        } catch (_: Exception) { base }
+        return disambiguateGeohashDisplayName(
+            pubkeyHex = pubkeyHex,
+            lowerPubkeyHex = lower,
+            base = base,
+            geohash = current
+        )
     }
 
     /**
@@ -312,18 +309,44 @@ class GeohashRepository(
     @Synchronized
     fun displayNameForGeohashConversation(pubkeyHex: String, sourceGeohash: String): String {
         val lower = pubkeyHex.lowercase()
-        val suffix = pubkeyHex.takeLast(4)
         val base = geoNicknames[lower] ?: "anon"
-        return try {
-            val participants = geohashParticipants[sourceGeohash] ?: emptyMap()
-            var count = 0
-            for (k in participants.keys) {
-                if (dataManager.isGeohashUserBlocked(k)) continue
-                val name = if (k.equals(lower, true)) base else (geoNicknames[k.lowercase()] ?: "anon")
-                if (name.equals(base, true)) { count++; if (count > 1) break }
+        return disambiguateGeohashDisplayName(
+            pubkeyHex = pubkeyHex,
+            lowerPubkeyHex = lower,
+            base = base,
+            geohash = sourceGeohash
+        )
+    }
+
+    private fun disambiguateGeohashDisplayName(
+        pubkeyHex: String,
+        lowerPubkeyHex: String,
+        base: String,
+        geohash: String
+    ): String = try {
+        val participants = geohashParticipants[geohash] ?: emptyMap()
+        val names = ArrayList<String>(participants.size + 1)
+        var includedTarget = false
+        for (k in participants.keys) {
+            if (dataManager.isGeohashUserBlocked(k)) continue
+            if (k.equals(lowerPubkeyHex, true)) {
+                names += base
+                includedTarget = true
+            } else {
+                names += geoNicknames[k.lowercase()] ?: "anon"
             }
-            if (!participants.containsKey(lower)) count += 1
-            if (count > 1) "$base#$suffix" else base
-        } catch (_: Exception) { base }
+        }
+        if (!includedTarget) {
+            names += base
+        }
+        val duplicates = nicknameDuplicateBaseNames(names)
+        nicknameDisambiguatedDisplayName(
+            peerId = pubkeyHex,
+            rawNickname = base,
+            duplicateBases = duplicates,
+            mode = NicknameSuffixModeFfi.GEOHASH_SUFFIX4
+        )
+    } catch (_: Exception) {
+        base
     }
 }
