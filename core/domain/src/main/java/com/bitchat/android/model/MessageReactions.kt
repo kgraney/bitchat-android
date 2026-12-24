@@ -61,8 +61,6 @@ fun BitchatMessage.toCoreTimelineRef(): TimelineMessageRefFfi = TimelineMessageR
 object MessageReactionCodec {
     val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
 
-    internal const val SENT_TARGET_LENGTH = 8
-
     fun encode(emoji: String, targetID: String): String =
         coreEncodeReaction(emoji, targetID)
 
@@ -89,9 +87,6 @@ object ReactionTargets {
      */
     fun targetID(message: BitchatMessage): String? =
         interactionReactionTargetId(message.toCoreTimelineRef())
-
-    internal fun shortKey(id: String): String =
-        id.take(MessageReactionCodec.SENT_TARGET_LENGTH).lowercase()
 
     /** Local echoes in location channels carry this instead of the per-geohash public key. */
     internal const val OWN_GEOHASH_SENDER_PREFIX = "geohash:"

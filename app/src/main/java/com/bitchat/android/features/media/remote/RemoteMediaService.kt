@@ -25,9 +25,11 @@ import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.services.MessageRouter
+import com.bitchat.core.MediaCategory
 import com.bitchat.core.PrivacyModeFfi
 import com.bitchat.core.RemoteMediaChannelKindFfi
 import com.bitchat.core.RemoteMediaKind
+import com.bitchat.core.mediaMimeCategory
 import com.bitchat.core.mediaMimeMatchesMagicBytes
 import com.bitchat.core.mediaParseAllowedMime
 import com.bitchat.core.privacyRemoteMediaAllowsAutoFetch
@@ -103,8 +105,8 @@ class RemoteMediaService internal constructor(
         if (GroupIds.isGroup(peerID)) groups.isMember(peerID) else runCatching { router()?.canReachOverInternet(peerID) }.getOrNull() == true
 
     override fun rejectionReason(file: BitchatFilePacket): String? {
-        val isSupportedType = file.mimeType.startsWith("image/", ignoreCase = true) ||
-            file.mimeType.startsWith("audio/", ignoreCase = true)
+        val category = mediaParseAllowedMime(file.mimeType)?.let(::mediaMimeCategory)
+        val isSupportedType = category == MediaCategory.IMAGE || category == MediaCategory.AUDIO
         val reason = when {
             !isSupportedType -> Reason.UNSUPPORTED_TYPE
             file.content.size > RemoteMediaReference.MAX_PLAINTEXT_BYTES -> Reason.TOO_LARGE

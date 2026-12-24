@@ -30,6 +30,7 @@ import com.bitchat.android.protocol.SpecialRecipients
 import com.bitchat.android.service.TransportBridgeService
 import com.bitchat.android.sync.GossipSyncManager
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.contactIsMeshPeerId
 import java.io.InterruptedIOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1144,9 +1145,7 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
         } catch (_: Exception) {
             return null
         }
-        return peerId.takeIf { id ->
-            id.length == 16 && id.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' }
-        }?.lowercase()
+        return peerId.takeIf(::contactIsMeshPeerId)?.lowercase()
     }
 
     private fun resolveServerReadyPeerId(peerHandle: PeerHandle, payload: ByteArray): String? {

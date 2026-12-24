@@ -18,6 +18,9 @@ import com.bitchat.core.BeginVerificationAction
 import com.bitchat.core.QrVerificationSession
 import com.bitchat.core.ReceiveChallengeOutcome
 import com.bitchat.core.ReceiveResponseOutcome
+import com.bitchat.core.contactIsMeshPeerId
+import com.bitchat.core.contactIsNoiseKeyHex
+import com.bitchat.core.contactIsNostrAlias
 import com.bitchat.core.publicKeyFingerprintHex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,7 +89,7 @@ class VerificationHandler(
     }
 
     fun isPeerVerified(peerID: String): Boolean {
-        if (peerID.startsWith("nostr_") || peerID.startsWith("nostr:")) return false
+        if (contactIsNostrAlias(peerID)) return false
         val fingerprint = getPeerFingerprintForDisplay(peerID)
         return fingerprint != null && _verifiedFingerprints.value.contains(fingerprint)
     }
@@ -228,17 +231,16 @@ class VerificationHandler(
     fun getPeerFingerprintForDisplay(peerID: String): String? {
         val fromMap = state.getPeerFingerprintsValue()[peerID]
         if (fromMap != null) return fromMap
-        val hexRegex = Regex("^[0-9a-fA-F]+$")
         return try {
             when {
                 ContactIdentityResolver.isContactConversationId(peerID) -> {
                     ContactIdentityResolver.fingerprintFromContactConversationId(peerID)
                 }
-                peerID.length == 64 && peerID.matches(hexRegex) -> {
+                contactIsNoiseKeyHex(peerID) -> {
                     identityManager.getCachedNoiseFingerprint(peerID)?.let { return it }
                     fingerprintFromNoiseHex(peerID)?.also { identityManager.cacheNoiseFingerprint(peerID, it) }
                 }
-                peerID.length == 16 && peerID.matches(hexRegex) -> {
+                contactIsMeshPeerId(peerID) -> {
                     val meshFp = meshService.getPeerFingerprint(peerID)
                     if (meshFp != null) return meshFp
                     identityManager.getCachedPeerFingerprint(peerID)?.let { return it }

@@ -2,7 +2,6 @@ package com.bitchat.android.model
 
 import com.bitchat.core.RemoteMediaDescriptor
 import com.bitchat.core.RemoteMediaKind
-import com.bitchat.core.decodeRemoteMediaKey
 import com.bitchat.core.encodeRemoteMediaDescriptor
 import com.bitchat.core.nostrParseRemoteMediaStrictHttps
 import com.bitchat.core.parseRemoteMediaDescriptor
@@ -47,8 +46,6 @@ data class RemoteMediaReference(
 
     override fun toString(): String = "RemoteMediaReference($mimeType, $sizeBytes bytes)"
 
-    fun decodedKey(): ByteArray? = decodeRemoteMediaKey(key)
-
     private fun toCoreDescriptor(): RemoteMediaDescriptor = RemoteMediaDescriptor(
         url = url,
         key = key,
@@ -61,7 +58,6 @@ data class RemoteMediaReference(
 
     companion object {
         const val MAX_PLAINTEXT_BYTES = 2 * 1024 * 1024
-        const val KEY_BYTES = 32
 
         /**
          * Type for a received private message. A reference is a media message, so its text,

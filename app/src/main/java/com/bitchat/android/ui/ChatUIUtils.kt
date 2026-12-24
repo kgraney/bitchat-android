@@ -23,7 +23,6 @@ import com.bitchat.core.NamedPeerEntryFfi
 import com.bitchat.core.NicknameResolutionFfi
 import com.bitchat.core.NicknameSuffixModeFfi
 import com.bitchat.core.RichTextTokenKindFfi
-import com.bitchat.core.nicknameCanonical
 import com.bitchat.core.nicknameCanonicalBase
 import com.bitchat.core.nicknameDisambiguatedDisplayName
 import com.bitchat.core.nicknameDuplicateBaseNames
@@ -67,31 +66,6 @@ internal const val MENTION_CHIP_ALPHA = ChatVisualTokens.HighlightAlpha
 
 /** Background opacity for a mention chip referring to you. Slightly stronger to catch the eye. */
 internal const val MENTION_CHIP_ALPHA_SELF = ChatVisualTokens.HighlightAlpha
-
-/**
- * Mention token grammar shared by rendered messages and the composer.
- *
- * The optional `#abcd` suffix is part of the mention because it disambiguates peers that use the
- * same nickname. Keeping one regex prevents the composer from styling only `@name` while the
- * rendered transcript styles the complete token.
- */
-internal val MENTION_TOKEN_REGEX = Regex("@([\\p{L}0-9_]+(?:#[a-fA-F0-9]{4})?)")
-
-/**
- * Get RSSI-based color for signal strength visualization
- */
-fun getRSSIColor(rssi: Int): Color {
-    return when {
-        rssi >= -50 -> Color(0xFF00FF00) // Bright green
-        rssi >= -60 -> Color(0xFF80FF00) // Green-yellow
-        rssi >= -70 -> Color(0xFFFFFF00) // Yellow
-        rssi >= -80 -> Color(0xFFFF8000) // Orange
-        else -> Color(0xFFFF4444) // Red
-    }
-}
-
-/** Thin space (U+2009) separating a display name from its `#abcd` disambiguation suffix. */
-internal const val SUFFIX_THIN_SPACE = " "
 
 /**
  * Append the timestamp (and optional PoW difficulty) directly after the message body so it
@@ -199,8 +173,6 @@ internal sealed class NicknameResolution {
     data object None : NicknameResolution()
     data object Ambiguous : NicknameResolution()
 }
-
-private fun canonicalNickname(name: String): String = nicknameCanonical(name)
 
 internal fun resolvePeerIDForNickname(
     query: String,
@@ -441,7 +413,8 @@ private fun appendIOSFormattedContent(
         when (val kind = token.kind) {
             is RichTextTokenKindFfi.Mention -> {
                 val mentionWithoutAt = matchText.removePrefix("@")
-                val (mBase, mSuffix) = splitSuffix(mentionWithoutAt)
+                val mBase = kind.base
+                val mSuffix = kind.suffix?.let { "#$it" } ?: ""
 
                 // Mentions targeting you are the one thing worth shouting about.
                 val isMentionToMe = mBase == currentUserNickname

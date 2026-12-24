@@ -19,6 +19,7 @@ import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.ui.theme.colorForPeer
 import com.bitchat.android.util.RtlBidiHelper
 import com.bitchat.android.wifiaware.WifiAwareController
+import com.bitchat.core.contactIsNostrAlias
 
 /**
  * Who a private chat is with, as its header and its overview show them. Both draw the same avatar,
@@ -76,7 +77,7 @@ internal fun rememberConversationPerson(peerID: String, viewModel: ChatViewModel
     val isGroup = GroupIds.isGroup(peerID)
     val contact = remember(peerID, connectedPeers, favoritePeers) { ContactDirectory.resolve(peerID) }
     val meshPeerID = contact.meshPeerID
-    val isNostrPeer = peerID.startsWith("nostr_") || peerID.startsWith("nostr:")
+    val isNostrPeer = contactIsNostrAlias(peerID)
     // Account-mailbox Nostr DMs share the `nostr_` prefix with geohash DMs but must never be
     // titled or handled as a location persona.
     val accountNostrPubkey = remember(peerID) {

@@ -48,6 +48,7 @@ import com.bitchat.android.ui.session.GroupChatSession
 import com.bitchat.android.ui.session.MeshAccess
 import com.bitchat.android.ui.session.MessageSender
 import com.bitchat.android.ui.session.PrivateChatSession
+import com.bitchat.core.contactIsNostrAlias
 import dagger.Lazy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -453,7 +454,7 @@ class ChatViewModel @Inject constructor(
         VerificationService.buildMyQRString(nickname, npub) ?: ""
 
     fun isPeerVerified(peerID: String, verifiedFingerprints: Set<String>): Boolean {
-        if (peerID.startsWith("nostr_") || peerID.startsWith("nostr:")) return false
+        if (contactIsNostrAlias(peerID)) return false
         val fingerprint = verificationHandler.getPeerFingerprintForDisplay(peerID)
         return fingerprint != null && verifiedFingerprints.contains(fingerprint)
     }

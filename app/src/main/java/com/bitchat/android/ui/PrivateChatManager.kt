@@ -282,10 +282,6 @@ class PrivateChatManager(
         return fingerprintManager.getFingerprintForPeer(peerID)
     }
 
-    fun getPeerFingerprints(): Map<String, String> {
-        return fingerprintManager.getAllPeerFingerprints()
-    }
-
     // MARK: - Block/Unblock Operations
 
     private fun resolvePeerFingerprint(peerID: String): String? {
@@ -670,17 +666,6 @@ class PrivateChatManager(
             TAG,
             "Sent $sentCount read receipts for conversation $canonicalConversationID via mesh peer $meshPeerID"
         )
-    }
-
-    fun cleanupDisconnectedPeer(peerID: String) {
-        // End private chat if peer disconnected
-        if (state.getSelectedPrivateChatPeerValue() == peerID) {
-            endPrivateChat()
-        }
-
-        // Clean up unread messages for disconnected peer
-        unreadReceivedMessages.remove(peerID)
-        Log.d(TAG, "Cleaned up unread messages for disconnected peer $peerID")
     }
 
     // MARK: - Noise Session Management

@@ -52,12 +52,11 @@ import com.bitchat.android.core.ui.component.paper.PaperRowIconSlot
 import com.bitchat.android.core.ui.component.paper.PaperShapes
 import com.bitchat.android.core.ui.component.paper.PaperSpacing
 import com.bitchat.android.core.ui.component.paper.paperSurface
-import com.bitchat.android.nostr.Bech32
-import com.bitchat.android.nostr.hexToByteArray
 import com.bitchat.android.nostr.placefeed.PlaceFeedAuthorTrust
 import com.bitchat.android.nostr.placefeed.PlaceFeedFilter
 import com.bitchat.android.nostr.placefeed.PlaceFeedPost
 import com.bitchat.android.nostr.placefeed.PlaceFeedSort
+import com.bitchat.core.contactNpubFromHex
 import com.bitchat.android.nostr.placefeed.PostExpiry
 import com.bitchat.android.ui.PeerIdentity
 import com.bitchat.android.ui.pressScaleClickable
@@ -134,9 +133,7 @@ internal fun PlaceFeedFilter.label(): String = when (this) {
 }
 
 /** Bech32 `npub` for a hex pubkey, or null when the key is malformed. */
-internal fun npubFor(pubkeyHex: String): String? = runCatching {
-    Bech32.encode("npub", pubkeyHex.trim().lowercase().hexToByteArray())
-}.getOrNull()
+internal fun npubFor(pubkeyHex: String): String? = contactNpubFromHex(pubkeyHex)
 
 /** `npub1abcd…wxyz`: enough to recognise a key without wrapping the row. */
 internal fun shortNpub(npub: String): String =

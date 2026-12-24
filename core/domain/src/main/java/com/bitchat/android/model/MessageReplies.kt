@@ -5,7 +5,6 @@ import com.bitchat.core.encodeReplyBounded as coreEncodeReplyBounded
 import com.bitchat.core.parseReply as coreParseReply
 import com.bitchat.core.replyBodyOf as coreReplyBodyOf
 import com.bitchat.core.replyMatchesSnippet as coreReplyMatchesSnippet
-import com.bitchat.core.replySingleLine as coreReplySingleLine
 import com.bitchat.core.replySnippet as coreReplySnippet
 
 /** The message a reply quotes: who wrote it and a one-line preview of what they said. */
@@ -18,9 +17,6 @@ data class ParsedReply(val quotedSender: String, val quotedSnippet: String, val 
  * Wire format for quoted replies, delegated to `bitchat-core` for exact iOS/Android parity.
  */
 object MessageReplyCodec {
-    /** Longest snippet, counted as Swift counts characters. */
-    const val MAX_SNIPPET_LENGTH = 80
-
     fun encode(target: ReplyTarget, body: String): String =
         coreEncodeReply(target.sender, target.snippet, body)
 
@@ -33,13 +29,10 @@ object MessageReplyCodec {
     /** What the author of [content] wrote, without the quote of a reply. */
     fun bodyOf(content: String): String = coreReplyBodyOf(content)
 
-    /** A one-line snippet of [preview] capped at [MAX_SNIPPET_LENGTH] grapheme clusters. */
+    /** A one-line snippet of [preview] capped at 80 grapheme clusters. */
     fun snippet(preview: String): String = coreReplySnippet(preview)
 
     /** Whether a quoted [snippet] matches [preview] or [rawBody], ignoring trailing ellipsis and case. */
     fun matchesSnippet(snippet: String, preview: String, rawBody: String?): Boolean =
         coreReplyMatchesSnippet(snippet, preview, rawBody)
-
-    /** Collapses line breaks to spaces and trims whitespace/newlines. */
-    fun singleLine(text: String): String = coreReplySingleLine(text)
 }

@@ -3,7 +3,9 @@ package com.bitchat.android.ui
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.core.contactFingerprintFromConversationId
 import com.bitchat.core.contactIsConversationId
+import com.bitchat.core.contactIsMeshPeerId
 import com.bitchat.core.contactIsNoiseKeyHex
+import com.bitchat.core.contactIsNostrAlias
 import com.bitchat.core.contactPeerIdForNoiseKeyHex
 import java.util.Locale
 
@@ -90,11 +92,10 @@ fun peerIdentityForMessage(message: BitchatMessage): PeerIdentity {
 
     val senderPeerID = message.senderPeerID
     return when {
-        senderPeerID?.startsWith("nostr:", ignoreCase = true) == true ||
-            senderPeerID?.startsWith("nostr_", ignoreCase = true) == true -> {
+        senderPeerID != null && contactIsNostrAlias(senderPeerID.lowercase(Locale.ROOT)) -> {
             PeerIdentity.nostr(senderPeerID)
         }
-        senderPeerID?.length == 16 || senderPeerID?.length == 64 -> {
+        senderPeerID != null && (contactIsMeshPeerId(senderPeerID) || contactIsNoiseKeyHex(senderPeerID)) -> {
             PeerIdentity.mesh(senderPeerID)
         }
         else -> PeerIdentity.nickname(message.sender)

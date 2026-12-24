@@ -8,6 +8,7 @@ import com.bitchat.android.model.MessageReactionCodec
 import com.bitchat.android.model.ReactionHistory
 import com.bitchat.android.model.mediaFileName
 import com.bitchat.android.services.PrivateMessageArrivalOrder
+import com.bitchat.core.contactIsNostrAlias
 
 /**
  * Presence-independent presentation state for every retained private conversation, whether with
@@ -331,7 +332,7 @@ internal fun sortConversationSummaries(
 )
 
 private fun isNostrConversationKey(value: String): Boolean =
-    value.startsWith("nostr_") || value.startsWith("nostr:")
+    contactIsNostrAlias(value)
 
 private fun BitchatMessage.conversationPreview(): String {
     val preview = when (type) {
