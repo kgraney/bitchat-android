@@ -4,8 +4,12 @@ import android.app.Application
 import android.content.SharedPreferences
 import android.util.Log
 import com.bitchat.core.GeoRelayEntry as CoreGeoRelayEntry
+import com.bitchat.core.HeldRelayDirectoryRecord
 import com.bitchat.core.RelayDirectoryErrorFfi
+import com.bitchat.core.RemoteRelayDirectoryDecisionFfi
 import com.bitchat.core.nostrCanonicalDirectoryRelayUrl
+import com.bitchat.core.nostrDecideRemoteRelayDirectoryCsv
+import com.bitchat.core.nostrRelayDirectoryHoldPeriodMs
 import com.bitchat.core.nostrRelayDirectoryLivePolicy
 import com.bitchat.core.nostrRelayDirectoryLocalPolicy
 import com.bitchat.core.nostrSelectClosestRelays
@@ -42,7 +46,7 @@ object RelayDirectory {
     internal const val MAX_CSV_BYTES = 512 * 1024
     private val ONE_DAY_MS = TimeUnit.DAYS.toMillis(1)
     /** How long a list that shares too little with ours must stay published before we adopt it. */
-    internal val HOLD_PERIOD_MS = TimeUnit.DAYS.toMillis(3)
+    internal val HOLD_PERIOD_MS = nostrRelayDirectoryHoldPeriodMs()
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient: OkHttpClient
@@ -410,21 +414,30 @@ object RelayDirectory {
         held: HeldList?,
         nowMs: Long
     ): RemoteDecision {
-        val baselines = trusted.filter { it.isNotEmpty() }
-        val relays = validateRemoteCsv(csvBytes, emptyList()) ?: return RemoteDecision.Reject
-        if (baselines.isEmpty() || baselines.any { validateRemoteCsv(csvBytes, it) != null }) {
-            return RemoteDecision.Accept(relays)
+        val coreBaselines = trusted.map { list ->
+            list.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) }
         }
-        // A start in the future means the clock was set back, so the wait begins again.
-        val since = held
-            ?.takeIf { it.sinceMs <= nowMs && it.relays.isNotEmpty() }
-            ?.takeIf { validateRemoteCsv(csvBytes, it.relays) != null }
-            ?.sinceMs
-            ?: return RemoteDecision.Hold(nowMs)
-        return if (nowMs - since >= HOLD_PERIOD_MS) {
-            RemoteDecision.Accept(relays)
-        } else {
-            RemoteDecision.Hold(since)
+        val coreHeld = held?.let { h ->
+            HeldRelayDirectoryRecord(
+                relays = h.relays.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) },
+                sinceMs = h.sinceMs
+            )
+        }
+        return when (
+            val decision = nostrDecideRemoteRelayDirectoryCsv(
+                csvBytes = csvBytes,
+                policy = nostrRelayDirectoryLivePolicy(),
+                baselines = coreBaselines,
+                held = coreHeld,
+                nowMs = nowMs,
+                holdPeriodMs = HOLD_PERIOD_MS
+            )
+        ) {
+            is RemoteRelayDirectoryDecisionFfi.Accept -> RemoteDecision.Accept(
+                decision.relays.map { RelayInfo(it.url, it.latitude, it.longitude) }
+            )
+            is RemoteRelayDirectoryDecisionFfi.Hold -> RemoteDecision.Hold(decision.sinceMs)
+            RemoteRelayDirectoryDecisionFfi.Reject -> RemoteDecision.Reject
         }
     }
 

@@ -7,6 +7,12 @@ import com.bitchat.android.model.NoisePayloadType
 import com.bitchat.android.model.ReadReceipt
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.services.ContactIdentityResolver
+import com.bitchat.core.EnvelopeFormat as CoreEnvelopeFormat
+import com.bitchat.core.OutboundDmChannelFfi
+import com.bitchat.core.OutboundDmPlanFfi
+import com.bitchat.core.StandardRumorClock
+import com.bitchat.core.nostrDmPlanOutboundControl
+import com.bitchat.core.nostrDmPlanOutboundDm
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -16,7 +22,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -135,44 +140,56 @@ class NostrTransport internal constructor(
                 }
 
                 val mode = peerInteropStore.mode(recipientHex)
-                if (mode == NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT) {
-                    if (panicGeneration.get() != generation) return@launch
-                    sendStandardNip17Plaintext(content, recipientHex, senderIdentity)
-                    return@launch
-                }
-
                 val recipientPeerIDForEmbed = try {
                     com.bitchat.android.favorites.FavoritesPersistenceService.shared
                         .findPeerIDForNostrPubkey(recipientNostrPubkey)
                 } catch (_: Exception) {
                     null
                 }
-                val embedded = if (!recipientPeerIDForEmbed.isNullOrBlank()) {
-                    NostrEmbeddedBitChat.encodePMForNostr(
+                when (
+                    val plan = nostrDmPlanOutboundDm(
+                        channel = OutboundDmChannelFfi.ACCOUNT,
+                        peerWireMode = mode?.toCore(),
                         content = content,
-                        messageID = messageID,
-                        recipientPeerID = recipientPeerIDForEmbed,
-                        senderPeerID = senderPeerID
+                        hasFavoriteMeshRecipient = !recipientPeerIDForEmbed.isNullOrBlank()
                     )
-                } else {
-                    Log.e(TAG, "NostrTransport: no peerID stored for recipient npub; cannot embed PM")
-                    return@launch
+                ) {
+                    OutboundDmPlanFfi.RejectOversizedPlaintext -> {
+                        Log.w(TAG, "Plain NIP-17 message exceeds ${NostrProtocol.MAX_STANDARD_NIP17_PLAINTEXT_BYTES} bytes; not sent")
+                        return@launch
+                    }
+                    OutboundDmPlanFfi.SuppressForStandardNip17 -> return@launch
+                    is OutboundDmPlanFfi.SendStandardNip17 -> {
+                        if (panicGeneration.get() != generation) return@launch
+                        sendStandardNip17Plaintext(content, recipientHex, senderIdentity)
+                        return@launch
+                    }
+                    is OutboundDmPlanFfi.SendBitChatEmbedded -> {
+                        if (recipientPeerIDForEmbed.isNullOrBlank()) {
+                            Log.e(TAG, "NostrTransport: no peerID stored for recipient npub; cannot embed PM")
+                            return@launch
+                        }
+                        val embedded = NostrEmbeddedBitChat.encodePMForNostr(
+                            content = content,
+                            messageID = messageID,
+                            recipientPeerID = recipientPeerIDForEmbed,
+                            senderPeerID = senderPeerID
+                        )
+                        if (embedded == null) {
+                            Log.e(TAG, "NostrTransport: failed to embed PM packet")
+                            return@launch
+                        }
+                        val format = plan.format.toAndroidEnvelopeFormat()
+                        val giftWraps = NostrProtocol.createBitchatPrivateMessage(
+                            content = embedded,
+                            recipientPubkey = recipientHex,
+                            senderIdentity = senderIdentity,
+                            preferredFormat = format
+                        )
+                        if (panicGeneration.get() != generation) return@launch
+                        dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = plan.lookupInboxRelays)
+                    }
                 }
-
-                if (embedded == null) {
-                    Log.e(TAG, "NostrTransport: failed to embed PM packet")
-                    return@launch
-                }
-
-                val format = envelopeFormatForAccountPeer(mode)
-                val giftWraps = NostrProtocol.createBitchatPrivateMessage(
-                    content = embedded,
-                    recipientPubkey = recipientHex,
-                    senderIdentity = senderIdentity,
-                    preferredFormat = format
-                )
-                if (panicGeneration.get() != generation) return@launch
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -202,30 +219,44 @@ class NostrTransport internal constructor(
                 }
 
                 val mode = peerInteropStore.mode(recipientHex)
-                if (mode == NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT) {
-                    if (panicGeneration.get() != generation) return@launch
-                    sendStandardNip17Plaintext(content, recipientHex, senderIdentity)
-                    return@launch
+                when (
+                    val plan = nostrDmPlanOutboundDm(
+                        channel = OutboundDmChannelFfi.ACCOUNT,
+                        peerWireMode = mode?.toCore(),
+                        content = content,
+                        hasFavoriteMeshRecipient = false
+                    )
+                ) {
+                    OutboundDmPlanFfi.RejectOversizedPlaintext -> {
+                        Log.w(TAG, "Plain NIP-17 message exceeds ${NostrProtocol.MAX_STANDARD_NIP17_PLAINTEXT_BYTES} bytes; not sent")
+                        return@launch
+                    }
+                    OutboundDmPlanFfi.SuppressForStandardNip17 -> return@launch
+                    is OutboundDmPlanFfi.SendStandardNip17 -> {
+                        if (panicGeneration.get() != generation) return@launch
+                        sendStandardNip17Plaintext(content, recipientHex, senderIdentity)
+                        return@launch
+                    }
+                    is OutboundDmPlanFfi.SendBitChatEmbedded -> {
+                        val embedded = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                            content = content,
+                            messageID = messageID
+                        )
+                        if (embedded == null) {
+                            Log.e(TAG, "NostrTransport: failed to embed account DM packet")
+                            return@launch
+                        }
+                        val format = plan.format.toAndroidEnvelopeFormat()
+                        val giftWraps = NostrProtocol.createBitchatPrivateMessage(
+                            content = embedded,
+                            recipientPubkey = recipientHex,
+                            senderIdentity = senderIdentity,
+                            preferredFormat = format
+                        )
+                        if (panicGeneration.get() != generation) return@launch
+                        dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = plan.lookupInboxRelays)
+                    }
                 }
-
-                val embedded = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
-                    content = content,
-                    messageID = messageID
-                )
-                if (embedded == null) {
-                    Log.e(TAG, "NostrTransport: failed to embed account DM packet")
-                    return@launch
-                }
-
-                val format = envelopeFormatForAccountPeer(mode)
-                val giftWraps = NostrProtocol.createBitchatPrivateMessage(
-                    content = embedded,
-                    recipientPubkey = recipientHex,
-                    senderIdentity = senderIdentity,
-                    preferredFormat = format
-                )
-                if (panicGeneration.get() != generation) return@launch
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -282,7 +313,11 @@ class NostrTransport internal constructor(
                 }
 
                 val mode = peerInteropStore.mode(recipientHex)
-                if (mode == NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT) {
+                val controlPlan = nostrDmPlanOutboundControl(
+                    channel = OutboundDmChannelFfi.ACCOUNT,
+                    peerWireMode = mode?.toCore(),
+                    hasFavoriteMeshRecipient = true
+                ) as? OutboundDmPlanFfi.SendBitChatEmbedded ?: run {
                     scheduleNextReadAck(generation)
                     return@launch
                 }
@@ -299,7 +334,7 @@ class NostrTransport internal constructor(
                     return@launch
                 }
 
-                val format = envelopeFormatForAccountPeer(mode)
+                val format = controlPlan.format.toAndroidEnvelopeFormat()
                 val giftWraps = NostrProtocol.createBitchatPrivateMessage(
                     content = ack,
                     recipientPubkey = recipientHex,
@@ -307,7 +342,7 @@ class NostrTransport internal constructor(
                     preferredFormat = format
                 )
                 if (panicGeneration.get() != generation) return@launch
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
+                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = controlPlan.lookupInboxRelays)
                 scheduleNextReadAck(generation)
             } catch (e: CancellationException) {
                 throw e
@@ -384,9 +419,11 @@ class NostrTransport internal constructor(
 
                 val recipientHex = ContactIdentityResolver.nostrPubkeyHex(recipientNostrPubkey) ?: return@launch
                 val mode = peerInteropStore.mode(recipientHex)
-                if (mode == NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT) {
-                    return@launch
-                }
+                val controlPlan = nostrDmPlanOutboundControl(
+                    channel = OutboundDmChannelFfi.ACCOUNT,
+                    peerWireMode = mode?.toCore(),
+                    hasFavoriteMeshRecipient = true
+                ) as? OutboundDmPlanFfi.SendBitChatEmbedded ?: return@launch
 
                 val content = if (isFavorite && !customFavoritePayload.isNullOrBlank()) {
                     customFavoritePayload
@@ -404,7 +441,7 @@ class NostrTransport internal constructor(
                     return@launch
                 }
 
-                val format = envelopeFormatForAccountPeer(mode)
+                val format = controlPlan.format.toAndroidEnvelopeFormat()
                 val giftWraps = NostrProtocol.createBitchatPrivateMessage(
                     content = embedded,
                     recipientPubkey = recipientHex,
@@ -412,7 +449,7 @@ class NostrTransport internal constructor(
                     preferredFormat = format
                 )
                 if (panicGeneration.get() != generation) return@launch
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
+                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = controlPlan.lookupInboxRelays)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -438,9 +475,11 @@ class NostrTransport internal constructor(
 
                 val recipientHex = ContactIdentityResolver.nostrPubkeyHex(recipientNostrPubkey) ?: return@launch
                 val mode = peerInteropStore.mode(recipientHex)
-                if (mode == NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT) {
-                    return@launch
-                }
+                val controlPlan = nostrDmPlanOutboundControl(
+                    channel = OutboundDmChannelFfi.ACCOUNT,
+                    peerWireMode = mode?.toCore(),
+                    hasFavoriteMeshRecipient = true
+                ) as? OutboundDmPlanFfi.SendBitChatEmbedded ?: return@launch
 
                 val ack = NostrEmbeddedBitChat.encodeAckForNostr(
                     type = NoisePayloadType.DELIVERED,
@@ -453,14 +492,14 @@ class NostrTransport internal constructor(
                     return@launch
                 }
 
-                val format = envelopeFormatForAccountPeer(mode)
+                val format = controlPlan.format.toAndroidEnvelopeFormat()
                 val giftWraps = NostrProtocol.createBitchatPrivateMessage(
                     content = ack,
                     recipientPubkey = recipientHex,
                     senderIdentity = senderIdentity,
                     preferredFormat = format
                 )
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
+                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = controlPlan.lookupInboxRelays)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send delivery ack via Nostr: ${e.message}")
             }
@@ -480,21 +519,25 @@ class NostrTransport internal constructor(
             try {
                 val recipientHex = ContactIdentityResolver.nostrPubkeyHex(toRecipientHex) ?: return@launch
                 val mode = peerInteropStore.mode(recipientHex)
-                if (mode == NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT) return@launch
+                val controlPlan = nostrDmPlanOutboundControl(
+                    channel = OutboundDmChannelFfi.ACCOUNT,
+                    peerWireMode = mode?.toCore(),
+                    hasFavoriteMeshRecipient = false
+                ) as? OutboundDmPlanFfi.SendBitChatEmbedded ?: return@launch
 
                 val embedded = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(
                     type = NoisePayloadType.DELIVERED,
                     messageID = messageID
                 ) ?: return@launch
 
-                val format = envelopeFormatForAccountPeer(mode)
+                val format = controlPlan.format.toAndroidEnvelopeFormat()
                 val giftWraps = NostrProtocol.createBitchatPrivateMessage(
                     content = embedded,
                     recipientPubkey = recipientHex,
                     senderIdentity = fromIdentity,
                     preferredFormat = format
                 )
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
+                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = controlPlan.lookupInboxRelays)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send account delivery ack: ${e.message}")
             }
@@ -514,21 +557,25 @@ class NostrTransport internal constructor(
             try {
                 val recipientHex = ContactIdentityResolver.nostrPubkeyHex(toRecipientHex) ?: return@launch
                 val mode = peerInteropStore.mode(recipientHex)
-                if (mode == NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT) return@launch
+                val controlPlan = nostrDmPlanOutboundControl(
+                    channel = OutboundDmChannelFfi.ACCOUNT,
+                    peerWireMode = mode?.toCore(),
+                    hasFavoriteMeshRecipient = false
+                ) as? OutboundDmPlanFfi.SendBitChatEmbedded ?: return@launch
 
                 val embedded = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(
                     type = NoisePayloadType.READ_RECEIPT,
                     messageID = messageID
                 ) ?: return@launch
 
-                val format = envelopeFormatForAccountPeer(mode)
+                val format = controlPlan.format.toAndroidEnvelopeFormat()
                 val giftWraps = NostrProtocol.createBitchatPrivateMessage(
                     content = embedded,
                     recipientPubkey = recipientHex,
                     senderIdentity = fromIdentity,
                     preferredFormat = format
                 )
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
+                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = controlPlan.lookupInboxRelays)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send account read receipt: ${e.message}")
             }
@@ -642,38 +689,16 @@ class NostrTransport internal constructor(
 
     // MARK: - Internals
 
-    private fun envelopeFormatForAccountPeer(mode: NostrPeerWireMode?): NostrProtocol.EnvelopeFormat {
-        // Never upgrade a peer to NIP-44 v2 without observed evidence.
-        return if (mode == NostrPeerWireMode.BITCHAT_NIP44_V2) {
-            NostrProtocol.EnvelopeFormat.NIP44_V2
-        } else {
-            NostrProtocol.EnvelopeFormat.LEGACY_V2
-        }
+    private fun CoreEnvelopeFormat.toAndroidEnvelopeFormat(): NostrProtocol.EnvelopeFormat = when (this) {
+        CoreEnvelopeFormat.LEGACY_V2 -> NostrProtocol.EnvelopeFormat.LEGACY_V2
+        CoreEnvelopeFormat.NIP44_V2 -> NostrProtocol.EnvelopeFormat.NIP44_V2
     }
 
-    /** Last rumor second per hashed recipient and text, most recently used last. */
-    private val lastRumorCreatedAt = object : LinkedHashMap<String, Int>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean =
-            size > MAX_TRACKED_RUMOR_TIMES
-    }
+    /** Monotonic rumor clock backed by `bitchat-core` (`StandardRumorClock`). */
+    private val rumorClock = StandardRumorClock(MAX_TRACKED_RUMOR_TIMES.toUInt())
 
-    /**
-     * A rumor's ID hashes only its author, time in whole seconds, recipient and text, so two
-     * identical messages to one peer within a second would share an ID, and receivers would drop
-     * the second as a duplicate. Such a repeat moves to the next free second instead.
-     */
-    private fun standardRumorCreatedAt(recipientHex: String, content: String): Int {
-        val key = MessageDigest.getInstance("SHA-256")
-            .digest("$recipientHex|$content".toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        return synchronized(lastRumorCreatedAt) {
-            val previous = lastRumorCreatedAt[key]
-            val now = nowSeconds()
-            val createdAt = if (previous != null && previous >= now) previous + 1 else now
-            lastRumorCreatedAt[key] = createdAt
-            createdAt
-        }
-    }
+    private fun standardRumorCreatedAt(recipientHex: String, content: String): Int =
+        rumorClock.nextCreatedAt(recipientHex, content, nowSeconds().toLong()).toInt()
 
     private fun sendStandardNip17Plaintext(
         content: String,
@@ -756,9 +781,7 @@ class NostrTransport internal constructor(
         transportScope.coroutineContext.cancelChildren()
         readQueue.clear()
         isSendingReadAcks.set(false)
-        synchronized(lastRumorCreatedAt) {
-            lastRumorCreatedAt.clear()
-        }
+        rumorClock.clear()
         senderPeerID = ""
     }
 

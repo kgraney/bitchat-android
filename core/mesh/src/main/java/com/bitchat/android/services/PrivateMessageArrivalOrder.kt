@@ -1,6 +1,7 @@
 package com.bitchat.android.services
 
 import com.bitchat.android.model.BitchatMessage
+import com.bitchat.core.contactOrderPrivateMessageIdsByArrival
 
 /**
  * Process-local receipt sequence for private messages.
@@ -77,7 +78,20 @@ object PrivateMessageArrivalOrder {
             if (messages.size < 2 || messages.any { it.id !in sequenceByMessageID }) {
                 return messages
             }
-            return messages.sortedBy { sequenceByMessageID.getValue(it.id) }
+            val unsignedSeqs = HashMap<String, ULong>(messages.size)
+            for (msg in messages) {
+                val seq = sequenceByMessageID.getValue(msg.id)
+                if (seq < 0L) {
+                    return messages.sortedBy { sequenceByMessageID.getValue(it.id) }
+                }
+                unsignedSeqs[msg.id] = seq.toULong()
+            }
+            val orderedIds = contactOrderPrivateMessageIdsByArrival(
+                messageIds = messages.map { it.id },
+                sequences = unsignedSeqs
+            )
+            val byId = messages.associateBy { it.id }
+            return orderedIds.mapNotNull { byId[it] }
         }
     }
 

@@ -7,6 +7,12 @@ import com.bitchat.android.identity.SecureIdentityStateManager
 import com.bitchat.android.mesh.MeshService
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.nostr.GeohashAliasRegistry
+import com.bitchat.core.ContactFavoriteBindingFfi
+import com.bitchat.core.ContactLivePeerFfi
+import com.bitchat.core.ContactResolutionSnapshotFfi
+import com.bitchat.core.contactCanonicalConversationId
+import com.bitchat.core.contactResolve
+import com.bitchat.core.contactResolveDisplayName
 
 object ContactDirectory {
     data class ContactResolution(
@@ -48,65 +54,38 @@ object ContactDirectory {
 
     fun canonicalConversationId(peerOrConversationID: String): String {
         val value = peerOrConversationID.trim()
-        if (ContactIdentityResolver.isContactConversationId(value)) return value.lowercase()
-
-        noiseKeyForAlias(value)?.let {
-            return ContactIdentityResolver.contactConversationIdForNoiseKey(it)
-        }
-
-        if (ContactIdentityResolver.isMeshPeerId(value)) {
-            favoriteForMeshPeerID(value)?.peerNoisePublicKey?.let {
-                return ContactIdentityResolver.contactConversationIdForNoiseKey(it)
-            }
-        }
-
-        if (ContactIdentityResolver.isNostrAlias(value)) {
-            nostrPubkeyHexForAlias(value)?.let { pubHex ->
-                findFavoriteByNostrHex(pubHex)?.peerNoisePublicKey?.let {
-                    return ContactIdentityResolver.contactConversationIdForNoiseKey(it)
-                }
-            }
-        }
-
-        return value
+        val snapshot = buildSnapshot(value, includeFullMeshScan = false)
+        return contactCanonicalConversationId(value, snapshot)
     }
 
     fun resolve(peerOrConversationID: String): ContactResolution {
-        val conversationID = canonicalConversationId(peerOrConversationID)
-        val contactFingerprint = ContactIdentityResolver.fingerprintFromContactConversationId(conversationID)
-
-        val favorite = contactFingerprint?.let { findFavoriteByFingerprint(it) }
-        val noiseKey = when {
-            favorite != null -> favorite.peerNoisePublicKey
-            ContactIdentityResolver.isNoiseKeyHex(peerOrConversationID) ->
-                ContactIdentityResolver.bytesFromHex(peerOrConversationID)
-            else -> null
-        }
-        // Membership callbacks already supply the connected peer. Avoid searching the entire
-        // mesh once per member; retain fingerprint search for offline/contact aliases.
-        val liveMeshPeerID = peerOrConversationID.takeIf {
-            ContactIdentityResolver.isMeshPeerId(it) && isMeshPeerConnected(it)
-        } ?: contactFingerprint?.let { findLiveMeshPeerForFingerprint(it) }
+        val value = peerOrConversationID.trim()
+        // Membership callbacks already supply a connected peer ID. Avoid scanning the entire mesh
+        // (`getPeerNicknames`) when the caller already passed a connected mesh peer ID.
+        val directConnected = ContactIdentityResolver.isMeshPeerId(value) && isMeshPeerConnected(value)
+        val snapshot = buildSnapshot(value, includeFullMeshScan = !directConnected)
+        val resolved = contactResolve(value, snapshot)
+        val favorite = resolved.fingerprint?.let { findFavoriteByFingerprint(it) }
+        val liveMeshPeerID = resolved.liveMeshPeerId
+        val fallbackNostr = favorite?.peerNostrPublicKey
+            ?: liveMeshPeerID?.let {
+                runCatching {
+                    FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(it)
+                }.getOrNull()
+            }
+            ?: resolved.nostrPubkeyHex
 
         return ContactResolution(
-            conversationID = conversationID,
+            conversationID = resolved.conversationId,
             meshPeerID = liveMeshPeerID,
-            noisePublicKey = noiseKey ?: liveMeshPeerID?.let { meshProvider?.invoke()?.getPeerInfo(it)?.noisePublicKey },
-            nostrPubkey = favorite?.peerNostrPublicKey
-                ?: liveMeshPeerID?.let {
-                    runCatching {
-                        FavoritesPersistenceService.shared.findNostrPubkeyForPeerID(it)
-                    }.getOrNull()
-                },
-            // A connected peer's current announcement is authoritative. Favorite and fingerprint
-            // records are offline fallbacks and can legitimately contain an older nickname.
-            displayName = liveMeshPeerID?.let { meshProvider?.invoke()?.getPeerInfo(it)?.nickname }
-                ?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
-                ?: favorite?.peerNickname?.takeIf {
-                    it.isNotBlank() && !it.equals("Unknown", ignoreCase = true)
-                }
-                ?: contactFingerprint?.let { cachedFingerprintNickname(it) },
-            isMutualFavorite = favorite?.isMutual == true
+            noisePublicKey = resolved.noisePublicKey,
+            nostrPubkey = fallbackNostr,
+            displayName = resolved.displayName ?: contactResolveDisplayName(
+                liveNickname = liveMeshPeerID?.let { meshProvider?.invoke()?.getPeerInfo(it)?.nickname },
+                favoriteNickname = favorite?.peerNickname,
+                cachedFingerprintNickname = resolved.fingerprint?.let { cachedFingerprintNickname(it) }
+            ),
+            isMutualFavorite = resolved.isFavorite && resolved.theyFavoritedUs
         )
     }
 
@@ -123,9 +102,6 @@ object ContactDirectory {
         }
 
         return merged.mapValues { (_, messages) ->
-            // A private message's timestamp comes from the sender and is not a reliable ordering
-            // signal when peers' clocks differ. Use the local receipt sequence so interleaved
-            // alias lists can be merged back into their global arrival order.
             PrivateMessageArrivalOrder.order(messages.distinctBy { it.id })
         }
     }
@@ -143,17 +119,89 @@ object ContactDirectory {
         return aliases
     }
 
-    private fun noiseKeyForAlias(value: String): ByteArray? {
-        if (ContactIdentityResolver.isNoiseKeyHex(value)) {
-            return ContactIdentityResolver.bytesFromHex(value)
+    private fun buildSnapshot(
+        rawQuery: String,
+        includeFullMeshScan: Boolean
+    ): ContactResolutionSnapshotFfi {
+        val favorites = runCatching {
+            FavoritesPersistenceService.shared.getAllRelationships()
+        }.getOrDefault(emptyList())
+
+        val favBindings = favorites.map {
+            ContactFavoriteBindingFfi(
+                peerNoisePublicKey = it.peerNoisePublicKey,
+                peerNostrPublicKey = it.peerNostrPublicKey,
+                peerNickname = it.peerNickname,
+                isFavorite = it.isFavorite,
+                theyFavoritedUs = it.theyFavoritedUs
+            )
         }
 
-        if (ContactIdentityResolver.isMeshPeerId(value)) {
-            meshProvider?.invoke()?.getPeerInfo(value)?.noisePublicKey?.let { return it }
-            cachedNoiseKey(value)?.let { return it }
+        val livePeers = mutableListOf<ContactLivePeerFfi>()
+        val cachedNoiseKeys = mutableMapOf<String, ByteArray>()
+        val mesh = meshProvider?.invoke()
+        if (ContactIdentityResolver.isMeshPeerId(rawQuery)) {
+            val info = runCatching { mesh?.getPeerInfo(rawQuery) }.getOrNull()
+            if (info != null) {
+                livePeers += ContactLivePeerFfi(
+                    peerId = rawQuery,
+                    noisePublicKey = info.noisePublicKey,
+                    nickname = info.nickname,
+                    isConnected = info.isConnected
+                )
+            }
+            cachedNoiseKey(rawQuery)?.let { cachedNoiseKeys[rawQuery.lowercase()] = it }
+        } else if (includeFullMeshScan && mesh != null) {
+            val peerIDs = runCatching { mesh.getPeerNicknames().keys }.getOrDefault(emptySet())
+            for (peerID in peerIDs) {
+                val info = runCatching { mesh.getPeerInfo(peerID) }.getOrNull()
+                if (info != null) {
+                    livePeers += ContactLivePeerFfi(
+                        peerId = peerID,
+                        noisePublicKey = info.noisePublicKey,
+                        nickname = info.nickname,
+                        isConnected = info.isConnected
+                    )
+                }
+                if (info?.noisePublicKey == null) {
+                    cachedNoiseKey(peerID)?.let { cachedNoiseKeys[peerID.lowercase()] = it }
+                }
+            }
         }
 
-        return null
+        val accountAliases = mutableMapOf<String, String>()
+        val geohashAliases = mutableMapOf<String, String>()
+        if (ContactIdentityResolver.isNostrAlias(rawQuery)) {
+            accountDmPubkeyProvider(rawQuery)?.let { accountAliases[rawQuery] = it }
+            GeohashAliasRegistry.get(rawQuery)?.let { geohashAliases[rawQuery] = it }
+        }
+
+        val cachedNicknames = mutableMapOf<String, String>()
+        val candidateFingerprints = buildSet {
+            ContactIdentityResolver.fingerprintFromContactConversationId(rawQuery)?.let(::add)
+            if (ContactIdentityResolver.isNoiseKeyHex(rawQuery)) {
+                ContactIdentityResolver.bytesFromHex(rawQuery)
+                    ?.let(ContactIdentityResolver::fingerprintHex)
+                    ?.let(::add)
+            }
+            livePeers.firstOrNull()?.noisePublicKey
+                ?.let(ContactIdentityResolver::fingerprintHex)
+                ?.let(::add)
+            cachedNoiseKeys.values.forEach { add(ContactIdentityResolver.fingerprintHex(it)) }
+            favorites.forEach { add(ContactIdentityResolver.fingerprintHex(it.peerNoisePublicKey)) }
+        }
+        for (fp in candidateFingerprints) {
+            cachedFingerprintNickname(fp)?.let { cachedNicknames[fp.lowercase()] = it }
+        }
+
+        return ContactResolutionSnapshotFfi(
+            favorites = favBindings,
+            livePeers = livePeers,
+            cachedNoiseKeysByPeerId = cachedNoiseKeys,
+            accountDmPubkeysByAlias = accountAliases,
+            geohashPubkeysByAlias = geohashAliases,
+            cachedFingerprintNicknames = cachedNicknames
+        )
     }
 
     private fun cachedNoiseKey(peerID: String): ByteArray? {
@@ -178,13 +226,6 @@ object ContactDirectory {
         }
     }
 
-    private fun favoriteForMeshPeerID(peerID: String): FavoriteRelationship? =
-        try {
-            FavoritesPersistenceService.shared.getFavoriteStatus(peerID)
-        } catch (_: Exception) {
-            null
-        }
-
     private fun findFavoriteByFingerprint(fingerprint: String): FavoriteRelationship? =
         try {
             FavoritesPersistenceService.shared.getAllRelationships().firstOrNull {
@@ -193,45 +234,6 @@ object ContactDirectory {
         } catch (_: Exception) {
             null
         }
-
-    private fun findFavoriteByNostrHex(pubHex: String): FavoriteRelationship? =
-        try {
-            FavoritesPersistenceService.shared.getAllRelationships().firstOrNull {
-                it.peerNostrPublicKey
-                    ?.let { npub -> ContactIdentityResolver.nostrPubkeyHex(npub) }
-                    ?.equals(pubHex, ignoreCase = true) == true
-            }
-        } catch (_: Exception) {
-            null
-        }
-
-    private fun nostrPubkeyHexForAlias(alias: String): String? {
-        accountDmPubkeyProvider(alias)?.let { return it.lowercase() }
-        GeohashAliasRegistry.get(alias)?.let { return it.lowercase() }
-        val prefix = alias.removePrefix("nostr_").removePrefix("nostr:")
-        if (prefix.isBlank()) return null
-        return try {
-            FavoritesPersistenceService.shared.getAllRelationships()
-                .mapNotNull { it.peerNostrPublicKey?.let { npub -> ContactIdentityResolver.nostrPubkeyHex(npub) } }
-                .map { it.lowercase() }
-                .filter { it.startsWith(prefix, ignoreCase = true) }
-                .distinct()
-                .singleOrNull()
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun findLiveMeshPeerForFingerprint(fingerprint: String): String? {
-        val mesh = meshProvider?.invoke() ?: return null
-        return mesh.getPeerNicknames().keys.firstOrNull { peerID ->
-            val info = mesh.getPeerInfo(peerID)
-            val noiseKey = info?.noisePublicKey ?: cachedNoiseKey(peerID)
-            noiseKey != null &&
-                ContactIdentityResolver.fingerprintHex(noiseKey).equals(fingerprint, ignoreCase = true) &&
-                info?.isConnected == true
-        }
-    }
 
     private fun isMeshPeerConnected(peerID: String): Boolean =
         try {
