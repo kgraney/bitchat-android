@@ -30,7 +30,6 @@ class GossipArchiveRestoreCoordinator(
     private val peerManager: PeerManager,
     private val localSigningPublicKeyProvider: () -> ByteArray?,
     private val localNicknameProvider: () -> String,
-    private val verifyEd25519: (signature: ByteArray, data: ByteArray, publicKey: ByteArray) -> Boolean,
     private val authenticatedSigningKeyProvider: (noisePublicKey: ByteArray) -> ByteArray?,
     private val blockedFingerprintsProvider: () -> Set<String>,
     private val spamFilterCheck: ((BitchatMessage) -> Boolean)? = null,

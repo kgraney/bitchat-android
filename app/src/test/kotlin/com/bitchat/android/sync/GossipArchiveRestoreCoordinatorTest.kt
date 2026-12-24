@@ -10,13 +10,12 @@ import com.bitchat.android.protocol.SpecialRecipients
 import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.spam.SpamFilter
+import com.bitchat.core.cryptoEd25519DerivePublicKey
+import com.bitchat.core.cryptoEd25519Sign
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
-import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
-import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -299,7 +298,6 @@ class GossipArchiveRestoreCoordinatorTest {
                 peerManager = peerManager,
                 localSigningPublicKeyProvider = { localIdentity.signingPublicKey },
                 localNicknameProvider = { localIdentity.nickname },
-                verifyEd25519 = ::verifyEd25519,
                 authenticatedSigningKeyProvider = { null },
                 blockedFingerprintsProvider = { emptySet() },
                 clockMs = { nowMs.get() }
@@ -345,7 +343,6 @@ class GossipArchiveRestoreCoordinatorTest {
         peerManager = peerManager,
         localSigningPublicKeyProvider = { localIdentity.signingPublicKey },
         localNicknameProvider = { localIdentity.nickname },
-        verifyEd25519 = ::verifyEd25519,
         authenticatedSigningKeyProvider = authenticatedSigningKey,
         blockedFingerprintsProvider = { blockedFingerprints },
         spamFilterCheck = { false },
@@ -361,15 +358,15 @@ class GossipArchiveRestoreCoordinatorTest {
     private data class SyntheticIdentity(
         val nickname: String,
         val noisePublicKey: ByteArray,
-        val signingPrivateKey: Ed25519PrivateKeyParameters,
+        val signingPrivateKey: ByteArray,
         val signingPublicKey: ByteArray,
         val peerID: String
     )
 
     private fun syntheticIdentity(nickname: String, noiseSeed: Int, signingSeed: Int): SyntheticIdentity {
         val noiseKey = ByteArray(32) { (noiseSeed + it).toByte() }
-        val signingPriv = Ed25519PrivateKeyParameters(ByteArray(32) { (signingSeed + it).toByte() }, 0)
-        val signingPub = signingPriv.generatePublicKey().encoded
+        val signingPriv = ByteArray(32) { (signingSeed + it).toByte() }
+        val signingPub = cryptoEd25519DerivePublicKey(signingPriv)
         val peerID = NoisePeerIdentity.derivePeerID(noiseKey)!!
         return SyntheticIdentity(nickname, noiseKey, signingPriv, signingPub, peerID)
     }
@@ -404,24 +401,9 @@ class GossipArchiveRestoreCoordinatorTest {
             ttl = 7u
         )
 
-    private fun signPacket(packet: BitchatPacket, privateKey: Ed25519PrivateKeyParameters): BitchatPacket {
+    private fun signPacket(packet: BitchatPacket, privateKey: ByteArray): BitchatPacket {
         val canonical = packet.toBinaryDataForSigning()!!
-        val signer = Ed25519Signer()
-        signer.init(true, privateKey)
-        signer.update(canonical, 0, canonical.size)
-        return packet.copy(signature = signer.generateSignature())
-    }
-
-    private fun verifyEd25519(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
-        if (signature.size != 64 || publicKey.size != 32) return false
-        return try {
-            val verifier = Ed25519Signer()
-            verifier.init(false, Ed25519PublicKeyParameters(publicKey, 0))
-            verifier.update(data, 0, data.size)
-            verifier.verifySignature(signature)
-        } catch (_: Exception) {
-            false
-        }
+        return packet.copy(signature = cryptoEd25519Sign(privateKey, canonical))
     }
 
     private fun hex(s: String): ByteArray =

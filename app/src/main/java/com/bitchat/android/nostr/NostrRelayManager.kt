@@ -1848,28 +1848,6 @@ class NostrRelayManager internal constructor(
         return synchronized(relaysList) { relaysList.map { it.copy() } }
     }
     
-    /**
-     * Get event deduplication statistics
-     */
-    fun getDeduplicationStats(): DeduplicationStats {
-        val stats = admissionGate.dedupStats()
-        return DeduplicationStats(
-            capacity = stats.capacity.toInt(),
-            currentSize = stats.currentSize.toInt(),
-            totalChecks = stats.totalChecks.toLong(),
-            duplicateCount = stats.duplicateCount.toLong(),
-            evictionCount = stats.evictionCount.toLong(),
-            hitRate = stats.hitRate
-        )
-    }
-    
-    /**
-     * Clear the event deduplication cache (useful for testing or debugging)
-     */
-    fun clearDeduplicationCache() {
-        admissionGate.clearDedup()
-    }
-
     internal fun isRelayQuarantined(relayUrl: String): Boolean =
         admissionGate.isQuarantined(relayUrl, monotonicClockMs().coerceAtLeast(0L).toULong())
     

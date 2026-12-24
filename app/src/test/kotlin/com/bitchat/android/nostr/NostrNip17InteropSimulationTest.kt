@@ -233,7 +233,7 @@ class NostrNip17InteropSimulationTest {
         )
 
         // Damus client decrypts the standard NIP-17 reply and sees plain UTF-8 (no bitchat1: wrapper).
-        assertTrue(Nip44v2.isLikelyNip44v2Payload(replyWrap.content))
+        assertTrue(isLikelyNip44v2Payload(replyWrap.content))
         val damusOpened = NostrProtocol.decryptPrivateMessageDetailed(replyWrap, damusClient)
         assertNotNull(damusOpened)
         assertEquals(NostrProtocol.EnvelopeFormat.NIP44_V2, damusOpened!!.format)
@@ -360,7 +360,7 @@ class NostrNip17InteropSimulationTest {
         // Delivery ACK sent back to iOS peer must ALSO be NIP-44 v2!
         assertEquals(2, accountOutbound.size)
         val iosAckEvent = accountOutbound[1].first
-        assertTrue(Nip44v2.isLikelyNip44v2Payload(iosAckEvent.content))
+        assertTrue(isLikelyNip44v2Payload(iosAckEvent.content))
         val openedAck = NostrProtocol.decryptPrivateMessageDetailed(iosAckEvent, iosPeer)
         assertNotNull(openedAck)
         assertEquals(NostrProtocol.EnvelopeFormat.NIP44_V2, openedAck!!.format)
@@ -976,4 +976,11 @@ class NostrNip17InteropSimulationTest {
             FavoritesPersistenceService.resetForTesting()
         }
     }
+
+    private fun isLikelyNip44v2Payload(ciphertext: String): Boolean =
+        !ciphertext.startsWith("v2:") &&
+            !ciphertext.startsWith("#") &&
+            ciphertext.length in 132..87_472 &&
+            ciphertext[0] == 'A' &&
+            ciphertext[1] in 'g'..'v'
 }

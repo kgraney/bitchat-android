@@ -61,7 +61,7 @@ class GeohashMessageHandler(
     }
 
     // Thread-safe LRU event deduplication backed by bitchat-core.
-    private val eventDeduplicator = NostrEventDeduplicator(2000)
+    private val eventDeduplicator = com.bitchat.core.NostrEventDeduplicator(2000u)
 
     private fun dedupe(id: String): Boolean = eventDeduplicator.isDuplicate(id)
 

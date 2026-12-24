@@ -24,9 +24,13 @@ dependencies {
     api(libs.javax.inject)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.process)
-    implementation(libs.bundles.cryptography)
     implementation(libs.gson)
     implementation(libs.androidx.security.crypto)
+    constraints {
+        implementation(libs.google.tink.android) {
+            because("Keep androidx.security:security-crypto's transitive Tink upgraded to 1.23.0")
+        }
+    }
 
     testImplementation(libs.jna)
     testImplementation(libs.bundles.testing)

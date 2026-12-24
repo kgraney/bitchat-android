@@ -1,5 +1,7 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.nostrNip44ConversationKey
+import com.bitchat.core.nostrNip44Encrypt
 import com.google.gson.Gson
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -51,7 +53,7 @@ class NostrProtocolTest {
         )
 
         assertFalse(giftWrap.content.startsWith("v2:"))
-        assertTrue(Nip44v2.isLikelyNip44v2Payload(giftWrap.content))
+        assertTrue(isLikelyNip44v2Payload(giftWrap.content))
         assertTrue(NostrProtocol.isGiftWrapAddressed(giftWrap, bob.publicKeyHex))
         assertFalse(NostrProtocol.isGiftWrapAddressed(giftWrap, alice.publicKeyHex))
 
@@ -88,7 +90,7 @@ class NostrProtocolTest {
             format = NostrProtocol.EnvelopeFormat.NIP44_V2
         ).single()
 
-        assertTrue(Nip44v2.isLikelyNip44v2Payload(wrap.content))
+        assertTrue(isLikelyNip44v2Payload(wrap.content))
         val detailed = NostrProtocol.decryptPrivateMessageDetailed(wrap, bob)
         assertNotNull(detailed)
         assertEquals("bitchat1:payload", detailed!!.content)
@@ -198,13 +200,13 @@ class NostrProtocolTest {
             content = legacySealContent
         ).sign(sender.privateKeyHex)
         val (wrapPriv, wrapPub) = NostrCrypto.generateKeyPair()
-        val convKey = Nip44v2.conversationKey(wrapPriv, recipient.publicKeyHex)
+        val convKey = nostrNip44ConversationKey(wrapPriv.hexToByteArray(), recipient.publicKeyHex.hexToByteArray())
         val mixedWrap = NostrEvent(
             pubkey = wrapPub,
             createdAt = NostrCrypto.randomizeTimestampUpToPast(),
             kind = NostrKind.GIFT_WRAP,
             tags = listOf(listOf("p", recipient.publicKeyHex)),
-            content = Nip44v2.encrypt(gson.toJson(legacySeal), convKey)
+            content = nostrNip44Encrypt(gson.toJson(legacySeal), convKey)
         ).sign(wrapPriv)
         assertNull(NostrProtocol.decryptPrivateMessageDetailed(mixedWrap, recipient))
 
@@ -403,27 +405,40 @@ class NostrProtocolTest {
         sealTags: List<List<String>> = emptyList(),
         corruptSealSig: Boolean = false
     ): NostrEvent {
-        val sealConv = Nip44v2.conversationKey(sender.privateKeyHex, recipient.publicKeyHex)
+        val sealConv = nostrNip44ConversationKey(
+            sender.privateKeyHex.hexToByteArray(),
+            recipient.publicKeyHex.hexToByteArray()
+        )
         var seal = NostrEvent(
             pubkey = sender.publicKeyHex,
             createdAt = NostrCrypto.randomizeTimestampUpToPast(),
             kind = NostrKind.SEAL,
             tags = sealTags,
-            content = Nip44v2.encrypt(gson.toJson(rumor), sealConv)
+            content = nostrNip44Encrypt(gson.toJson(rumor), sealConv)
         ).sign(sender.privateKeyHex)
         if (corruptSealSig) {
             seal = seal.copy(sig = "0".repeat(128))
         }
         val (wrapPriv, wrapPub) = NostrCrypto.generateKeyPair()
-        val wrapConv = Nip44v2.conversationKey(wrapPriv, recipient.publicKeyHex)
+        val wrapConv = nostrNip44ConversationKey(
+            wrapPriv.hexToByteArray(),
+            recipient.publicKeyHex.hexToByteArray()
+        )
         return NostrEvent(
             pubkey = wrapPub,
             createdAt = NostrCrypto.randomizeTimestampUpToPast(),
             kind = NostrKind.GIFT_WRAP,
             tags = listOf(listOf("p", recipient.publicKeyHex)),
-            content = Nip44v2.encrypt(gson.toJson(seal), wrapConv)
+            content = nostrNip44Encrypt(gson.toJson(seal), wrapConv)
         ).sign(wrapPriv)
     }
+
+    private fun isLikelyNip44v2Payload(ciphertext: String): Boolean =
+        !ciphertext.startsWith("v2:") &&
+            !ciphertext.startsWith("#") &&
+            ciphertext.length in 132..87_472 &&
+            ciphertext[0] == 'A' &&
+            ciphertext[1] in 'g'..'v'
 
     private fun assertTimestampWithinIosLookback(
         envelope: String,

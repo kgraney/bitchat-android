@@ -195,17 +195,11 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.compose)
     
-    // Cryptography
-    implementation(libs.bundles.cryptography)
-    
     // JSON
     implementation(libs.gson)
     
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
-    
-    // Bluetooth
-    implementation(libs.nordic.ble)
 
     // WebSocket
     implementation(libs.okhttp)
@@ -224,9 +218,6 @@ dependencies {
 
     // Google Play Services Location
     implementation(libs.gms.location)
-
-    // Security preferences
-    implementation(libs.androidx.security.crypto)
     
     // EXIF orientation handling for images
     implementation(libs.androidx.exifinterface)

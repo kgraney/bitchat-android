@@ -249,7 +249,6 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                         }
                     }
                 },
-                verifyEd25519 = encryptionService::verifyEd25519Signature,
                 authenticatedSigningKeyProvider = authenticatedPeerState::persistedSigningKeyFor,
                 blockedFingerprintsProvider = {
                     com.bitchat.android.sync.GossipArchiveRestoreCoordinator

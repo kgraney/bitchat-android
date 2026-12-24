@@ -108,11 +108,6 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 
-    // Cryptography & secure preferences (aligned with :core:mesh)
-    implementation(libs.bundles.cryptography)
-    implementation(libs.gson)
-    implementation(libs.androidx.security.crypto)
-
     // Testing
     testImplementation(libs.jna)
     testImplementation(libs.bundles.testing)

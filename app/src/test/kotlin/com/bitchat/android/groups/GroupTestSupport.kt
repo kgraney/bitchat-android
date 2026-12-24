@@ -6,14 +6,14 @@ import com.bitchat.android.nostr.NostrCrypto
 import com.bitchat.android.nostr.NostrIdentity
 import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import com.bitchat.core.cryptoEd25519DerivePublicKey
+import com.bitchat.core.cryptoEd25519Sign
 import kotlinx.coroutines.test.TestScope
-import org.bouncycastle.crypto.signers.Ed25519Signer
 
 /** Synthetic person with keys derived from a small number, the same way as in the iOS vectors. */
 internal class TestPerson(val number: Int) {
-    private val privateKey = Ed25519PrivateKeyParameters(ByteArray(32) { number.toByte() }, 0)
-    val signingKey: ByteArray = privateKey.generatePublicKey().encoded
+    private val signingSeed = ByteArray(32) { number.toByte() }
+    val signingKey: ByteArray = cryptoEd25519DerivePublicKey(signingSeed)
     val fingerprint: String = sha256(ByteArray(32) { (number + 0x80).toByte() }).hexEncodedString()
     val nickname = "member-$number"
     val nostr: NostrIdentity = ByteArray(32) { (number + 0x10).toByte() }.hexEncodedString().let {
@@ -24,11 +24,7 @@ internal class TestPerson(val number: Int) {
         fingerprint, signingKey, nickname, nostr.publicKeyHex.takeIf { withRoute }
     )
 
-    fun sign(data: ByteArray): ByteArray = Ed25519Signer().run {
-        init(true, privateKey)
-        update(data, 0, data.size)
-        generateSignature()
-    }
+    fun sign(data: ByteArray): ByteArray = cryptoEd25519Sign(signingSeed, data)
 }
 
 internal fun iosVector(name: String): ByteArray = requireNotNull(
