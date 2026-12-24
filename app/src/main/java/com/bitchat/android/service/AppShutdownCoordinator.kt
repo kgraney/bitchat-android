@@ -131,9 +131,13 @@ class AppShutdownCoordinator internal constructor(
         }
         scope.launch {
             try {
-                val intent = android.content.Intent(com.bitchat.android.util.AppConstants.UI.ACTION_FORCE_FINISH)
-                    .setPackage(app.packageName)
-                app.sendBroadcast(intent, com.bitchat.android.util.AppConstants.UI.PERMISSION_FORCE_FINISH)
+                val intent = android.content.Intent(
+                    com.bitchat.android.util.AppConstants.UI.actionForceFinish(app.packageName)
+                ).setPackage(app.packageName)
+                app.sendBroadcast(
+                    intent,
+                    com.bitchat.android.util.AppConstants.UI.permissionForceFinish(app.packageName)
+                )
             } catch (_: Exception) { }
 
             // Schedule an immediate archive flush before tearing down transports so recent <60s

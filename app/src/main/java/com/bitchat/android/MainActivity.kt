@@ -118,7 +118,7 @@ class MainActivity : OrientationAwareActivity() {
 
     private val forceFinishReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AppConstants.UI.ACTION_FORCE_FINISH) {
+            if (intent.action == AppConstants.UI.actionForceFinish(context.packageName)) {
                 Log.i(TAG, "Received force finish broadcast, closing UI")
                 finishAffinity()
             }
@@ -131,12 +131,13 @@ class MainActivity : OrientationAwareActivity() {
             setRecentsScreenshotEnabled(false)
         }
 
-        val filter = IntentFilter(AppConstants.UI.ACTION_FORCE_FINISH)
+        val filter = IntentFilter(AppConstants.UI.actionForceFinish(packageName))
+        val forceFinishPermission = AppConstants.UI.permissionForceFinish(packageName)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(
                 forceFinishReceiver,
                 filter,
-                AppConstants.UI.PERMISSION_FORCE_FINISH,
+                forceFinishPermission,
                 null,
                 Context.RECEIVER_NOT_EXPORTED
             )
@@ -145,7 +146,7 @@ class MainActivity : OrientationAwareActivity() {
             registerReceiver(
                 forceFinishReceiver,
                 filter,
-                AppConstants.UI.PERMISSION_FORCE_FINISH,
+                forceFinishPermission,
                 null
             )
         }

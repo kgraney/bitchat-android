@@ -2,6 +2,7 @@ package com.bitchat.android.service
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationManagerCompat
 import com.bitchat.android.identity.SecureIdentityStateManager
@@ -36,6 +37,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
@@ -99,7 +102,7 @@ class AppShutdownCoordinatorTest {
     @Test
     fun `quit flushes conversations, stops services, and kills process`() = runTest {
         val app = mock<Application>()
-        whenever(app.packageName).thenReturn("com.bitchat.droid")
+        whenever(app.packageName).thenReturn("com.bitchat.droid.core")
         val mesh = mock<MeshService>()
         val notifications = mock<NotificationManagerCompat>()
         var stoppedFg = 0
@@ -139,6 +142,13 @@ class AppShutdownCoordinatorTest {
         assertEquals(1, killed)
         assertEquals(0, restarted)
         verify(mesh, times(1)).stopServices()
+        val intentCaptor = argumentCaptor<Intent>()
+        verify(app, times(1)).sendBroadcast(
+            intentCaptor.capture(),
+            eq("com.bitchat.droid.core.permission.FORCE_FINISH")
+        )
+        assertEquals("com.bitchat.droid.core.ACTION_FORCE_FINISH", intentCaptor.firstValue.action)
+        assertEquals("com.bitchat.droid.core", intentCaptor.firstValue.`package`)
     }
 
     @Test

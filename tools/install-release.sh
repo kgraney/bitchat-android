@@ -11,7 +11,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-APP_ID="com.bitchat.droid"
+APP_ID="com.bitchat.droid.core"
 MAIN_ACTIVITY="com.bitchat.android.MainActivity"
 
 SERIAL="${ANDROID_SERIAL:-}"
@@ -40,7 +40,7 @@ Options:
   --no-build            Skip ./gradlew :app:assembleRelease and reuse existing
                         unsigned release APK
   --build-only          Build, sign, and verify the APK without running adb
-  --fresh               Uninstall existing com.bitchat.droid before installing
+  --fresh               Uninstall existing com.bitchat.droid.core before installing
                         (WARNING: clears local app data on the target device)
   --launch              Launch BitChat after installation
   --keystore <path>     Sign with a custom keystore instead of ~/.android/debug.keystore
@@ -335,7 +335,13 @@ fi
 
 "$APKSIGNER" "${SIGN_ARGS[@]}" "$APK_TO_SIGN"
 "$APKSIGNER" verify "$SIGNED_APK" >/dev/null
-echo "==> Signed & verified: $SIGNED_APK"
+if AAPT2="$(find_build_tool aapt2 "$SDK_ROOT" "$PINNED_BUILD_TOOLS" 2>/dev/null || true)" && [[ -n "$AAPT2" ]]; then
+  detected_app_id="$("$AAPT2" dump packagename "$SIGNED_APK" 2>/dev/null | tr -d '\r\n' || true)"
+  if [[ -n "$detected_app_id" ]]; then
+    APP_ID="$detected_app_id"
+  fi
+fi
+echo "==> Signed & verified ($APP_ID): $SIGNED_APK"
 
 if [[ "$BUILD_ONLY" == true ]]; then
   exit 0

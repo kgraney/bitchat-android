@@ -14,6 +14,13 @@ val releaseUiTests = providers.gradleProperty("releaseUiTests").orNull == "true"
 val composerUiTests = providers.gradleProperty("composerUiTests").orNull == "true"
 require(!(releaseUiTests && composerUiTests)) { "Select one UI test configuration" }
 
+val configuredApplicationId = providers
+    .gradleProperty("bitchatApplicationId")
+    .orNull
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: if (composerUiTests) "com.bitchat.droid" else "com.bitchat.droid.core"
+
 val githubReleaseCertSha256 = providers
     .environmentVariable("BITCHAT_GITHUB_RELEASE_CERT_SHA256")
     .orElse(providers.gradleProperty("BITCHAT_GITHUB_RELEASE_CERT_SHA256"))
@@ -36,7 +43,7 @@ android {
     if (releaseUiTests) testBuildType = "release"
 
     defaultConfig {
-        applicationId = "com.bitchat.droid"
+        applicationId = configuredApplicationId
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 42

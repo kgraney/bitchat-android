@@ -6,7 +6,7 @@
     <string name="cashu_redeem_wallet">Redeem in wallet</string>
     <string name="cashu_redeem_web">Redeem on web</string>
     <string name="cashu_ticket_label">ecash</string>
-    <string name="app_name" translatable="false">bitchat</string>
+    <string name="app_name" translatable="false">bitchat Core</string>
     <string name="nickname_hint">Nickname</string>
     <string name="channel_password_hint">Password</string>
     <string name="send_message">Send</string>
