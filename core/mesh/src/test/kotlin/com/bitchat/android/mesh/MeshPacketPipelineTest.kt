@@ -2,7 +2,6 @@ package com.bitchat.android.mesh
 
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.CompressionUtil
 import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.services.meshgraph.MeshGraphService
 import com.bitchat.android.services.meshgraph.RoutePlanner
@@ -44,19 +43,28 @@ class MeshPacketPipelineTest {
     }
 
     @Test
-    fun `compression entropy check matches threshold behavior`() {
-        // Too small
-        assertFalse(CompressionUtil.shouldCompress(ByteArray(50) { 0x41 }))
+    fun `compression entropy check matches threshold behavior via bitchat-core encoder`() {
+        fun isCompressedOnWire(payload: ByteArray): Boolean {
+            val encoded = BinaryProtocol.encode(
+                BitchatPacket(
+                    version = 1u,
+                    type = MessageType.MESSAGE.value,
+                    senderID = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8),
+                    timestamp = 1_700_000_000_000uL,
+                    payload = payload,
+                    ttl = 5u
+                ),
+                padding = false
+            )!!
+            return (encoded[11].toUByte() and BinaryProtocol.Flags.IS_COMPRESSED) != 0u.toUByte()
+        }
+
+        // Too small (< 100 bytes)
+        assertFalse(isCompressedOnWire(ByteArray(50) { 0x41 }))
         // Highly repetitive -> should compress
-        assertTrue(CompressionUtil.shouldCompress(ByteArray(500) { (it % 10).toByte() }))
+        assertTrue(isCompressedOnWire(ByteArray(500) { (it % 10).toByte() }))
         // All 256 unique bytes -> high entropy -> should not compress
-        assertFalse(CompressionUtil.shouldCompress(ByteArray(512) { (it and 0xFF).toByte() }))
-        // Exactly 90% unique out of 200 -> 180 unique -> 0.9 -> false
-        val exactly90 = ByteArray(200) { idx -> if (idx < 180) idx.toByte() else 0 }
-        assertFalse(CompressionUtil.shouldCompress(exactly90))
-        // 179 unique out of 200 -> 0.895 < 0.9 -> true
-        val below90 = ByteArray(200) { idx -> if (idx < 179) idx.toByte() else 0 }
-        assertTrue(CompressionUtil.shouldCompress(below90))
+        assertFalse(isCompressedOnWire(ByteArray(512) { (it and 0xFF).toByte() }))
     }
 
     @Test

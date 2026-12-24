@@ -1,7 +1,6 @@
 package com.bitchat.android.contracts
 
 import com.bitchat.android.protocol.BinaryProtocol
-import com.bitchat.android.protocol.CompressionUtil
 import com.bitchat.android.protocol.MessageType
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -60,32 +59,18 @@ class PacketPayloadLimitsWireContractTest {
     }
 
     @Test
-    fun `file transfer past the 32 to 1 media bound is rejected before inflating`() {
+    fun `file transfer past the 32 to 1 media bound is rejected`() {
         // Byte-identical to MESSAGE_131073 except the type byte (0x22): 131,073
         // bytes from 143 deflate bytes, past the media cap but below raw DEFLATE's
-        // hard ceiling. The media rule must reject it before allocation.
-        var calls = 0
-        val packet = BinaryProtocol.decodeForTesting(hex(FILE_TRANSFER_131073)) { data, size ->
-            calls += 1
-            CompressionUtil.decompress(data, size)
-        }
-
-        assertNull(packet)
-        assertEquals(0, calls)
+        // hard ceiling. The production Rust decoder must reject it before inflation.
+        assertNull(BinaryProtocol.decode(hex(FILE_TRANSFER_131073)))
     }
 
     @Test
-    fun `non-media declaration beyond 1032 to 1 is rejected before inflating`() {
+    fun `non-media declaration beyond 1032 to 1 is rejected`() {
         // Two deflate bytes (an empty final fixed-Huffman block) declaring 2,065 bytes:
-        // one past 2 x 1032. No stream can produce that, so the decoder must not try.
-        var calls = 0
-        val packet = BinaryProtocol.decodeForTesting(hex(MESSAGE_RATIO_2065)) { data, size ->
-            calls += 1
-            CompressionUtil.decompress(data, size)
-        }
-
-        assertNull(packet)
-        assertEquals(0, calls)
+        // one past 2 x 1032. No stream can produce that, so the production decoder rejects it.
+        assertNull(BinaryProtocol.decode(hex(MESSAGE_RATIO_2065)))
     }
 
     private fun hex(value: String): ByteArray =

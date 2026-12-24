@@ -1,15 +1,11 @@
 package com.bitchat.android.ui
 
 import com.bitchat.android.geohash.ChannelID
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
-import java.security.MessageDigest
-import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 import com.bitchat.android.model.BitchatMessage
-import java.util.*
+import com.bitchat.android.noise.NoiseChannelEncryption
 import com.bitchat.android.services.DataManager
+import kotlinx.coroutines.CoroutineScope
+import java.util.*
 
 /**
  * Handles channel management including creation, joining, leaving, and encryption
@@ -22,11 +18,8 @@ class ChannelManager(
     private val onSwitchToMeshLocation: () -> Unit = {}
 ) {
     
-    // Channel encryption and security
-    private val channelKeys = mutableMapOf<String, SecretKeySpec>()
-    private val channelPasswords = mutableMapOf<String, String>()
-    private val channelKeyCommitments = mutableMapOf<String, String>()
-    private val retentionEnabledChannels = mutableSetOf<String>()
+    // Channel encryption and security backed by bitchat-core ChannelEncryptionStore
+    private val channelEncryption = NoiseChannelEncryption()
     
     // MARK: - Channel Lifecycle
     
@@ -35,7 +28,7 @@ class ChannelManager(
         
         // Check if already joined
         if (state.getJoinedChannelsValue().contains(channelTag)) {
-            if (state.getPasswordProtectedChannelsValue().contains(channelTag) && !channelKeys.containsKey(channelTag)) {
+            if (state.getPasswordProtectedChannelsValue().contains(channelTag) && !channelEncryption.hasChannelKey(channelTag)) {
                 // Need password verification
                 if (password != null) {
                     return refuseUnverifiablePassword(channelTag)
@@ -50,7 +43,7 @@ class ChannelManager(
         }
         
         // If password protected and no key yet
-        if (state.getPasswordProtectedChannelsValue().contains(channelTag) && !channelKeys.containsKey(channelTag)) {
+        if (state.getPasswordProtectedChannelsValue().contains(channelTag) && !channelEncryption.hasChannelKey(channelTag)) {
             if (dataManager.isChannelCreator(channelTag, myPeerID)) {
                 // Channel creator bypass
             } else if (password != null) {
@@ -100,8 +93,7 @@ class ChannelManager(
         // Cleanup
         messageManager.removeChannelMessages(channel)
         dataManager.removeChannelMembers(channel)
-        channelKeys.remove(channel)
-        channelPasswords.remove(channel)
+        channelEncryption.removeChannelPassword(channel)
         dataManager.removeChannelCreator(channel)
         
         saveChannelData()
@@ -136,42 +128,11 @@ class ChannelManager(
         return false
     }
     
-    private fun deriveChannelKey(password: String, channelName: String): SecretKeySpec {
-        // PBKDF2 key derivation (same as iOS version)
-        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val spec = javax.crypto.spec.PBEKeySpec(
-            password.toCharArray(),
-            channelName.toByteArray(),
-            100000, // 100,000 iterations (same as iOS)
-            256 // 256-bit key
-        )
-        val secretKey = factory.generateSecret(spec)
-        return SecretKeySpec(secretKey.encoded, "AES")
-    }
-    
     fun decryptChannelMessage(encryptedContent: ByteArray, channel: String): String? {
-        return decryptChannelMessage(encryptedContent, channel, null)
-    }
-    
-    private fun decryptChannelMessage(encryptedContent: ByteArray, channel: String, testKey: SecretKeySpec?): String? {
-        val key = testKey ?: channelKeys[channel] ?: return null
-        
-        try {
-            if (encryptedContent.size < 16) return null // 12 bytes IV + minimum ciphertext
-            
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            val iv = encryptedContent.sliceArray(0..11)
-            val ciphertext = encryptedContent.sliceArray(12 until encryptedContent.size)
-            
-            val gcmSpec = GCMParameterSpec(128, iv)
-            cipher.init(Cipher.DECRYPT_MODE, key, gcmSpec)
-            
-            val decryptedData = cipher.doFinal(ciphertext)
-            return String(decryptedData, Charsets.UTF_8)
-            
-        } catch (e: Exception) {
-            return null
-        }
+        if (!channelEncryption.hasChannelKey(channel)) return null
+        return runCatching {
+            channelEncryption.decryptChannelMessage(encryptedContent, channel)
+        }.getOrNull()
     }
     
     /**
@@ -220,7 +181,7 @@ class ChannelManager(
     }
     
     fun getChannelPassword(channel: String): String? {
-        return channelPasswords[channel]
+        return channelEncryption.getChannelPassword(channel)
     }
     
     fun isChannelCreator(channel: String, peerID: String): Boolean {
@@ -249,10 +210,7 @@ class ChannelManager(
     }
 
     fun setChannelPassword(channel: String, password: String) {
-
-        channelPasswords[channel] = password
-
-        channelKeys[channel] = deriveChannelKey(password, channel)
+        channelEncryption.setChannelPassword(password = password, channel = channel)
 
         state.setPasswordProtectedChannels(
             state.getPasswordProtectedChannelsValue().toMutableSet().apply { add(channel) }
@@ -273,9 +231,6 @@ class ChannelManager(
         state.setShowPasswordPrompt(false)
         state.setPasswordPromptChannel(null)
         
-        channelKeys.clear()
-        channelPasswords.clear()
-        channelKeyCommitments.clear()
-        retentionEnabledChannels.clear()
+        channelEncryption.clear()
     }
 }

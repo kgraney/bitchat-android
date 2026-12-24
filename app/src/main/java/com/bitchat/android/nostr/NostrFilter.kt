@@ -3,8 +3,8 @@ package com.bitchat.android.nostr
 import com.bitchat.core.NostrFilterRecord
 import com.bitchat.core.NostrFilterTagEntry
 import com.bitchat.core.nostrFilterMatches
+import com.bitchat.core.nostrFilterToJson
 import com.google.gson.*
-import com.google.gson.annotations.SerializedName
 import java.lang.reflect.Type
 
 /**
@@ -175,26 +175,11 @@ data class NostrFilter(
     }
     
     /**
-     * Custom JSON serializer to handle tag filters properly
+     * Custom JSON serializer delegating NIP-01 filter encoding to `bitchat-core`.
      */
     class FilterSerializer : JsonSerializer<NostrFilter> {
         override fun serialize(src: NostrFilter, typeOfSrc: Type, context: JsonSerializationContext): JsonElement {
-            val jsonObject = JsonObject()
-            
-            // Standard fields
-            src.ids?.let { jsonObject.add("ids", context.serialize(it)) }
-            src.authors?.let { jsonObject.add("authors", context.serialize(it)) }
-            src.kinds?.let { jsonObject.add("kinds", context.serialize(it)) }
-            src.since?.let { jsonObject.addProperty("since", it) }
-            src.until?.let { jsonObject.addProperty("until", it) }
-            src.limit?.let { jsonObject.addProperty("limit", it) }
-            
-            // Tag filters with # prefix
-            src.tagFilters?.forEach { (tag, values) ->
-                jsonObject.add("#$tag", context.serialize(values))
-            }
-            
-            return jsonObject
+            return JsonParser.parseString(nostrFilterToJson(src.toCore()))
         }
     }
     

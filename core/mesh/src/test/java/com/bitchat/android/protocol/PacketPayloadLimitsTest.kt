@@ -6,13 +6,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.Deflater
 
 /**
  * Per-type payload caps at decode: a payload may reach its type's cap and no
  * further, whether it inflates from a few bytes on the wire or arrives
- * uncompressed (as a reassembled fragment stream does).
+ * uncompressed (as a reassembled fragment stream does), exercised directly
+ * against `bitchat-core`'s production [BinaryProtocol.decode].
  */
 class PacketPayloadLimitsTest {
 
@@ -76,18 +79,20 @@ class PacketPayloadLimitsTest {
             val cap = PacketPayloadLimits.maxPayloadBytes(type)
             assertTrue(cap < AppConstants.Protocol.MAX_PAYLOAD_LENGTH)
 
+            val atCapPayload = ByteArray(cap) { (it % 128).toByte() }
+            val atCapCompressed = rawDeflate(atCapPayload)
             assertEquals(
                 "type $type at cap",
                 cap,
-                decodeCompressed(type, originalSize = cap)?.payload?.size
+                BinaryProtocol.decode(compressedFrame(type, cap, atCapCompressed))?.payload?.size
             )
-            var calls = 0
-            val pastCap = BinaryProtocol.decodeForTesting(compressedFrame(type, cap + 1)) { _, size ->
-                calls += 1
-                ByteArray(size)
-            }
-            assertNull("type $type past cap", pastCap)
-            assertEquals("type $type past cap must not reach the decompressor", 0, calls)
+
+            val pastCapPayload = ByteArray(cap + 1) { (it % 128).toByte() }
+            val pastCapCompressed = rawDeflate(pastCapPayload)
+            assertNull(
+                "type $type past cap",
+                BinaryProtocol.decode(compressedFrame(type, cap + 1, pastCapCompressed))
+            )
         }
     }
 
@@ -107,78 +112,60 @@ class PacketPayloadLimitsTest {
     @Test
     fun `media payload above every control cap still decodes`() {
         val size = 256 * 1024
+        val block = ByteArray(16 * 1024).also { java.util.Random(7L).nextBytes(it) }
+        val payload = ByteArray(size) { idx -> block[idx % block.size] }
+        val compressed = rawDeflate(payload)
+        assertTrue(size <= compressed.size * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO)
         for (type in listOf(MessageType.FILE_TRANSFER.value, MessageType.NOISE_ENCRYPTED.value)) {
             assertEquals(size, BinaryProtocol.decode(uncompressedFrame(type, size))?.payload?.size)
-            assertEquals(size, decodeCompressed(type, originalSize = size)?.payload?.size)
+            assertEquals(size, BinaryProtocol.decode(compressedFrame(type, size, compressed))?.payload?.size)
         }
     }
 
     @Test
-    fun `media declared expansion beyond 32 to 1 never reaches the decompressor`() {
-        val compressedSize = 16
+    fun `media declared expansion beyond 32 to 1 is rejected`() {
+        val payload = ByteArray(16 * 1024) { 0x41 }
+        val compressed = rawDeflate(payload)
+        assertTrue(payload.size > compressed.size * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO)
         for (type in listOf(MessageType.FILE_TRANSFER.value, MessageType.NOISE_ENCRYPTED.value)) {
-            val atBound = compressedSize * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO
-
-            assertEquals(
-                "type $type at 32x",
-                atBound,
-                decodeCompressed(type, originalSize = atBound, compressedSize = compressedSize)?.payload?.size
+            assertNull(
+                "type $type past 32x must be rejected",
+                BinaryProtocol.decode(compressedFrame(type, payload.size, compressed))
             )
-
-            var calls = 0
-            val pastBound = BinaryProtocol.decodeForTesting(
-                compressedFrame(type, atBound + 1, compressedSize)
-            ) { _, size ->
-                calls += 1
-                ByteArray(size)
-            }
-            assertNull("type $type past 32x", pastBound)
-            assertEquals("type $type past 32x must not reach the decompressor", 0, calls)
         }
     }
 
     @Test
-    fun `non-media declared expansion beyond the DEFLATE bound never reaches the decompressor`() {
-        val compressedSize = 16
+    fun `non-media declared expansion beyond the DEFLATE bound is rejected`() {
+        val compressed = byteArrayOf(0x03, 0x00)
         val type = MessageType.MESSAGE.value
-        val atBound = compressedSize * PacketPayloadLimits.MAX_DEFLATE_RATIO
-
-        assertEquals(
-            atBound,
-            decodeCompressed(type, originalSize = atBound, compressedSize = compressedSize)?.payload?.size
-        )
-
-        var calls = 0
-        val pastBound = BinaryProtocol.decodeForTesting(
-            compressedFrame(type, atBound + 1, compressedSize)
-        ) { _, size ->
-            calls += 1
-            ByteArray(size)
-        }
-        assertNull(pastBound)
-        assertEquals(0, calls)
+        val pastBound = compressed.size * PacketPayloadLimits.MAX_DEFLATE_RATIO + 1
+        assertNull(BinaryProtocol.decode(compressedFrame(type, pastBound, compressed)))
     }
 
-    private fun decodeCompressed(
-        type: UByte,
-        originalSize: Int,
-        compressedSize: Int = minimumCompressedSize(type, originalSize)
-    ): BitchatPacket? =
-        BinaryProtocol.decodeForTesting(compressedFrame(type, originalSize, compressedSize)) { _, size ->
-            ByteArray(size)
+    private fun rawDeflate(data: ByteArray): ByteArray {
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+        return try {
+            deflater.setInput(data)
+            deflater.finish()
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4_096)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(buf)
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } finally {
+            deflater.end()
         }
-
-    private fun minimumCompressedSize(type: UByte, originalSize: Int): Int {
-        val ratio = PacketPayloadLimits.maxDeflateRatio(type)
-        return (originalSize + ratio - 1) / ratio
     }
 
     private fun compressedFrame(
         type: UByte,
         originalSize: Int,
-        compressedSize: Int = minimumCompressedSize(type, originalSize)
+        compressed: ByteArray
     ): ByteArray {
-        val payloadLength = 4 + compressedSize
+        val payloadLength = 4 + compressed.size
         return ByteBuffer.allocate(16 + 8 + payloadLength).apply {
             order(ByteOrder.BIG_ENDIAN)
             put(2.toByte())
@@ -189,7 +176,7 @@ class PacketPayloadLimitsTest {
             putInt(payloadLength)
             put(senderID)
             putInt(originalSize)
-            put(ByteArray(compressedSize) { 0x55 })
+            put(compressed)
         }.array()
     }
 

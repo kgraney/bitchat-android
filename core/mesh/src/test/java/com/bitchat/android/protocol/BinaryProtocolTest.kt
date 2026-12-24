@@ -300,9 +300,8 @@ class BinaryProtocolTest {
         // 128 distinct byte values pass the entropy probe, while their repeating
         // order compresses to less than a 32:1 expansion.
         val payload = ByteArray(4096) { (it % 128).toByte() }
-        val compressed = CompressionUtil.compress(payload)
-        assertNotNull(compressed)
-        assertTrue(payload.size <= compressed!!.size * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO)
+        val compressed = rawDeflate(payload)
+        assertTrue(payload.size <= compressed.size * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO)
 
         val packet = makePacket(
             version = 2u,
@@ -1092,29 +1091,29 @@ class BinaryProtocolTest {
     }
 
     @Test
-    fun `v2 expanded payload at exact maximum passes bound without allocating output`() {
+    fun `v2 expanded payload at exact maximum decodes cleanly`() {
         val max = com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
+        // 512 KiB incompressible prefix + zero tail compresses to ~522 KiB (~20:1, well inside 32:1 and << 10 MiB max).
+        val payload = ByteArray(max)
+        val prefix = ByteArray(512 * 1024).also { java.util.Random(42L).nextBytes(it) }
+        System.arraycopy(prefix, 0, payload, 0, prefix.size)
+        val compressed = rawDeflate(payload)
+        assertTrue(payload.size.toLong() <= compressed.size.toLong() * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO)
+        assertTrue(compressed.size + 4 <= max)
         val raw = compressedPacket(
             version = 2u,
             originalSize = max,
-            // Enough deflate bytes that the declared size stays within the media type's 32:1 bound.
-            compressedData = ByteArray(max / PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO + 1) { it.toByte() },
+            compressedData = compressed,
             type = MessageType.FILE_TRANSFER.value
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, requestedSize ->
-            calls += 1
-            assertEquals(max, requestedSize)
-            null // Prove the boundary reached this seam without allocating a 10 MiB result.
-        }
-
-        assertNull("The test decompressor deliberately returns no payload", result)
-        assertEquals(1, calls)
+        val result = BinaryProtocol.decode(raw)
+        assertNotNull("Payload at exact maximum must decode", result)
+        assertEquals(max, result!!.payload.size)
     }
 
     @Test
-    fun `v2 expanded payload above maximum never reaches decompressor`() {
+    fun `v2 expanded payload above maximum is rejected`() {
         val max = com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
         val raw = compressedPacket(
             version = 2u,
@@ -1122,99 +1121,56 @@ class BinaryProtocolTest {
             compressedData = ByteArray(max / PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO + 1) { it.toByte() },
             type = MessageType.FILE_TRANSFER.value
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, _ ->
-            calls += 1
-            byteArrayOf(0x42)
-        }
-
-        assertNull("An oversized expansion must be rejected before inflation", result)
-        assertEquals("The decompressor must not be invoked", 0, calls)
+        assertNull("An oversized expansion must be rejected", BinaryProtocol.decode(raw))
     }
 
     @Test
-    fun `v2 negative expanded payload never reaches decompressor`() {
+    fun `v2 negative expanded payload is rejected`() {
         val raw = compressedPacket(
             version = 2u,
             originalSize = -1,
             compressedData = byteArrayOf(0x03)
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, _ ->
-            calls += 1
-            byteArrayOf(0x42)
-        }
-
-        assertNull("A negative expansion must be rejected before inflation", result)
-        assertEquals("The decompressor must not be invoked", 0, calls)
+        assertNull("A negative expansion must be rejected", BinaryProtocol.decode(raw))
     }
 
     @Test
-    fun `zero expanded payload never reaches decompressor`() {
+    fun `zero expanded payload is rejected`() {
         val raw = compressedPacket(
             version = 2u,
             originalSize = 0,
             compressedData = rawDeflate(ByteArray(0))
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, _ ->
-            calls += 1
-            ByteArray(0)
-        }
-
-        assertNull("Compressed zero-length payloads are non-canonical and must be rejected", result)
-        assertEquals("The decompressor must not be invoked", 0, calls)
+        assertNull("Compressed zero-length payloads are non-canonical and must be rejected", BinaryProtocol.decode(raw))
     }
 
     @Test
-    fun `empty compressed body never reaches decompressor`() {
+    fun `empty compressed body is rejected`() {
         val raw = compressedPacket(
             version = 2u,
             originalSize = 128,
             compressedData = ByteArray(0)
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, _ ->
-            calls += 1
-            ByteArray(128)
-        }
-
-        assertNull("A compressed payload must contain deflate bytes", result)
-        assertEquals("The decompressor must not be invoked", 0, calls)
+        assertNull("A compressed payload must contain deflate bytes", BinaryProtocol.decode(raw))
     }
 
     @Test
-    fun `v1 unsigned maximum expanded size reaches decompressor`() {
+    fun `v1 unsigned maximum expanded size decodes cleanly`() {
         val originalSize = 0xFFFF
+        val payload = ByteArray(originalSize) { (it % 128).toByte() }
         val raw = compressedPacket(
             version = 1u,
             originalSize = originalSize,
-            compressedData = ByteArray(64) { it.toByte() }
+            compressedData = rawDeflate(payload)
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, requestedSize ->
-            calls += 1
-            assertEquals(originalSize, requestedSize)
-            null
-        }
-
-        assertNull("The test decompressor deliberately returns no payload", result)
-        assertEquals(1, calls)
-    }
-
-    @Test
-    fun `compression utility rejects invalid expansion sizes directly`() {
-        val max = com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
-
-        assertNull(CompressionUtil.decompress(ByteArray(0), 1))
-        assertNull(CompressionUtil.decompress(rawDeflate(ByteArray(0)), 0))
-        assertNull(CompressionUtil.decompress(byteArrayOf(0x03), -1))
-        assertNull(CompressionUtil.decompress(byteArrayOf(0x03), max + 1))
+        val result = BinaryProtocol.decode(raw)
+        assertNotNull("v1 unsigned 0xFFFF expanded payload must decode", result)
+        assertArrayEquals(payload, result!!.payload)
     }
 
     @Test
@@ -1252,7 +1208,11 @@ class BinaryProtocolTest {
             0xe2.toByte(), 0xff.toByte() // one's complement of LEN
         ) + payload + byteArrayOf(0x03, 0x00) // final empty fixed-Huffman block
 
-        assertArrayEquals(payload, CompressionUtil.decompress(compressed, payload.size))
+        val decoded = BinaryProtocol.decode(
+            compressedPacket(version = 2u, originalSize = payload.size, compressedData = compressed)
+        )
+        assertNotNull(decoded)
+        assertArrayEquals(payload, decoded!!.payload)
     }
 
     @Test
@@ -1366,10 +1326,10 @@ class BinaryProtocolTest {
         val raw = compressedPacket(
             version = 2u,
             originalSize = 128,
-            compressedData = ByteArray(16) { it.toByte() }
+            compressedData = rawDeflate(byteArrayOf(0x01))
         )
 
-        val decoded = BinaryProtocol.decodeForTesting(raw) { _, _ -> byteArrayOf(0x01) }
+        val decoded = BinaryProtocol.decode(raw)
 
         assertNull("BinaryProtocol must independently enforce the declared expanded size", decoded)
     }

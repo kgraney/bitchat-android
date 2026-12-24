@@ -21,10 +21,6 @@ class NoiseSession(
     companion object {
         private const val TAG = "NoiseSession"
 
-        // Rekey thresholds (same as iOS)
-        private const val REKEY_TIME_LIMIT = com.bitchat.android.util.AppConstants.Noise.REKEY_TIME_LIMIT_MS // 1 hour
-        private const val REKEY_MESSAGE_LIMIT = com.bitchat.android.util.AppConstants.Noise.REKEY_MESSAGE_LIMIT_SESSION // 10k messages
-
         // XX Pattern Message Sizes (exactly matching iOS implementation)
         private const val XX_MESSAGE_1_SIZE = 32      // -> e (ephemeral key only)
         private const val HIGH_NONCE_WARNING_THRESHOLD = com.bitchat.android.util.AppConstants.Noise.HIGH_NONCE_WARNING_THRESHOLD
@@ -313,15 +309,11 @@ class NoiseSession(
     }
     
     /**
-     * Check if session needs rekeying
+     * Check if session needs rekeying (delegated to `bitchat-core`'s 90% lifetime/quota/idle policy).
      */
     fun needsRekey(): Boolean {
         if (!isEstablished()) return false
-        
-        val timeLimit = clock() - creationTime > REKEY_TIME_LIMIT
-        val messageLimit = (messagesSent + messagesReceived) > REKEY_MESSAGE_LIMIT
-        
-        return timeLimit || messageLimit
+        return coreSession?.needsRenegotiation(nowMsU64()) == true
     }
     
     /**
