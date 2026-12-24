@@ -4,8 +4,6 @@ import com.bitchat.core.NostrFilterRecord
 import com.bitchat.core.NostrFilterTagEntry
 import com.bitchat.core.nostrFilterMatches
 import com.bitchat.core.nostrFilterToJson
-import com.google.gson.*
-import java.lang.reflect.Type
 
 /**
  * Nostr event filter for subscriptions
@@ -20,11 +18,9 @@ data class NostrFilter(
     val limit: Int? = null,
     private val tagFilters: Map<String, List<String>>? = null
 ) {
-    
+
     companion object {
-        /**
-         * Create filter for NIP-17 gift wraps
-         */
+        /** Create filter for NIP-17 gift wraps. */
         fun giftWrapsFor(pubkey: String, since: Long? = null): NostrFilter {
             // Each delivered+read DM is typically three gift wraps (message, delivery
             // ack, read receipt). A limit of 100 therefore covers only ~33 messages
@@ -35,18 +31,6 @@ data class NostrFilter(
                 since = since?.let { (it / 1000).toInt() },
                 tagFilters = mapOf("p" to listOf(pubkey)),
                 limit = 1000
-            )
-        }
-        
-        /**
-         * Create filter for geohash-scoped ephemeral events (kind 20000 and 20001)
-         */
-        fun geohashEphemeral(geohash: String, since: Long? = null, limit: Int = 1000): NostrFilter {
-            return NostrFilter(
-                kinds = listOf(NostrKind.EPHEMERAL_EVENT, NostrKind.GEOHASH_PRESENCE),
-                since = since?.let { (it / 1000).toInt() },
-                tagFilters = mapOf("g" to listOf(geohash)),
-                limit = limit
             )
         }
 
@@ -76,7 +60,7 @@ data class NostrFilter(
                 limit = limit
             )
         }
-        
+
         /**
          * Create filter for mesh-bridge rendezvous messages (kind 20000) and presence
          * heartbeats (kind 20001) across a cell and its neighbor ring (`#r` tag).
@@ -95,18 +79,6 @@ data class NostrFilter(
         }
 
         /**
-         * Create filter for text notes from specific authors
-         */
-        fun textNotesFrom(authors: List<String>, since: Long? = null, limit: Int = 50): NostrFilter {
-            return NostrFilter(
-                kinds = listOf(NostrKind.TEXT_NOTE),
-                authors = authors,
-                since = since?.let { (it / 1000).toInt() },
-                limit = limit
-            )
-        }
-        
-        /**
          * Create filter for geohash-scoped Place Feed (kind 1 posts/replies, kind 7 reactions,
          * kind 5 deletions) across a center cell and its neighbors in a single REQ.
          * Matches iOS `NostrFilter.geohashFeed`.
@@ -120,7 +92,7 @@ data class NostrFilter(
                 limit = limit
             )
         }
-        
+
         /**
          * Place Feed posts and replies (kind 1) only. Requested separately from engagement so a
          * burst of reactions or deletions cannot use up the post limit.
@@ -155,9 +127,7 @@ data class NostrFilter(
             limit = ids.size
         )
 
-        /**
-         * Create filter for NIP-17 kind-10050 DM relay lists from specific authors
-         */
+        /** Create filter for NIP-17 kind-10050 DM relay lists from specific authors. */
         fun dmRelayListsFor(authors: List<String>, limit: Int = authors.size.coerceAtLeast(1)): NostrFilter {
             return NostrFilter(
                 authors = authors.map { it.lowercase() },
@@ -165,61 +135,8 @@ data class NostrFilter(
                 limit = limit
             )
         }
+    }
 
-        /**
-         * Create filter for specific event IDs
-         */
-        fun forEvents(ids: List<String>): NostrFilter {
-            return NostrFilter(ids = ids)
-        }
-    }
-    
-    /**
-     * Custom JSON serializer delegating NIP-01 filter encoding to `bitchat-core`.
-     */
-    class FilterSerializer : JsonSerializer<NostrFilter> {
-        override fun serialize(src: NostrFilter, typeOfSrc: Type, context: JsonSerializationContext): JsonElement {
-            return JsonParser.parseString(nostrFilterToJson(src.toCore()))
-        }
-    }
-    
-    /**
-     * Create builder for complex filters
-     */
-    class Builder {
-        private var ids: List<String>? = null
-        private var authors: List<String>? = null
-        private var kinds: List<Int>? = null
-        private var since: Int? = null
-        private var until: Int? = null
-        private var limit: Int? = null
-        private val tagFilters = mutableMapOf<String, List<String>>()
-        
-        fun ids(vararg ids: String) = apply { this.ids = ids.toList() }
-        fun authors(vararg authors: String) = apply { this.authors = authors.toList() }
-        fun kinds(vararg kinds: Int) = apply { this.kinds = kinds.toList() }
-        fun since(timestamp: Long) = apply { this.since = (timestamp / 1000).toInt() }
-        fun until(timestamp: Long) = apply { this.until = (timestamp / 1000).toInt() }
-        fun limit(count: Int) = apply { this.limit = count }
-        
-        fun tagP(vararg pubkeys: String) = apply { tagFilters["p"] = pubkeys.toList() }
-        fun tagE(vararg eventIds: String) = apply { tagFilters["e"] = eventIds.toList() }
-        fun tagG(vararg geohashes: String) = apply { tagFilters["g"] = geohashes.toList() }
-        fun tag(name: String, vararg values: String) = apply { tagFilters[name] = values.toList() }
-        
-        fun build(): NostrFilter {
-            return NostrFilter(
-                ids = ids,
-                authors = authors,
-                kinds = kinds,
-                since = since,
-                until = until,
-                limit = limit,
-                tagFilters = tagFilters.toMap()
-            )
-        }
-    }
-    
     internal fun toCore(): NostrFilterRecord = NostrFilterRecord(
         ids = ids,
         authors = authors,
@@ -233,45 +150,13 @@ data class NostrFilter(
             ?: emptyList()
     )
 
-    /**
-     * Check if this filter matches an event via `bitchat-core`.
-     */
+    /** Serialize NIP-01 filter JSON via `bitchat-core`. */
+    fun toJson(): String = nostrFilterToJson(toCore())
+
+    /** Check if this filter matches an event via `bitchat-core`. */
     fun matches(event: NostrEvent): Boolean =
         nostrFilterMatches(toCore(), event.toCoreEvent())
-    
-    /**
-     * Get debug description
-     */
-    fun getDebugDescription(): String {
-        val parts = mutableListOf<String>()
-        
-        ids?.let { parts.add("ids=${it.size}") }
-        authors?.let { parts.add("authors=${it.size}") }
-        kinds?.let { parts.add("kinds=$it") }
-        since?.let { parts.add("since=$it") }
-        until?.let { parts.add("until=$it") }
-        limit?.let { parts.add("limit=$it") }
-        tagFilters?.let { filters ->
-            filters.forEach { (tag, values) ->
-                parts.add("#$tag=${values.size}")
-            }
-        }
-        
-        return "NostrFilter(${parts.joinToString(", ")})"
-    }
-    
-    /**
-     * Get geohash value from g tag filter (if present)
-     * Returns the first geohash in the filter or null if none
-     */
-    fun getGeohash(): String? {
-        return tagFilters?.get("g")?.firstOrNull()
-    }
 
-    /**
-     * Get all geohash values from g tag filter (if present)
-     */
-    fun getGeohashes(): List<String> {
-        return tagFilters?.get("g") ?: emptyList()
-    }
+    /** Get all geohash values from g tag filter (if present). */
+    fun getGeohashes(): List<String> = tagFilters?.get("g") ?: emptyList()
 }

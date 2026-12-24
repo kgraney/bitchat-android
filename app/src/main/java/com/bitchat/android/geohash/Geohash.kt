@@ -1,5 +1,6 @@
 package com.bitchat.android.geohash
 
+import com.bitchat.core.bridgeCanonicalizeGeohash
 import com.bitchat.core.geohashDecodeBounds
 import com.bitchat.core.geohashDecodeCenter
 import com.bitchat.core.geohashEncode
@@ -13,20 +14,19 @@ import com.bitchat.core.geohashNeighbors
 object Geohash {
 
     const val MAX_LENGTH = 12
-    private val base32Chars = "0123456789bcdefghjkmnpqrstuvwxyz".toCharArray()
-    private val charToValue: Map<Char, Int> = base32Chars.withIndex().associate { it.value to it.index }
 
     /** True when [ch] is a lowercase base32 geohash character. */
-    fun isValidChar(ch: Char): Boolean = charToValue.containsKey(ch)
+    fun isValidChar(ch: Char): Boolean =
+        (ch in '0'..'9' || ch in 'a'..'z') && geohashIsValid(ch.toString())
 
     /** True when [value] is 1..[maxLength] lowercase base32 geohash characters. */
     fun isValidLowercase(value: String, maxLength: Int = MAX_LENGTH): Boolean =
-        value.length in 1..maxLength && value.all(::isValidChar)
+        value.isNotEmpty() && canonicalize(value, maxLength) == value
 
     /** Trims, lowercases, and validates length 1..[maxLength] against the base32 geohash alphabet. */
     fun canonicalize(raw: String?, maxLength: Int = MAX_LENGTH): String? {
-        val candidate = raw?.trim()?.lowercase() ?: return null
-        return candidate.takeIf { isValidLowercase(it, maxLength) }
+        if (raw == null || maxLength <= 0) return null
+        return bridgeCanonicalizeGeohash(raw, maxLength.toUInt())
     }
 
     data class Bounds(val latMin: Double, val latMax: Double, val lonMin: Double, val lonMax: Double)

@@ -38,8 +38,8 @@ object NostrCrypto {
     /**
      * BitChat legacy `v2:` envelope encryption using XChaCha20-Poly1305 via `bitchat-core`.
      *
-     * Note: This is NOT standard NIP-44 v2 (which lives in [Nip44v2]). Retained for backward
-     * compatibility with deployed BitChat clients.
+     * Note: This is NOT standard NIP-44 v2 (which runs in `bitchat-core` via `nostrNip44*`).
+     * Retained for backward compatibility with deployed BitChat clients.
      */
     fun encryptLegacyBitChatEnvelope(
         plaintext: String,
@@ -88,31 +88,13 @@ object NostrCrypto {
 
     /**
      * Compatibility alias for [encryptLegacyBitChatEnvelope].
-     * Does NOT implement standard NIP-44 v2; use [Nip44v2] for standard NIP-44 v2 encryption.
+     * Does NOT implement standard NIP-44 v2.
      */
     fun encryptNIP44(
         plaintext: String,
         recipientPublicKeyHex: String,
         senderPrivateKeyHex: String
     ): String = encryptLegacyBitChatEnvelope(plaintext, recipientPublicKeyHex, senderPrivateKeyHex)
-
-    /**
-     * Compatibility alias for [decryptLegacyBitChatEnvelope].
-     * Does NOT implement standard NIP-44 v2; use [Nip44v2] for standard NIP-44 v2 decryption.
-     */
-    fun decryptNIP44(
-        ciphertext: String,
-        senderPublicKeyHex: String,
-        recipientPrivateKeyHex: String
-    ): String = decryptLegacyBitChatEnvelope(ciphertext, senderPublicKeyHex, recipientPrivateKeyHex)
-
-    /**
-     * Generate random timestamp offset for privacy (±15 minutes)
-     */
-    fun randomizeTimestamp(baseTimestamp: Long = System.currentTimeMillis() / 1000): Int {
-        val offset = secureRandom.nextInt(1800) - 900 // ±15 minutes in seconds
-        return (baseTimestamp + offset).toInt()
-    }
 
     /**
      * Random timestamp in the past, defaulting to 22 hours to leave 2 hours of slack inside iOS's 24-hour lookback.

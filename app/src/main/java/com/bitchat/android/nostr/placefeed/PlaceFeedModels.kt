@@ -152,13 +152,12 @@ data class PlaceFeedPost(
 object PlaceFeedValidation {
     const val MAX_CONTENT_CHARS = 16_000
     const val MAX_COMPOSER_BYTES = 512
-    const val MAX_NICKNAME_UTF8_BYTES = 32
 
     /** Matches iOS `Geohash.isValidGeohash` (1..12 valid base32 chars). */
     fun isValidGeohash(raw: String): Boolean =
         com.bitchat.android.geohash.Geohash.canonicalize(raw) != null
 
-    /** Strips control chars/newlines and caps nickname to [MAX_NICKNAME_UTF8_BYTES] UTF-8 bytes via `bitchat-core`. */
+    /** Strips control chars/newlines and caps nickname to 32 UTF-8 bytes via `bitchat-core`. */
     fun sanitizeNickname(raw: String?): String? =
         raw?.let { placeFeedSanitizeNickname(it) }
 }

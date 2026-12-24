@@ -159,7 +159,6 @@ internal class GroupOutbox(private val vault: GroupVault) {
         const val MAX_PER_GROUP = 100
         const val MAX_TOTAL = 400
         const val MAX_TOTAL_BYTES = 4 * 1024 * 1024
-        const val MAX_ATTEMPTS = 8
         const val MAX_AGE_MS = 24 * 60 * 60 * 1000L
     }
 }

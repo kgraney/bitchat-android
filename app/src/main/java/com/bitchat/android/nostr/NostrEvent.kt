@@ -26,70 +26,12 @@ data class NostrEvent(
     
     companion object {
         /**
-         * Create from JSON dictionary
-         */
-        fun fromJson(json: Map<String, Any>): NostrEvent? {
-            return try {
-                NostrEvent(
-                    id = json["id"] as? String ?: "",
-                    pubkey = json["pubkey"] as? String ?: return null,
-                    createdAt = (json["created_at"] as? Number)?.toLong()?.let(Math::toIntExact) ?: return null,
-                    kind = (json["kind"] as? Number)?.toInt() ?: return null,
-                    tags = (json["tags"] as? List<List<String>>) ?: return null,
-                    content = json["content"] as? String ?: return null,
-                    sig = json["sig"] as? String?
-                )
-            } catch (e: Exception) {
-                null
-            }
-        }
-        
-        /**
          * Create from JSON string via `bitchat-core` (strict bounded NIP-01 parser).
          */
         fun fromJsonString(jsonString: String): NostrEvent? = try {
             nostrEventFromJson(jsonString).toAndroidEvent()
         } catch (_: Exception) {
             null
-        }
-        
-        /**
-         * Create a new text note event
-         */
-        fun createTextNote(
-            content: String,
-            publicKeyHex: String,
-            privateKeyHex: String,
-            tags: List<List<String>> = emptyList(),
-            createdAt: Int = (System.currentTimeMillis() / 1000).toInt()
-        ): NostrEvent {
-            val event = NostrEvent(
-                pubkey = publicKeyHex,
-                createdAt = createdAt,
-                kind = NostrKind.TEXT_NOTE,
-                tags = tags,
-                content = content
-            )
-            return event.sign(privateKeyHex)
-        }
-        
-        /**
-         * Create a new metadata event (kind 0)
-         */
-        fun createMetadata(
-            metadata: String,
-            publicKeyHex: String,
-            privateKeyHex: String,
-            createdAt: Int = (System.currentTimeMillis() / 1000).toInt()
-        ): NostrEvent {
-            val event = NostrEvent(
-                pubkey = publicKeyHex,
-                createdAt = createdAt,
-                kind = NostrKind.METADATA,
-                tags = emptyList(),
-                content = metadata
-            )
-            return event.sign(privateKeyHex)
         }
     }
     
@@ -136,23 +78,6 @@ data class NostrEvent(
         if (kind < 0 || sig == null || id.isEmpty() || pubkey.isEmpty()) return false
         return nostrVerifyEventSignature(toCoreEvent())
     }
-    
-    /**
-     * Validate event structure and signature
-     */
-    fun isValid(): Boolean {
-        return try {
-            // Basic field validation
-            if (pubkey.isEmpty() || content.isEmpty()) return false
-            if (createdAt <= 0 || kind < 0) return false
-            if (!NostrCrypto.isValidPublicKey(pubkey)) return false
-            
-            // Signature validation
-            isValidSignature()
-        } catch (e: Exception) {
-            false
-        }
-    }
 }
 
 /**
@@ -179,7 +104,6 @@ object NostrKind {
     const val DELETION = 5           // NIP-09 event deletion request
     const val REACTION = 7           // NIP-25 emoji reaction
     const val DIRECT_MESSAGE = 14     // NIP-17 direct message (unsigned)
-    const val FILE_MESSAGE = 15       // NIP-17 file message (unsigned)
     const val SEAL = 13              // NIP-17 sealed event
     const val GIFT_WRAP = 1059       // NIP-17 gift wrap
     const val DM_RELAY_LIST = 10050  // NIP-17 user's preferred DM relay list

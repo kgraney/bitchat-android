@@ -1756,18 +1756,6 @@ class NostrRelayManager internal constructor(
     }
     
     /**
-     * Force re-establishment of all subscriptions on currently connected relays
-     * Useful for ensuring subscription consistency after network issues
-     */
-    fun reestablishAllSubscriptions() {
-        scope.launch {
-            connections.forEach { (relayUrl, webSocket) ->
-                restoreSubscriptionsForRelay(relayUrl, webSocket)
-            }
-        }
-    }
-    
-    /**
      * Clear all subscription tracking, message handlers, routing caches, and queued messages.
      * Intended for panic/reset flows prior to reconnecting and re-subscribing from scratch.
      */

@@ -1,6 +1,7 @@
 package com.bitchat.android.groups
 
 import com.bitchat.android.nostr.NostrIdentity
+import com.bitchat.android.util.dataFromHexString
 import com.bitchat.core.GroupCryptoException as CoreGroupCryptoException
 import com.bitchat.core.GroupMessageEnvelope as CoreGroupMessageEnvelope
 import com.bitchat.core.cryptoEd25519Verify
@@ -12,7 +13,6 @@ import com.bitchat.core.groupMessageSigningPreimages
 import com.bitchat.core.groupNostrBindingContent
 import com.bitchat.core.groupOpenMessage
 import com.bitchat.core.groupSealMessageWithSignatures
-import com.bitchat.core.groupVerifyNostrBinding
 import java.security.SecureRandom
 
 /** Cleartext framing of a group message, encoded/decoded via `bitchat-core`. */
@@ -158,10 +158,6 @@ object GroupCrypto {
             ?.let(SignedNostrBinding::fromCore)
     }
 
-    /** Both keys must sign, so neither a member nor a relay can claim someone else's key. */
-    fun verifyNostrBinding(binding: SignedNostrBinding, signingKey: ByteArray): Boolean =
-        groupVerifyNostrBinding(binding.toCore(), signingKey)
-
     fun verify(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
         if (signature.size != 64 || publicKey.size != 32) return false
         return cryptoEd25519Verify(publicKey, data, signature)
@@ -192,4 +188,10 @@ object GroupCrypto {
         is CoreGroupCryptoException.DecryptionFailed -> GroupCryptoException.DecryptionFailed()
         is CoreGroupCryptoException.BadSenderSignature -> GroupCryptoException.BadSenderSignature()
     }
+}
+
+/** Decodes exactly 32 bytes of hex, or returns null. */
+internal fun fixedHex(hex: String?): ByteArray? {
+    if (hex == null || hex.length != 64) return null
+    return hex.dataFromHexString()?.takeIf { it.size == 32 }
 }

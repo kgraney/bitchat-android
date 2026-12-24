@@ -5,8 +5,7 @@ import com.bitchat.core.nostrEncodeClientClose
 import com.bitchat.core.nostrEncodeClientEvent
 import com.bitchat.core.nostrEncodeClientReq
 import com.bitchat.core.nostrParseRelayMessage
-import com.google.gson.*
-import java.lang.reflect.Type
+import com.google.gson.JsonArray
 
 /**
  * Nostr protocol request messages
@@ -31,50 +30,8 @@ sealed class NostrRequest {
      * CLOSE message - close a subscription
      */
     data class Close(val subscriptionId: String) : NostrRequest()
-    
-    /**
-     * Custom JSON serializer for NostrRequest
-     */
-    class RequestSerializer : JsonSerializer<NostrRequest> {
-        override fun serialize(src: NostrRequest, typeOfSrc: Type, context: JsonSerializationContext): JsonElement {
-            val array = JsonArray()
-            
-            when (src) {
-                is Event -> {
-                    array.add("EVENT")
-                    array.add(context.serialize(src.event))
-                }
-                
-                is Subscribe -> {
-                    array.add("REQ")
-                    array.add(src.subscriptionId)
-                    src.filters.forEach { filter ->
-                        array.add(context.serialize(filter, NostrFilter::class.java))
-                    }
-                }
-                
-                is Close -> {
-                    array.add("CLOSE")
-                    array.add(src.subscriptionId)
-                }
-            }
-            
-            return array
-        }
-    }
-    
+
     companion object {
-        /**
-         * Create Gson instance with proper serializers
-         */
-        fun createGson(): Gson {
-            return GsonBuilder()
-                .registerTypeAdapter(NostrRequest::class.java, RequestSerializer())
-                .registerTypeAdapter(NostrFilter::class.java, NostrFilter.FilterSerializer())
-                .disableHtmlEscaping()
-                .create()
-        }
-        
         /**
          * Serialize request to JSON string via `bitchat-core`.
          */

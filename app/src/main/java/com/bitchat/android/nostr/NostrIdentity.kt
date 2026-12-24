@@ -221,24 +221,7 @@ object NostrIdentityBridge {
             identity
         }
     }
-    
-    /**
-     * Associate a Nostr identity with a Noise public key (for favorites)
-     */
-    fun associateNostrIdentity(nostrPubkey: String, noisePublicKey: ByteArray, context: Context) {
-        FavoritesPersistenceService.initialize(context)
-        FavoritesPersistenceService.shared.updateNostrPublicKey(noisePublicKey, nostrPubkey)
-        Log.d(TAG, "Associated Nostr pubkey ${nostrPubkey.take(16)}... with Noise key")
-    }
-    
-    /**
-     * Get Nostr public key associated with a Noise public key
-     */
-    fun getNostrPublicKey(noisePublicKey: ByteArray, context: Context): String? {
-        FavoritesPersistenceService.initialize(context)
-        return FavoritesPersistenceService.shared.findNostrPubkey(noisePublicKey)
-    }
-    
+
     /**
      * Clear all Nostr identity data
      */

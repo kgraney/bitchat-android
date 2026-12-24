@@ -155,31 +155,6 @@ internal class NostrPendingEventQueue(
         token
     }
 
-    fun finishInFlightWrite(
-        eventId: String,
-        relayUrl: String,
-        writeToken: ULong,
-        succeeded: Boolean,
-        poolStillTracked: Boolean,
-        locationAuthorized: Boolean
-    ): Boolean = synchronized(lock) {
-        val key = eventId to relayUrl
-        val rescued = core.finishInFlightWrite(
-            eventId = eventId,
-            relayKey = relayUrl,
-            writeToken = writeToken,
-            succeeded = succeeded,
-            poolStillTracked = poolStillTracked,
-            locationAuthorized = locationAuthorized,
-            nowMs = monotonicClockMs().toOrderedULong()
-        )
-        val record = inFlightRecords.remove(key)
-        if (rescued && record != null) {
-            rescuedMeta[key] = record.meta
-        }
-        rescued
-    }
-
     fun requeueInFlightForConnection(
         relayUrl: String,
         connectionId: Long,

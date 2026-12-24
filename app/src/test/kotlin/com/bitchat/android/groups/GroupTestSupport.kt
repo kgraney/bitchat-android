@@ -6,9 +6,14 @@ import com.bitchat.android.nostr.NostrCrypto
 import com.bitchat.android.nostr.NostrIdentity
 import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.GroupTlvField as CoreGroupTlvField
 import com.bitchat.core.cryptoEd25519DerivePublicKey
 import com.bitchat.core.cryptoEd25519Sign
+import com.bitchat.core.groupEncodeTlv
+import com.bitchat.core.groupParseTlv
 import kotlinx.coroutines.test.TestScope
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 
 /** Synthetic person with keys derived from a small number, the same way as in the iOS vectors. */
 internal class TestPerson(val number: Int) {
@@ -403,3 +408,15 @@ internal fun CrewRadarStore.activePins(conversationID: String): List<CrewMemberP
     pruneExpired()
     return CrewRadarStore.byRecency(pins.value[conversationID])
 }
+
+internal fun sha256(data: ByteArray): ByteArray =
+    MessageDigest.getInstance("SHA-256").digest(data)
+
+internal fun encodeGroupTlv(fields: List<Pair<Int, ByteArray>>): ByteArray =
+    groupEncodeTlv(fields.map { (type, value) -> CoreGroupTlvField(type.toUByte(), value) })
+
+internal fun parseGroupTlv(data: ByteArray): List<Pair<Int, ByteArray>>? =
+    groupParseTlv(data)?.map { it.fieldType.toInt() to it.value }
+
+internal fun groupEpochData(epoch: Long): ByteArray =
+    ByteBuffer.allocate(4).putInt(epoch.toInt()).array()

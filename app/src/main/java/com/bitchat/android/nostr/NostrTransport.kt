@@ -458,54 +458,6 @@ class NostrTransport internal constructor(
         }
     }
 
-    fun sendDeliveryAck(messageID: String, to: String) {
-        transportScope.launch {
-            try {
-                val recipientNostrPubkey = resolveNostrPublicKey(to)
-                if (recipientNostrPubkey == null) {
-                    Log.w(TAG, "No Nostr public key found for delivery ack to: $to")
-                    return@launch
-                }
-
-                val senderIdentity = accountIdentityProvider()
-                if (senderIdentity == null) {
-                    Log.e(TAG, "No Nostr identity available for delivery ack")
-                    return@launch
-                }
-
-                val recipientHex = ContactIdentityResolver.nostrPubkeyHex(recipientNostrPubkey) ?: return@launch
-                val mode = peerInteropStore.mode(recipientHex)
-                val controlPlan = nostrDmPlanOutboundControl(
-                    channel = OutboundDmChannelFfi.ACCOUNT,
-                    peerWireMode = mode?.toCore(),
-                    hasFavoriteMeshRecipient = true
-                ) as? OutboundDmPlanFfi.SendBitChatEmbedded ?: return@launch
-
-                val ack = NostrEmbeddedBitChat.encodeAckForNostr(
-                    type = NoisePayloadType.DELIVERED,
-                    messageID = messageID,
-                    recipientPeerID = to,
-                    senderPeerID = senderPeerID
-                )
-                if (ack == null) {
-                    Log.e(TAG, "NostrTransport: failed to embed DELIVERED ack")
-                    return@launch
-                }
-
-                val format = controlPlan.format.toAndroidEnvelopeFormat()
-                val giftWraps = NostrProtocol.createBitchatPrivateMessage(
-                    content = ack,
-                    recipientPubkey = recipientHex,
-                    senderIdentity = senderIdentity,
-                    preferredFormat = format
-                )
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = controlPlan.lookupInboxRelays)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to send delivery ack via Nostr: ${e.message}")
-            }
-        }
-    }
-
     /**
      * Account-mailbox delivery ACK (used by [NostrDirectMessageHandler] when `geohash.isEmpty()`).
      * Respects [NostrPeerInteropStore] wire mode and suppresses ACKs for `STANDARD_NIP17_PLAINTEXT`.

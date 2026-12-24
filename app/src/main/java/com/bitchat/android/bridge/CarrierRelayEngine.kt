@@ -1,63 +1,7 @@
 package com.bitchat.android.bridge
 
-import com.bitchat.core.BoundedIdSet as CoreBoundedIdSet
-import com.bitchat.core.BoundedRateTracker as CoreBoundedRateTracker
-import com.bitchat.core.TokenBucketLimiter as CoreTokenBucketLimiter
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.channels.Channel
-
-/**
- * Insertion-ordered bounded ID set backed by shared Rust `bitchat-core`.
- */
-internal class BoundedIdSet(capacity: Int) {
-    init {
-        require(capacity > 0) { "capacity must be positive" }
-    }
-
-    private val core = CoreBoundedIdSet(capacity.toUInt())
-
-    /** Inserts [id]. Returns false if already present. */
-    fun add(id: String): Boolean = core.add(id)
-
-    fun contains(id: String): Boolean = core.contains(id)
-
-    fun clear() = core.clear()
-
-    val size: Int get() = core.size().toInt()
-}
-
-/**
- * Per-key sliding-window rate limiter with a hard cap on distinct keys, backed by `bitchat-core`.
- */
-internal class BoundedRateTracker(
-    maxEventsPerWindow: Int,
-    windowMs: Long = 60_000L,
-    maxTrackedKeys: Int = 512
-) {
-    private val core = CoreBoundedRateTracker(
-        maxEventsPerWindow = maxEventsPerWindow.coerceAtLeast(0).toUInt(),
-        windowMs = windowMs.coerceAtLeast(0L).toULong(),
-        maxTrackedKeys = maxTrackedKeys.coerceAtLeast(1).toUInt()
-    )
-
-    fun allow(key: String, nowMs: Long): Boolean =
-        core.allow(key, nowMs.coerceAtLeast(0L).toULong())
-
-    fun clear() = core.clear()
-
-    internal val trackedKeyCount: Int get() = core.trackedKeyCount().toInt()
-}
-
-/**
- * Token bucket bounding expensive Schnorr signature verifications, backed by `bitchat-core`.
- */
-internal class TokenBucketLimiter(capacityPerMinute: Int) {
-    private val core = CoreTokenBucketLimiter(capacityPerMinute.coerceAtLeast(0).toUInt())
-
-    fun allow(nowMs: Long): Boolean = core.allow(nowMs.coerceAtLeast(0L).toULong())
-
-    fun reset() = core.reset()
-}
 
 /**
  * Tracks a single logical relay subscription while assigning a fresh monotonic wire ID on every

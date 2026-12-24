@@ -42,7 +42,6 @@ data class CrewLocationBeacon(
     fun encode(): ByteArray = crewLocationEncode(toCore())
 
     companion object {
-        const val WIRE_SIZE = 15
         const val DEFAULT_TTL_SECONDS = 1800
         const val MIN_TTL_SECONDS = 60
         private const val MAX_UINT16 = 0xFFFF
@@ -109,8 +108,6 @@ enum class CrewCheckInStatus(val wireValue: Int, val emoji: String) {
     companion object {
         private val BATTERY_SUFFIX = Regex(" · \\d{1,3}%$")
 
-        fun fromWire(value: Int): CrewCheckInStatus? = entries.firstOrNull { it.wireValue == value }
-
         /** The check-in that [text] is the [fallbackText] of, or null for any other text. */
         fun ofFallbackText(text: String): CrewCheckInStatus? {
             val withoutBattery = text.replace(BATTERY_SUFFIX, "")
@@ -141,8 +138,6 @@ data class CrewCheckInPayload(
     fun encode(): ByteArray = crewCheckinEncode(toCore())
 
     companion object {
-        const val WIRE_SIZE = 2
-
         internal fun fromCore(core: CoreCrewCheckInPayload): CrewCheckInPayload = CrewCheckInPayload(
             status = CrewCheckInStatus.fromCore(core.status),
             batteryPercent = core.batteryPercent?.toInt()

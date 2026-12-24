@@ -6,6 +6,7 @@ import com.bitchat.android.model.MessageReactionCodec
 import com.bitchat.android.model.ReactionAggregator
 import com.bitchat.android.model.ReactionTargets
 import com.bitchat.android.services.AppStateStore
+import com.bitchat.core.BoundedRateTracker
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,16 +63,16 @@ class AppStateStoreBridgeReconciliationTest {
     @Test
     fun boundedRateTrackerEvictsStaleKeysUnderSpoofedKeyChurn() {
         val tracker = BoundedRateTracker(
-            maxEventsPerWindow = 5,
-            windowMs = 60_000L,
-            maxTrackedKeys = 64
+            maxEventsPerWindow = 5u,
+            windowMs = 60_000uL,
+            maxTrackedKeys = 64u
         )
-        var now = 1_000L
+        var now = 1_000uL
         repeat(500) { i ->
             tracker.allow("spoofed-peer-$i", now)
-            now += 10L
+            now += 10uL
         }
-        assertTrue(tracker.trackedKeyCount <= 64)
+        assertTrue(tracker.trackedKeyCount() <= 64u)
     }
 
     @Test

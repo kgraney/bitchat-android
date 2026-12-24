@@ -8,11 +8,6 @@ import com.bitchat.core.bridgeCanonicalizeGeohash
 /** Strict base32 geohash validation and precision-6 rendezvous cell canonicalization via `bitchat-core`. */
 object GeohashValidation {
     const val MAX_LENGTH = NostrCarrierPacket.MAX_GEOHASH_LENGTH
-    const val BRIDGE_CELL_PRECISION = 6
-
-    /** True when [value] is 1..12 lowercase base32 geohash characters. */
-    fun isValidLowercase(value: String): Boolean =
-        value.isNotEmpty() && bridgeCanonicalizeGeohash(value, MAX_LENGTH.toUInt()) == value
 
     /** Canonicalizes a geohash to lowercase after validating length 1..12 and base32 alphabet. */
     fun canonicalize(raw: String?): String? =

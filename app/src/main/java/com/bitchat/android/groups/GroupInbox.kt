@@ -281,7 +281,6 @@ internal class GroupInbox(
     }
 
     companion object {
-        const val MAX_WAITING = 32
         private const val MAX_CLOCK_SKEW_MS = 120_000L
         private const val NOTIFICATION_WINDOW_MS = 24 * 60 * 60 * 1000L
     }

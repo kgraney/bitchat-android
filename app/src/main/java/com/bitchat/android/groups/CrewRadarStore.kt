@@ -41,9 +41,6 @@ data class CrewMemberPin(
         }
     }
 
-    internal val nextExpiryMs: Long?
-        get() = listOfNotNull(location?.expiresAtMs, checkIn?.expiresAtMs).minOrNull()
-
     companion object {
         internal fun fromCore(core: CoreCrewMemberPin): CrewMemberPin = CrewMemberPin(
             fingerprint = core.fingerprint,

@@ -680,19 +680,12 @@ internal class BridgeEngine(
 
     private fun nowMsU64(): ULong = nowMs().coerceAtLeast(0L).toULong()
 
-    private fun NostrEvent.tagValue(name: String): String? =
-        tags.firstOrNull { it.size >= 2 && it[0] == name }?.get(1)
-
     companion object {
         const val MAX_EVENT_AGE_MS = 15L * 60 * 1000
         const val MAX_CONTENT_BYTES = 16_000
-        const val MAX_TRACKED_IDS = 512
         const val MAX_TRACKED_RADIO_ALIASES = 1_000
-        const val MAX_PARTICIPANTS = 128
         const val PARTICIPANT_FRESHNESS_MS = 10L * 60 * 1000
         const val PRESENCE_INTERVAL_MS = 4L * 60 * 1000
         const val PRESENCE_THROTTLE_MS = 30_000L
-        const val INBOUND_EVENTS_PER_MINUTE = 600
-        const val INBOUND_EVENTS_PER_MINUTE_PER_SIGNER = 120
     }
 }

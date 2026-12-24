@@ -267,8 +267,4 @@ internal class GroupKeyDelivery(
         PendingState.INVITE -> PendingKeyDeliveryKind.INVITE
         PendingState.KEY_UPDATE -> PendingKeyDeliveryKind.KEY_UPDATE
     }
-
-    companion object {
-        const val MAX_ATTEMPTS = 8
-    }
 }

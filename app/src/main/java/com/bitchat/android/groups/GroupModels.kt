@@ -139,14 +139,7 @@ data class BitchatGroup(
 
     companion object {
         const val MAX_MEMBERS = 64
-        const val MAX_GROUPS = 64
-        const val MAX_UNSOLICITED_GROUPS_PER_CREATOR = 2
-        const val MAX_UNSOLICITED_GROUPS = 8
         const val MAX_EPOCH = 0xffff_fffeL
-        /** Largest jump accepted at once, so one state cannot exhaust the epoch space. */
-        const val MAX_EPOCH_STEP = 1_024L
-        const val MAX_NAME_LENGTH = 40
-        const val MAX_NAME_UTF8_BYTES = 160
         const val GROUP_ID_LENGTH = 16
         const val KEY_LENGTH = 32
 

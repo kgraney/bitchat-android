@@ -5,7 +5,6 @@ import com.bitchat.android.nostr.NostrFilter
 import com.bitchat.android.nostr.NostrIdentity
 import com.bitchat.android.nostr.NostrKind
 import com.bitchat.android.nostr.NostrProtocol
-import com.google.gson.GsonBuilder
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -28,10 +27,7 @@ class PlaceFeedProtocolTest {
         assertEquals(listOf(NostrKind.TEXT_NOTE, NostrKind.REACTION, NostrKind.DELETION), filter.kinds)
         assertEquals(listOf("u4pruydq", "u4pruydr"), filter.getGeohashes())
 
-        val gson = GsonBuilder()
-            .registerTypeAdapter(NostrFilter::class.java, NostrFilter.FilterSerializer())
-            .create()
-        val json = gson.toJson(filter)
+        val json = filter.toJson()
         assertTrue(json.contains("\"kinds\":[1,7,5]"))
         assertTrue(json.contains("\"#g\":[\"u4pruydq\",\"u4pruydr\"]"))
     }

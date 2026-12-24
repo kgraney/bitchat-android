@@ -343,32 +343,8 @@ internal class GatewayEngine(
     private fun nowMsU64(): ULong = nowMs().coerceAtLeast(0L).toULong()
 
     companion object {
-        /** Freshness window for ephemeral geohash chat (`kind 20000`) and all `TO_GATEWAY` uplinks. */
-        const val MAX_EVENT_AGE_MS = 15L * 60 * 1000
-
-        /**
-         * Past-age freshness window for persistent Place Feed downlinks (`FROM_GATEWAY`).
-         * Future clock skew remains bounded by [MAX_EVENT_AGE_MS], and expired NIP-40 events
-         * are always rejected regardless of `created_at`.
-         */
-        const val PLACE_FEED_MAX_DOWNLINK_AGE_MS = 24L * 60 * 60 * 1000
-
         /** Place Feed event kinds carried over the BLE <-> Nostr internet gateway. */
         val PLACE_FEED_CARRIED_KINDS: Set<Int> = setOf(
-            NostrKind.TEXT_NOTE,
-            NostrKind.REACTION,
-            NostrKind.DELETION
-        )
-
-        /**
-         * Event kinds permitted across the BLE <-> Nostr gateway carrier (`TO_GATEWAY` / `FROM_GATEWAY`):
-         * - `EPHEMERAL_EVENT` (20000): geohash channel chat
-         * - `TEXT_NOTE` (1): Place Feed posts and NIP-10 replies
-         * - `REACTION` (7): Place Feed NIP-25 emoji reactions
-         * - `DELETION` (5): Place Feed geohash-tagged NIP-09 deletions
-         */
-        val SUPPORTED_CARRIED_KINDS: Set<Int> = setOf(
-            NostrKind.EPHEMERAL_EVENT,
             NostrKind.TEXT_NOTE,
             NostrKind.REACTION,
             NostrKind.DELETION

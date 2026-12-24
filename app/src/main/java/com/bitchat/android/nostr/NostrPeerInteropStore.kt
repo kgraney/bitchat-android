@@ -34,12 +34,6 @@ enum class NostrPeerWireMode(val wireValue: String) {
     /** Standard NIP-17 / NIP-44 v2 plaintext DM (Damus, Amethyst, Primal, 0xchat, etc.). */
     STANDARD_NIP17_PLAINTEXT("standardNIP17Plaintext");
 
-    val usesStandardNip44: Boolean
-        get() = this == BITCHAT_NIP44_V2 || this == STANDARD_NIP17_PLAINTEXT
-
-    val expectsPlaintextRumor: Boolean
-        get() = this == STANDARD_NIP17_PLAINTEXT
-
     internal fun toCore(): CoreNostrPeerWireMode = when (this) {
         BITCHAT_LEGACY_V2 -> CoreNostrPeerWireMode.BITCHAT_LEGACY_V2
         BITCHAT_NIP44_V2 -> CoreNostrPeerWireMode.BITCHAT_NIP44_V2
@@ -47,9 +41,6 @@ enum class NostrPeerWireMode(val wireValue: String) {
     }
 
     companion object {
-        fun fromWireValue(value: String): NostrPeerWireMode? =
-            entries.firstOrNull { it.wireValue == value }
-
         internal fun fromCore(mode: CoreNostrPeerWireMode): NostrPeerWireMode = when (mode) {
             CoreNostrPeerWireMode.BITCHAT_LEGACY_V2 -> BITCHAT_LEGACY_V2
             CoreNostrPeerWireMode.BITCHAT_NIP44_V2 -> BITCHAT_NIP44_V2
@@ -75,10 +66,6 @@ class NostrPeerInteropStore internal constructor(
 ) {
     companion object {
         private const val TAG = "NostrPeerInteropStore"
-        const val MAX_TRACKED_PEERS = 1024
-        const val MAX_RELAYS_PER_PEER = 8
-        const val OWN_OUTGOING_RUMOR_RETENTION_SECONDS = 72L * 60 * 60
-        const val MAX_OWN_OUTGOING_RUMORS = 4096
 
         private const val KEY_ALIAS = "bitchat_nostr_interop_v1"
         private const val STORAGE_DIR = "nostr_interop"

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.bitchat.core.nostrBuildDmRelayListUpdate
-import com.bitchat.core.nostrDmRelayListDigest
 
 /**
  * Publishes this account's NIP-17 DM relay list (kind 10050).
@@ -34,9 +33,6 @@ class DmRelayListPublisher internal constructor(
                 ).also { INSTANCE = it }
             }
         }
-
-        internal fun computeDigest(pubkeyHex: String, normalizedRelays: List<String>): String =
-            nostrDmRelayListDigest(pubkeyHex, normalizedRelays)
 
         /**
          * Builds the kind-10050 event and its digest via `bitchat-core`, or returns `null` if

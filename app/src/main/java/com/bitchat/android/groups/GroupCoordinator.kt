@@ -523,8 +523,5 @@ internal class MemberSelector private constructor(val nickname: String, private 
             if ('#' in trimmed && parsed.hexSuffix == null) return null
             return MemberSelector(parsed.baseName, parsed.hexSuffix.orEmpty())
         }
-
-        fun choices(people: List<Pair<String, String>>): String =
-            people.joinToString { (nickname, fingerprint) -> "@$nickname#${fingerprint.takeLast(8)}" }
     }
 }

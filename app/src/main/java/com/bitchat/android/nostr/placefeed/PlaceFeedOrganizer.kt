@@ -3,7 +3,6 @@ package com.bitchat.android.nostr.placefeed
 import com.bitchat.core.PlaceFeedFilter as CorePlaceFeedFilter
 import com.bitchat.core.PlaceFeedPostSummary as CorePlaceFeedPostSummary
 import com.bitchat.core.PlaceFeedSort as CorePlaceFeedSort
-import com.bitchat.core.placeFeedEngagementScore
 import com.bitchat.core.placeFeedOrganizePosts
 
 /**
@@ -11,20 +10,6 @@ import com.bitchat.core.placeFeedOrganizePosts
  * backed by shared Rust `bitchat-core`.
  */
 object PlaceFeedOrganizer {
-
-    /**
-     * Engagement score used by [PlaceFeedSort.TOP]. Weights discussion (replies) highest,
-     * then reactions, plus a small bonus for validated NIP-13 PoW.
-     */
-    fun engagementScore(
-        post: PlaceFeedPost,
-        replyCount: Int,
-        reactionCount: Int
-    ): Int = placeFeedEngagementScore(
-        powDifficulty = post.powDifficulty.coerceAtLeast(0).toUInt(),
-        replyCount = replyCount.coerceAtLeast(0).toUInt(),
-        reactionCount = reactionCount.coerceAtLeast(0).toUInt()
-    ).toInt()
 
     fun organize(
         posts: List<PlaceFeedPost>,

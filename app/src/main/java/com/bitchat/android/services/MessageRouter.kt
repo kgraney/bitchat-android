@@ -188,9 +188,6 @@ class MessageRouter private constructor(
         private const val OUTBOX_MAX_PER_PEER = AppConstants.Router.OUTBOX_MAX_PER_PEER
         private const val OUTBOX_MAX_TOTAL = AppConstants.Router.OUTBOX_MAX_TOTAL
         private const val OUTBOX_MAX_SEND_ATTEMPTS = AppConstants.Router.OUTBOX_MAX_SEND_ATTEMPTS
-        private val OUTBOX_RETRY_BACKOFF_MS = AppConstants.Router.OUTBOX_RETRY_BACKOFF_MS
-        private val NOSTR_OUTBOX_RETRY_BACKOFF_MS = AppConstants.Router.NOSTR_OUTBOX_RETRY_BACKOFF_MS
-        private val HANDSHAKE_RETRY_BACKOFF_MS = AppConstants.Router.HANDSHAKE_RETRY_BACKOFF_MS
         private const val MAX_CANCELLED_SCOPE_REVISIONS = 256
         internal const val EXPIRED_FAILURE_REASON = "Message expired before delivery"
 
@@ -788,26 +785,6 @@ class MessageRouter private constructor(
         }
     }
 
-    fun sendDeliveryAck(messageID: String, toPeerID: String) {
-        // Mesh delivery ACKs are sent by the receiver automatically.
-        // Only route via Nostr when mesh path isn't available or when this is a geohash DM.
-        val sourceGeohash = GeohashConversationRegistry.get(toPeerID)
-        if (sourceGeohash != null) {
-            val recipientHex = GeohashAliasRegistry.get(toPeerID) ?: return
-            val geoIdentity = runCatching { NostrIdentityBridge.deriveIdentity(sourceGeohash, context) }.getOrNull()
-                ?: return
-            nostr.sendDeliveryAckGeohash(messageID, recipientHex, geoIdentity)
-            return
-        }
-        val resolution = ContactDirectory.resolve(toPeerID)
-        val meshTarget = resolution.meshPeerID ?: toPeerID.takeIf { ContactIdentityResolver.isMeshPeerId(it) }
-        val meshReady = meshTarget != null && isReady(mesh, meshTarget)
-        val nostrAllowed = !isStandardNip17PlaintextPeer(toPeerID, resolution.conversationID)
-        if (selectReceiptTransportViaCore(meshReady = meshReady, nostrAllowed = nostrAllowed) == TransportKind.NOSTR) {
-            nostr.sendDeliveryAck(messageID, resolution.noiseKeyHex ?: toPeerID)
-        }
-    }
-
     fun sendFavoriteNotification(toPeerID: String, isFavorite: Boolean) {
         sendFavoriteNotification(
             toPeerID = toPeerID,
@@ -1217,11 +1194,6 @@ class MessageRouter private constructor(
             flushPendingFavoritesLocked(filterPeerID = null, effects = effects)
         }
         executeSideEffects(effects)
-    }
-
-    // Flush everything (rarely used)
-    fun flushAllOutbox() {
-        outbox.keys.toList().forEach { flushOutboxFor(it) }
     }
 
     @Synchronized
@@ -1736,9 +1708,6 @@ class MessageRouter private constructor(
             onMessageExpired?.invoke(messageID)
         } catch (_: Exception) { }
     }
-
-    private fun retryBackoffMs(sendAttempts: Int, useNostrBackoff: Boolean): Long =
-        protocolOutboxRetryBackoffMs(sendAttempts.coerceAtLeast(0).toUInt(), useNostrBackoff).toLong()
 
     private fun isDueForSend(entry: QueuedMessage, nowMs: Long, viaNostr: Boolean): Boolean =
         protocolOutboxEntryIsDue(

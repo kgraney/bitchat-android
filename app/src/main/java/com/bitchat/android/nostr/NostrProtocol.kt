@@ -8,7 +8,6 @@ import com.bitchat.core.PlaceFeedMediaAttachment
 import com.bitchat.core.PlaceFeedThreadReference
 import com.bitchat.core.PrivateMessageOptionsFfi
 import com.bitchat.core.TimestampRandomizationFfi
-import com.bitchat.core.iosParityOpJson
 import com.bitchat.core.nostrCreateBitchatPrivateMessage
 import com.bitchat.core.nostrCreateBridgeMeshEvent
 import com.bitchat.core.nostrCreateBridgePresenceEvent
@@ -28,10 +27,6 @@ import com.bitchat.core.nostrNip17FallbackMessageId
 import com.bitchat.core.nostrNormalizeRelayUrl
 import com.bitchat.core.nostrParseDmRelayList
 import com.bitchat.core.nostrPowIterationBudget
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import com.bitchat.core.placeFeedEncodeImetaTag
-import com.bitchat.core.placeFeedIsValidHexIdentifier
 import com.bitchat.core.placeFeedNormalizePubkeyHex
 import com.bitchat.core.placeFeedNormalizeReactionContent
 import com.bitchat.core.placeFeedParseExpirationSecs
@@ -147,7 +142,6 @@ object NostrProtocol {
      */
     const val MAXIMUM_LEGACY_ENVELOPE_CIPHERTEXT_BYTES = 640 * 1024
 
-    const val MAX_DM_RELAYS = 8
     private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
 
     /**
@@ -291,40 +285,6 @@ object NostrProtocol {
             toRecipient = pair.toRecipient.toAndroidEvent(),
             selfCopy = pair.selfCopy.toAndroidEvent()
         )
-    }
-
-    /**
-     * Creates a standalone NIP-17 self-copy gift-wrap annotated with optional `bitchat-mid` and
-     * `bitchat-wire` tags via `bitchat-core` (`iosParityOpJson("nip17_self_copy_wire_mode")`),
-     * so linked devices mirror BitChat-mode outgoing DMs accurately.
-     */
-    fun createNip17SelfCopyWithWireMode(
-        content: String,
-        recipientPubkey: String,
-        senderIdentity: NostrIdentity,
-        originalMessageId: String? = null,
-        peerWireMode: String? = null,
-        nowUnixSecs: Long = System.currentTimeMillis() / 1000L
-    ): NostrEvent? {
-        return runCatching {
-            val req = JsonObject().apply {
-                addProperty("content", content)
-                addProperty("recipient_pubkey_hex", normalizeHexPubkey(recipientPubkey))
-                addProperty("sender_private_key_hex", senderIdentity.privateKeyHex)
-                if (!originalMessageId.isNullOrBlank()) {
-                    addProperty("original_message_id", originalMessageId)
-                }
-                if (!peerWireMode.isNullOrBlank()) {
-                    addProperty("peer_wire_mode", peerWireMode)
-                }
-                addProperty("now_unix_secs", nowUnixSecs)
-            }
-            val resp = JsonParser.parseString(
-                iosParityOpJson("nip17_self_copy_wire_mode", req.toString())
-            ).asJsonObject
-            val eventJson = resp.get("event_json")?.asString ?: return null
-            NostrEvent.fromJsonString(eventJson)
-        }.getOrNull()
     }
 
     /**
@@ -580,18 +540,6 @@ object NostrProtocol {
     fun normalizeReactionContent(raw: String): String? =
         placeFeedNormalizeReactionContent(raw)
 
-    /** Encode a [MediaAttachment] as a NIP-92 `imeta` tag via `bitchat-core`. */
-    fun imetaTag(attachment: MediaAttachment): List<String> =
-        placeFeedEncodeImetaTag(
-            PlaceFeedMediaAttachment(
-                url = attachment.url,
-                mimeType = attachment.mimeType,
-                sha256Hex = attachment.sha256Hex,
-                sizeBytes = attachment.sizeBytes?.takeIf { it > 0 }?.toUInt(),
-                dimensions = attachment.dimensions
-            )
-        )
-
     /**
      * Parse up to [MAX_ATTACHMENTS_PER_NOTE] validated NIP-92 `imeta` tags via `bitchat-core`.
      */
@@ -612,9 +560,6 @@ object NostrProtocol {
      */
     fun normalizePubkeyHex(raw: String): String? =
         placeFeedNormalizePubkeyHex(raw)
-
-    internal fun isValidHexIdentifier(value: String): Boolean =
-        placeFeedIsValidHexIdentifier(value)
 
     /**
      * Create a geohash-scoped presence event (kind 20001) via `bitchat-core`.
