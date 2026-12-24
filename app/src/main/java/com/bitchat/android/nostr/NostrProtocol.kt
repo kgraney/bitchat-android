@@ -2,13 +2,22 @@ package com.bitchat.android.nostr
 
 import android.util.Log
 import com.bitchat.core.EnvelopeFormat as CoreEnvelopeFormat
+import com.bitchat.core.GeohashTextNoteOptionsFfi
+import com.bitchat.core.NostrException
 import com.bitchat.core.PlaceFeedMediaAttachment
+import com.bitchat.core.PlaceFeedThreadReference
 import com.bitchat.core.PrivateMessageOptionsFfi
 import com.bitchat.core.TimestampRandomizationFfi
 import com.bitchat.core.nostrCreateBitchatPrivateMessage
+import com.bitchat.core.nostrCreateBridgeMeshEvent
+import com.bitchat.core.nostrCreateBridgePresenceEvent
+import com.bitchat.core.nostrCreateDeleteEvent
 import com.bitchat.core.nostrCreateDmRelayListEvent
 import com.bitchat.core.nostrCreateEphemeralGeohashEvent
+import com.bitchat.core.nostrCreateEphemeralGeohashEventWithPow
 import com.bitchat.core.nostrCreateGeohashPresenceEvent
+import com.bitchat.core.nostrCreateGeohashReactionEvent
+import com.bitchat.core.nostrCreateGeohashTextNote
 import com.bitchat.core.nostrCreateNip17PrivateMessageWithSelfCopy
 import com.bitchat.core.nostrCreatePrivateMessageConfigured
 import com.bitchat.core.nostrDecryptPrivateMessageWithOptions
@@ -399,78 +408,60 @@ object NostrProtocol {
         createdAtSeconds: Int = (System.currentTimeMillis() / 1000).toInt(),
         powDifficulty: Int? = null
     ): NostrEvent = withContext(Dispatchers.Default) {
-        val tags = mutableListOf<List<String>>()
-        tags.add(listOf("g", geohash.lowercase()))
-
-        val trimmedNick = nickname?.trim()
-        if (!trimmedNick.isNullOrEmpty()) {
-            tags.add(listOf("n", trimmedNick))
-        }
-
-        if (expiresAtSeconds != null && expiresAtSeconds > 0L) {
-            tags.add(listOf("expiration", expiresAtSeconds.toString()))
-        }
-
-        if (urgent) {
-            tags.add(listOf("t", "urgent"))
-        }
-
-        if (teleported) {
-            tags.add(listOf("t", "teleport"))
-        }
-
-        if (replyTo != null && isValidHexIdentifier(replyTo.rootEventID)) {
-            val rootId = replyTo.rootEventID.lowercase()
-            tags.add(listOf("e", rootId, "", "root"))
-            val directReply = replyTo.replyEventID?.lowercase()
-            if (directReply != null && directReply != rootId && isValidHexIdentifier(directReply)) {
-                tags.add(listOf("e", directReply, "", "reply"))
-            }
-            val authorPubkey = replyTo.replyAuthorPubkey?.lowercase()
-            if (authorPubkey != null && isValidHexIdentifier(authorPubkey)) {
-                tags.add(listOf("p", authorPubkey))
-            }
-        }
-
-        for (attachment in attachments.take(MAX_ATTACHMENTS_PER_NOTE)) {
-            tags.add(imetaTag(attachment))
-        }
-
-        var event = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex,
-            createdAt = createdAtSeconds,
-            kind = NostrKind.TEXT_NOTE,
-            tags = tags,
-            content = content
-        )
-
-        val effectivePow = powDifficulty ?: run {
+        val effectivePow = (powDifficulty ?: run {
             val powSettings = PoWPreferenceManager.getCurrentSettings()
             if (powSettings.enabled && powSettings.difficulty > 0) powSettings.difficulty else 0
-        }
+        }).coerceAtLeast(0)
+
+        val options = GeohashTextNoteOptionsFfi(
+            nickname = nickname,
+            expiresAtSecs = expiresAtSeconds?.takeIf { it > 0L },
+            urgent = urgent,
+            teleported = teleported,
+            replyTo = replyTo?.let {
+                PlaceFeedThreadReference(
+                    rootEventId = it.rootEventID,
+                    replyEventId = it.replyEventID,
+                    replyAuthorPubkey = it.replyAuthorPubkey
+                )
+            },
+            attachments = attachments.map {
+                PlaceFeedMediaAttachment(
+                    url = it.url,
+                    mimeType = it.mimeType,
+                    sha256Hex = it.sha256Hex,
+                    sizeBytes = it.sizeBytes?.takeIf { s -> s > 0 }?.toUInt(),
+                    dimensions = it.dimensions
+                )
+            },
+            extraTags = emptyList(),
+            powDifficulty = effectivePow.toUInt(),
+            powStartNonce = null,
+            powMaxIterations = null
+        )
+
         if (effectivePow > 0) {
-            try {
-                PoWPreferenceManager.startMining()
-                // Expected work is 2^difficulty hashes; allow ~5x that so a requested difficulty
-                // almost never runs out of iterations.
-                val budget = if (effectivePow >= 30) Int.MAX_VALUE
-                else maxOf(2_000_000L, (1L shl effectivePow) * 5L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                // Fail closed: never silently publish an unmined note when PoW was requested.
-                event = NostrProofOfWork.mineEvent(
-                    event = event,
-                    targetDifficulty = effectivePow,
-                    maxIterations = budget
-                ) ?: throw PoWMiningFailedException(effectivePow)
-            } finally {
+            PoWPreferenceManager.startMining()
+        }
+        try {
+            nostrCreateGeohashTextNote(
+                content = content,
+                geohash = geohash,
+                senderPrivateKeyHex = senderIdentity.privateKeyHex,
+                options = options,
+                createdAtSecs = createdAtSeconds.toLong()
+            ).toAndroidEvent()
+        } catch (e: NostrException.PowMiningFailed) {
+            throw PoWMiningFailedException(e.difficulty.toInt())
+        } finally {
+            if (effectivePow > 0) {
                 PoWPreferenceManager.stopMining()
             }
         }
-
-        return@withContext senderIdentity.signEvent(event)
     }
 
     /**
-     * Create a NIP-25 reaction (kind 7) targeting a Place Feed post or reply.
+     * Create a NIP-25 reaction (kind 7) targeting a Place Feed post or reply via `bitchat-core`.
      * Carries the place's `g` tag so the single per-place subscription receives both posts
      * and reactions without extra Tor sockets. Matches iOS `createGeohashReactionEvent`.
      */
@@ -482,27 +473,18 @@ object NostrProtocol {
         senderIdentity: NostrIdentity,
         createdAtSeconds: Int = (System.currentTimeMillis() / 1000).toInt()
     ): NostrEvent = withContext(Dispatchers.Default) {
-        val normalizedEmoji = normalizeReactionContent(emoji) ?: "❤️"
-        val tags = mutableListOf(
-            listOf("g", geohash.lowercase()),
-            listOf("e", targetEventID.trim().lowercase())
-        )
-        val author = targetAuthorPubkey?.trim()?.lowercase()
-        if (author != null && isValidHexIdentifier(author)) {
-            tags.add(listOf("p", author))
-        }
-        val event = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex,
-            createdAt = createdAtSeconds,
-            kind = NostrKind.REACTION,
-            tags = tags,
-            content = normalizedEmoji
-        )
-        return@withContext senderIdentity.signEvent(event)
+        nostrCreateGeohashReactionEvent(
+            emoji = emoji,
+            targetEventId = targetEventID,
+            targetAuthorPubkey = targetAuthorPubkey,
+            geohash = geohash,
+            senderPrivateKeyHex = senderIdentity.privateKeyHex,
+            createdAtSecs = createdAtSeconds.toLong()
+        ).toAndroidEvent()
     }
 
     /**
-     * Create a NIP-09 deletion request (kind 5) for one of our own events.
+     * Create a NIP-09 deletion request (kind 5) for one of our own events via `bitchat-core`.
      * Matches iOS `createDeleteEvent`.
      */
     suspend fun createDeleteEvent(
@@ -511,19 +493,12 @@ object NostrProtocol {
         geohash: String? = null,
         createdAtSeconds: Int = (System.currentTimeMillis() / 1000).toInt()
     ): NostrEvent = withContext(Dispatchers.Default) {
-        val tags = mutableListOf(listOf("e", eventID.trim().lowercase()))
-        val normGeohash = geohash?.trim()?.lowercase()
-        if (!normGeohash.isNullOrEmpty()) {
-            tags.add(listOf("g", normGeohash))
-        }
-        val event = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex,
-            createdAt = createdAtSeconds,
-            kind = NostrKind.DELETION,
-            tags = tags,
-            content = ""
-        )
-        return@withContext senderIdentity.signEvent(event)
+        nostrCreateDeleteEvent(
+            eventId = eventID,
+            senderPrivateKeyHex = senderIdentity.privateKeyHex,
+            geohash = geohash,
+            createdAtSecs = createdAtSeconds.toLong()
+        ).toAndroidEvent()
     }
 
     /**
@@ -630,6 +605,7 @@ object NostrProtocol {
         teleported: Boolean = false
     ): NostrEvent = withContext(Dispatchers.Default) {
         val powSettings = PoWPreferenceManager.getCurrentSettings()
+        val nowUnixSecs = System.currentTimeMillis() / 1000L
         if (!powSettings.enabled || powSettings.difficulty <= 0) {
             return@withContext nostrCreateEphemeralGeohashEvent(
                 content = content,
@@ -637,58 +613,33 @@ object NostrProtocol {
                 senderPrivateKeyHex = senderIdentity.privateKeyHex,
                 nickname = nickname?.takeIf { it.isNotEmpty() },
                 teleported = teleported,
-                nowUnixSecs = System.currentTimeMillis() / 1000L
+                nowUnixSecs = nowUnixSecs
             ).toAndroidEvent()
         }
-
-        val tags = mutableListOf<List<String>>()
-        tags.add(listOf("g", geohash))
-
-        if (!nickname.isNullOrEmpty()) {
-            tags.add(listOf("n", nickname))
-        }
-
-        if (teleported) {
-            // Use tag consistent with event handlers ("t","teleport")
-            tags.add(listOf("t", "teleport"))
-        }
-
-        var event = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex,
-            createdAt = (System.currentTimeMillis() / 1000).toInt(),
-            kind = NostrKind.EPHEMERAL_EVENT,
-            tags = tags,
-            content = content
-        )
 
         Log.d(TAG, "PoW enabled for geohash event: difficulty=${powSettings.difficulty}")
         try {
             PoWPreferenceManager.startMining()
-
-            val minedEvent = NostrProofOfWork.mineEvent(
-                event = event,
-                targetDifficulty = powSettings.difficulty,
-                maxIterations = 2_000_000
-            )
-
-            if (minedEvent != null) {
-                event = minedEvent
-                val actualDifficulty = NostrProofOfWork.calculateDifficulty(event.id)
-                Log.d(TAG, "PoW mining successful: target=${powSettings.difficulty}, actual=$actualDifficulty, nonce=${NostrProofOfWork.getNonce(event)}")
-            } else {
-                Log.w(TAG, "PoW mining failed, proceeding without PoW")
-            }
+            nostrCreateEphemeralGeohashEventWithPow(
+                content = content,
+                geohash = geohash,
+                senderPrivateKeyHex = senderIdentity.privateKeyHex,
+                nickname = nickname?.takeIf { it.isNotEmpty() },
+                teleported = teleported,
+                powDifficulty = powSettings.difficulty.toUInt(),
+                powStartNonce = null,
+                powMaxIterations = 2_000_000uL,
+                nowUnixSecs = nowUnixSecs
+            ).toAndroidEvent()
         } finally {
             PoWPreferenceManager.stopMining()
         }
-
-        return@withContext senderIdentity.signEvent(event)
     }
 
     /**
-     * Create an iOS-compatible public `#mesh` rendezvous event (kind 20000) tagged with `r`
-     * (precision-6 cell), optional `n` (nickname), and optional `m` (`[stableId, meshSenderId,
-     * timestampMs]`) for radio/bridge duplicate reconciliation.
+     * Create an iOS-compatible public `#mesh` rendezvous event (kind 20000) via `bitchat-core`,
+     * tagged with `r` (precision-6 cell), optional `n` (nickname), and optional `m`
+     * (`[stableId, meshSenderId, timestampMs]`) for radio/bridge duplicate reconciliation.
      */
     fun createBridgeMeshEvent(
         content: String,
@@ -698,43 +649,26 @@ object NostrProtocol {
         meshSenderId: String? = null,
         meshTimestampMs: Long? = null,
         createdAtSeconds: Int = (System.currentTimeMillis() / 1000L).toInt()
-    ): NostrEvent {
-        val tags = mutableListOf(listOf("r", cell))
-        nickname?.trim()?.takeIf { it.isNotEmpty() }?.let { tags += listOf("n", it) }
-        val sender = meshSenderId?.trim()?.takeIf { it.isNotEmpty() }
-        if (sender != null && meshTimestampMs != null) {
-            val stableId = com.bitchat.android.model.MeshMessageIdentity.stableID(
-                sender,
-                meshTimestampMs,
-                content
-            )
-            tags += listOf("m", stableId, sender, meshTimestampMs.toString())
-        }
-        val event = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex,
-            createdAt = createdAtSeconds,
-            kind = NostrKind.EPHEMERAL_EVENT,
-            tags = tags,
-            content = content
-        )
-        return senderIdentity.signEvent(event)
-    }
+    ): NostrEvent = nostrCreateBridgeMeshEvent(
+        content = content,
+        cell = cell,
+        senderPrivateKeyHex = senderIdentity.privateKeyHex,
+        nickname = nickname,
+        meshSenderId = meshSenderId,
+        meshTimestampMs = meshTimestampMs?.takeIf { it >= 0L }?.toULong(),
+        createdAtSecs = createdAtSeconds.toLong()
+    ).toAndroidEvent()
 
-    /** Create an iOS-compatible mesh-bridge presence heartbeat (kind 20001) tagged with `r`. */
+    /** Create an iOS-compatible mesh-bridge presence heartbeat (kind 20001) tagged with `r` via `bitchat-core`. */
     fun createBridgePresenceEvent(
         cell: String,
         senderIdentity: NostrIdentity,
         createdAtSeconds: Int = (System.currentTimeMillis() / 1000L).toInt()
-    ): NostrEvent {
-        val event = NostrEvent(
-            pubkey = senderIdentity.publicKeyHex,
-            createdAt = createdAtSeconds,
-            kind = NostrKind.GEOHASH_PRESENCE,
-            tags = listOf(listOf("r", cell)),
-            content = ""
-        )
-        return senderIdentity.signEvent(event)
-    }
+    ): NostrEvent = nostrCreateBridgePresenceEvent(
+        cell = cell,
+        senderPrivateKeyHex = senderIdentity.privateKeyHex,
+        createdAtSecs = createdAtSeconds.toLong()
+    ).toAndroidEvent()
     
     // MARK: - Private Methods
 
