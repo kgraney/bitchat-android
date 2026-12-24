@@ -10,9 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.util.Base64
-import javax.crypto.Cipher
 import javax.crypto.Mac
-import javax.crypto.spec.ChaCha20ParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 class Nip44v2Test {
@@ -190,15 +188,23 @@ class Nip44v2Test {
         nonce: ByteArray,
         paddedPlaintext: ByteArray
     ): String {
+        require(paddedPlaintext.size == 34)
+        // Encrypt a known 1-byte plaintext with the same (convKey, nonce) to recover the
+        // exact NIP-44 ChaCha20 keystream without relying on JCA ChaCha20 provider quirks
+        // (e.g. Conscrypt registered by Robolectric in the same test worker JVM).
+        val basePayload = Base64.getDecoder().decode(nostrNip44EncryptWithNonce("a", convKey, nonce))
+        val baseCt = basePayload.copyOfRange(33, 33 + 34)
+        val knownPadded = ByteArray(34).apply {
+            this[0] = 0
+            this[1] = 1
+            this[2] = 'a'.code.toByte()
+        }
+        val ct = ByteArray(34) { i ->
+            (baseCt[i].toInt() xor knownPadded[i].toInt() xor paddedPlaintext[i].toInt()).toByte()
+        }
+
         val okm = hkdfExpandSha256(convKey, nonce, 76)
-        val chachaKey = okm.copyOfRange(0, 32)
-        val chachaNonce = okm.copyOfRange(32, 44)
         val hmacKey = okm.copyOfRange(44, 76)
-
-        val cipher = Cipher.getInstance("ChaCha20")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(chachaKey, "ChaCha20"), ChaCha20ParameterSpec(chachaNonce, 0))
-        val ct = cipher.doFinal(paddedPlaintext)
-
         val mac = Mac.getInstance("HmacSHA256").run {
             init(SecretKeySpec(hmacKey, "HmacSHA256"))
             update(nonce)
