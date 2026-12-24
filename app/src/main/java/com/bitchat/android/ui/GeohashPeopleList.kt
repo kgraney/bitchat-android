@@ -21,6 +21,10 @@ import com.bitchat.android.ui.theme.colorForPeer
 import com.bitchat.android.R
 import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.ui.theme.PaperType
+import com.bitchat.core.NicknameSuffixModeFfi
+import com.bitchat.core.nicknameDisambiguatedDisplayName
+import com.bitchat.core.nicknameDuplicateBaseNames
+import com.bitchat.core.nicknameIdentitySuffix4
 import java.util.*
 
 data class GeoPerson(
@@ -193,11 +197,7 @@ internal data class GeohashPeopleSections(
  * Matching is case-insensitive to mirror geohash chat's nickname collision handling.
  */
 internal fun duplicateGeohashBaseNames(people: List<GeoPerson>): Set<String> =
-    people
-        .groupingBy { canonicalNicknameBase(it.displayName) }
-        .eachCount()
-        .filterValues { it > 1 }
-        .keys
+    nicknameDuplicateBaseNames(people.map { it.displayName }).toSet()
 
 /**
  * The same `#abcd` disambiguator used by geohash chat.
@@ -207,17 +207,18 @@ internal fun duplicateGeohashBaseNames(people: List<GeoPerson>): Set<String> =
  */
 internal fun geohashIdentitySuffix(person: GeoPerson, showHashSuffix: Boolean): String {
     if (!showHashSuffix) return ""
-    return "#${person.id.takeLast(4)}"
+    return "#${nicknameIdentitySuffix4(person.id, NicknameSuffixModeFfi.GEOHASH_SUFFIX4)}"
 }
 
 internal fun disambiguatedGeohashDisplayName(
     person: GeoPerson,
     duplicateBaseNames: Set<String>,
-): String {
-    val baseName = splitSuffix(person.displayName.trim()).first
-    val showSuffix = canonicalNicknameBase(baseName) in duplicateBaseNames
-    return baseName + geohashIdentitySuffix(person, showSuffix)
-}
+): String = nicknameDisambiguatedDisplayName(
+    peerId = person.id,
+    rawNickname = person.displayName,
+    duplicateBases = duplicateBaseNames.toList(),
+    mode = NicknameSuffixModeFfi.GEOHASH_SUFFIX4
+)
 
 /**
  * Split announced identities by how they entered this geohash. Bare `anon` heartbeat identities

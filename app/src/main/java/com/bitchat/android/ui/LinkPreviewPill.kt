@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bitchat.core.RichTextTokenKindFfi
+import com.bitchat.core.richTextExtractSafeUrls
 import com.bitchat.android.core.ui.component.paper.PaperIcons
 import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.ui.theme.BitchatFontFamily
@@ -136,44 +138,26 @@ fun LinkPreviewPill(
 object URLDetector {
     
     // Regex pattern for URL detection (matches common URL patterns)
-    private val urlRegex = Regex(
-        """(?i)\b(?:https?://|www\d{0,3}[.]|[a-z0-9.\-]+[.][a-z]{2,4}/)(?:[^\s()<>]+|\([^\s()<>]+\))+(?:\([^\s()<>]+\)|[^\s`!()\[\]{};:'".,<>?«»""''])""",
-        RegexOption.IGNORE_CASE
-    )
-    
     data class UrlMatch(
         val url: String,
         val range: IntRange
     )
-    
+
     /**
-     * Extract URLs from text content
-     * Returns list of URL matches with their positions in the text
+     * Extract safe `http(s)` URLs from text content using the linear-time tokenizer in `bitchat-core`.
      */
     fun extractUrls(text: String): List<UrlMatch> {
-        val urls = mutableListOf<UrlMatch>()
-        val matches = urlRegex.findAll(text)
-        
-        for (match in matches) {
-            var url = match.value
-            val start = match.range.first
-            val end = match.range.last
-            
-            // Add protocol if missing
-            if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                url = "https://$url"
-            }
-            
-            urls.add(UrlMatch(url, start..end))
+        if (text.isEmpty() || (text.indexOf('.') < 0 && text.indexOf(':') < 0)) return emptyList()
+        return richTextExtractSafeUrls(text).mapNotNull { token ->
+            val kind = token.kind as? RichTextTokenKindFfi.Url ?: return@mapNotNull null
+            val start = token.startUtf16.toInt()
+            val endExclusive = token.endUtf16.toInt()
+            if (endExclusive <= start) null else UrlMatch(kind.openUrl, start until endExclusive)
         }
-        
-        return urls
     }
-    
+
     /**
-     * Check if a string contains any URLs
+     * Check if a string contains any safe URLs.
      */
-    fun containsUrls(text: String): Boolean {
-        return urlRegex.containsMatchIn(text)
-    }
+    fun containsUrls(text: String): Boolean = extractUrls(text).isNotEmpty()
 }

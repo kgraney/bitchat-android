@@ -1,18 +1,15 @@
 package com.bitchat.android.ui
 
-import androidx.compose.ui.text.AnnotatedString
-import android.util.Patterns
+import com.bitchat.core.RichTextTokenKindFfi
+import com.bitchat.core.richTextExtractSafeUrls
+import com.bitchat.core.richTextFindStandaloneGeohashes
 
 /**
- * Utilities for parsing special tokens in chat messages (geohashes, etc.).
+ * Utilities for parsing special tokens in chat messages (geohashes, URLs).
+ *
+ * Backed by the linear-time, zero-backtracking UTF-16 tokenizer in `bitchat-core`.
  */
 object MessageSpecialParser {
-    // Standalone geohash pattern like "#9q" or longer. Word boundaries enforced.
-    // Geohash alphabet is base32: 0123456789bcdefghjkmnpqrstuvwxyz
-    private val standaloneGeohashRegex = Regex("(^|[^A-Za-z0-9_#])#([0-9bcdefghjkmnpqrstuvwxyz]{2,})($|[^A-Za-z0-9_])", RegexOption.IGNORE_CASE)
-    private val bareDomainRegex = Regex("(?<!@)(?<![A-Za-z0-9_-])([A-Za-z0-9-]+\\.[A-Za-z]{2,}(?:/[A-Za-z0-9@:%._+~#=/?&!$'()*,-]*)?)")
-    private val trailingPunctuation = charArrayOf('.', ',', ';', ':', '!', '?', '\'', '"')
-
     data class GeohashMatch(val start: Int, val endExclusive: Int, val geohash: String)
     data class UrlMatch(val start: Int, val endExclusive: Int, val url: String)
 
@@ -22,90 +19,28 @@ object MessageSpecialParser {
      */
     fun findStandaloneGeohashes(text: String): List<GeohashMatch> {
         if (text.isEmpty() || text.indexOf('#') < 0) return emptyList()
-        val matches = mutableListOf<GeohashMatch>()
-        var index = 0
-        while (index < text.length) {
-            val m = standaloneGeohashRegex.find(text, index) ?: break
-            // Adjust to only cover the geohash token starting at '#'
-            val fullRange = m.range
-            // Find the '#' within this match substring
-            val sub = text.substring(fullRange)
-            val hashPos = sub.indexOf('#')
-            if (hashPos >= 0) {
-                val tokenStart = fullRange.first + hashPos
-                // Consume '#' + geohash letters
-                var cursor = tokenStart + 1
-                while (cursor < text.length) {
-                    val ch = text[cursor].lowercaseChar()
-                    val isGeoChar = (ch in '0'..'9') || (ch in "bcdefghjkmnpqrstuvwxyz")
-                    if (!isGeoChar) break
-                    cursor++
-                }
-                val token = text.substring(tokenStart + 1, cursor)
-                if (token.length >= 2) {
-                    matches.add(GeohashMatch(tokenStart, cursor, token.lowercase()))
-                }
-                index = cursor
-            } else {
-                index = fullRange.last + 1
-            }
+        return richTextFindStandaloneGeohashes(text).map { token ->
+            GeohashMatch(
+                start = token.startUtf16.toInt(),
+                endExclusive = token.endUtf16.toInt(),
+                geohash = token.normalized
+            )
         }
-        return matches
     }
 
     /**
-     * Detect URLs in text. Supports http(s) schemes, www.* domains, and bare domains with TLDs.
-     * Trailing punctuation like '.', ',', ')', '!' is trimmed from the match.
+     * Detect safe `http(s)` URLs in text (explicit scheme, `www.*`, or bare domains).
+     * Trailing sentence punctuation and unbalanced closing brackets are trimmed by `bitchat-core`.
      */
     fun findUrls(text: String): List<UrlMatch> {
         if (text.isEmpty() || (text.indexOf('.') < 0 && text.indexOf(':') < 0)) return emptyList()
-        val results = mutableListOf<UrlMatch>()
-
-        // 1) Use Android's WEB_URL for robust detection of http(s) and www.*
-        val webUrl = Patterns.WEB_URL
-        val matcher = webUrl.matcher(text)
-        while (matcher.find()) {
-            var start = matcher.start()
-            var endExclusive = matcher.end()
-            var token = text.substring(start, endExclusive)
-
-            // Trim trailing punctuation
-            while (token.isNotEmpty() && token.last() in trailingPunctuation) {
-                endExclusive -= 1
-                token = text.substring(start, endExclusive)
-            }
-            results.add(UrlMatch(start, endExclusive, token))
+        return richTextExtractSafeUrls(text).mapNotNull { token ->
+            val kind = token.kind as? RichTextTokenKindFfi.Url ?: return@mapNotNull null
+            UrlMatch(
+                start = token.startUtf16.toInt(),
+                endExclusive = token.endUtf16.toInt(),
+                url = kind.displayText
+            )
         }
-
-        // 2) Bare-domain fallback for things WEB_URL can miss (e.g., google.com)
-        for (m in bareDomainRegex.findAll(text)) {
-            val start = m.range.first
-            var endExclusive = m.range.last + 1
-            var token = text.substring(start, endExclusive)
-
-            // Exclude if overlaps any already-found match
-            val overlapsExisting = results.any { start < it.endExclusive && endExclusive > it.start }
-            if (overlapsExisting) continue
-
-            // Skip emails
-            if (token.contains('@')) continue
-
-            // Trim trailing punctuation
-            while (token.isNotEmpty() && token.last() in trailingPunctuation) {
-                endExclusive -= 1
-                token = text.substring(start, endExclusive)
-            }
-
-            // Require at least one dot
-            if (!token.contains('.')) continue
-
-            results.add(UrlMatch(start, endExclusive, token))
-        }
-
-        // Sort by start index
-        results.sortBy { it.start }
-        return results
     }
 }
-
-

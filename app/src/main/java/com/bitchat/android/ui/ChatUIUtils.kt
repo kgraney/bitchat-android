@@ -19,9 +19,19 @@ import com.bitchat.android.util.RtlBidiHelper
 import com.bitchat.android.ui.theme.PaperPalette
 import com.bitchat.android.ui.theme.ChatVisualTokens
 import com.bitchat.android.ui.theme.colorForPeer
+import com.bitchat.core.NamedPeerEntryFfi
+import com.bitchat.core.NicknameResolutionFfi
+import com.bitchat.core.NicknameSuffixModeFfi
+import com.bitchat.core.RichTextTokenKindFfi
+import com.bitchat.core.nicknameCanonical
+import com.bitchat.core.nicknameCanonicalBase
+import com.bitchat.core.nicknameDisambiguatedDisplayName
+import com.bitchat.core.nicknameDuplicateBaseNames
+import com.bitchat.core.nicknameIdentitySuffix4
+import com.bitchat.core.nicknameResolvePeerId
 import com.bitchat.core.protocolIsUnannouncedNickname
+import com.bitchat.core.richTextTokenize
 import java.text.SimpleDateFormat
-import java.text.Normalizer
 import java.util.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -66,10 +76,6 @@ internal const val MENTION_CHIP_ALPHA_SELF = ChatVisualTokens.HighlightAlpha
  * rendered transcript styles the complete token.
  */
 internal val MENTION_TOKEN_REGEX = Regex("@([\\p{L}0-9_]+(?:#[a-fA-F0-9]{4})?)")
-
-private val HASHTAG_TOKEN_REGEX = Regex("#([a-zA-Z0-9_]+)")
-private const val EMAIL_LOCAL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_%+"
-private const val URL_TRAILING_PUNCTUATION = ".,;:!?'\""
 
 /**
  * Get RSSI-based color for signal strength visualization
@@ -194,38 +200,25 @@ internal sealed class NicknameResolution {
     data object Ambiguous : NicknameResolution()
 }
 
-private fun canonicalNickname(name: String): String = Normalizer.normalize(
-    Normalizer.normalize(name.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT),
-    Normalizer.Form.NFC
-)
+private fun canonicalNickname(name: String): String = nicknameCanonical(name)
 
 internal fun resolvePeerIDForNickname(
     query: String,
     nicknames: Map<String, String>,
     suffixOf: (String) -> String = { "#${it.take(4)}" },
 ): NicknameResolution {
-    val target = query.trim().removePrefix("@")
-    if (target.isEmpty()) return NicknameResolution.None
-
-    val (base, suffix) = splitSuffix(target)
-    val matches = linkedSetOf<String>()
-    for ((peerID, nickname) in nicknames) {
-        // A claimed suffix is display text, never proof of the peer's identity.
-        val nick = splitSuffix(nickname.trim()).first
-        if (suffix.isEmpty() && canonicalNickname(nick) == canonicalNickname(base)) {
-            matches.add(peerID)
-            continue
-        }
-        if (suffix.isNotEmpty() && canonicalNickname(nick) == canonicalNickname(base)) {
-            if (suffixOf(peerID).equals(suffix, ignoreCase = true)) {
-                matches.add(peerID)
-            }
-        }
+    val mode = if (suffixOf("11112222").equals("#2222", ignoreCase = true)) {
+        NicknameSuffixModeFfi.GEOHASH_SUFFIX4
+    } else {
+        NicknameSuffixModeFfi.MESH_PREFIX4
     }
-    return when (matches.size) {
-        0 -> NicknameResolution.None
-        1 -> NicknameResolution.Unique(matches.first())
-        else -> NicknameResolution.Ambiguous
+    val entries = nicknames.entries.map { (peerID, nickname) ->
+        NamedPeerEntryFfi(id = peerID, nickname = nickname)
+    }
+    return when (val resolved = nicknameResolvePeerId(query, entries, mode)) {
+        is NicknameResolutionFfi.Unique -> NicknameResolution.Unique(resolved.id)
+        NicknameResolutionFfi.None -> NicknameResolution.None
+        NicknameResolutionFfi.Ambiguous -> NicknameResolution.Ambiguous
     }
 }
 
@@ -236,16 +229,13 @@ internal fun uniquePeerIDForNickname(
 ): String? = (resolvePeerIDForNickname(query, nicknames, suffixOf) as? NicknameResolution.Unique)?.peerID
 
 /** First four hex characters of a mesh peer ID, matching mention coloring. */
-internal fun meshPeerSuffix(peerID: String): String = "#${peerID.take(4)}"
+internal fun meshPeerSuffix(peerID: String): String =
+    "#${nicknameIdentitySuffix4(peerID, NicknameSuffixModeFfi.MESH_PREFIX4)}"
 
-internal fun canonicalNicknameBase(name: String): String = canonicalNickname(splitSuffix(name.trim()).first)
+internal fun canonicalNicknameBase(name: String): String = nicknameCanonicalBase(name)
 
 internal fun duplicateMeshBaseNames(nicknames: Map<String, String>): Set<String> =
-    nicknames.values
-        .groupingBy { canonicalNicknameBase(it) }
-        .eachCount()
-        .filterValues { it > 1 }
-        .keys
+    nicknameDuplicateBaseNames(nicknames.values.toList()).toSet()
 
 /**
  * People-list / autocomplete suffix for a mesh peer.
@@ -266,11 +256,12 @@ internal fun disambiguatedMeshDisplayName(
     peerID: String,
     displayName: String,
     duplicateBaseNames: Set<String>,
-): String {
-    val baseName = splitSuffix(displayName.trim()).first
-    val showSuffix = canonicalNickname(baseName) in duplicateBaseNames
-    return baseName + meshIdentitySuffix(peerID, displayName, showSuffix)
-}
+): String = nicknameDisambiguatedDisplayName(
+    peerId = peerID,
+    rawNickname = displayName,
+    duplicateBases = duplicateBaseNames.toList(),
+    mode = NicknameSuffixModeFfi.MESH_PREFIX4
+)
 
 /**
  * Build a case-insensitive mention-token lookup from canonical peer identities.
@@ -422,71 +413,7 @@ private fun appendIOSFormattedContent(
         return
     }
 
-    val hashtagMatches = HASHTAG_TOKEN_REGEX.findAll(content).toList()
-    val mentionMatches = MENTION_TOKEN_REGEX.findAll(content).toList()
-    
-    // Combine and sort matches, but exclude hashtags that overlap with mentions
-    val mentionRanges = mentionMatches.map { it.range }
-    fun overlapsMention(range: IntRange): Boolean {
-        return mentionRanges.any { mentionRange ->
-            range.first < mentionRange.last && range.last > mentionRange.first
-        }
-    }
-    
-    val allMatches = mutableListOf<Pair<IntRange, String>>()
-    
-    // Add hashtag matches that don't overlap with mentions
-    for (match in hashtagMatches) {
-        if (!overlapsMention(match.range)) {
-            allMatches.add(match.range to "hashtag")
-        }
-    }
-    
-    // Add mention matches that are not the domain half of an email address.
-    for (match in mentionMatches) {
-        val before = content.getOrNull(match.range.first - 1)
-        if (before != null && before in EMAIL_LOCAL_CHARS) continue
-        allMatches.add(match.range to "mention")
-    }
-
-    // Add standalone geohash matches (e.g., "#9q") that are not part of another word
-    // We use MessageSpecialParser to find exact ranges; then merge with existing ranges avoiding overlaps
-    val geoMatches = MessageSpecialParser.findStandaloneGeohashes(content)
-    for (gm in geoMatches) {
-        val range = gm.start until gm.endExclusive
-        if (!overlapsMention(range)) {
-            allMatches.add(range to "geohash")
-        }
-    }
-
-    // Add URL matches (http/https/www/bare domains). Exclude overlaps with mentions.
-    val urlMatches = MessageSpecialParser.findUrls(content)
-    for (um in urlMatches) {
-        val range = um.start until um.endExclusive
-        if (!overlapsMention(range)) {
-            allMatches.add(range to "url")
-        }
-    }
-
-    // Remove generic hashtag matches that overlap with detected geohash ranges to avoid duplicate rendering
-    fun rangesOverlap(a: IntRange, b: IntRange): Boolean {
-        return a.first < b.last && a.last > b.first
-    }
-    val urlRanges = allMatches.filter { it.second == "url" }.map { it.first }
-    val geoRanges = allMatches.filter { it.second == "geohash" }.map { it.first }
-    if (geoRanges.isNotEmpty() || urlRanges.isNotEmpty()) {
-        val iterator = allMatches.listIterator()
-        while (iterator.hasNext()) {
-            val (range, type) = iterator.next()
-            // Remove generic hashtags that overlap with geohashes or URLs, and geohashes that overlap with URLs
-            val overlapsGeo = geoRanges.any { rangesOverlap(range, it) }
-            val overlapsUrl = urlRanges.any { rangesOverlap(range, it) }
-            if ((type == "hashtag" && (overlapsGeo || overlapsUrl)) || (type == "geohash" && overlapsUrl)) iterator.remove()
-        }
-    }
-    
-    allMatches.sortBy { it.first.first }
-
+    val tokens = richTextTokenize(content)
     val linkStyle = SpanStyle(
         color = linkColor,
         fontWeight = FontWeight.Medium,
@@ -495,22 +422,24 @@ private fun appendIOSFormattedContent(
 
     var lastEnd = 0
 
-    for ((range, type) in allMatches) {
-        // Add text before match
-        if (lastEnd < range.first) {
-            val beforeText = content.substring(lastEnd, range.first)
+    for (token in tokens) {
+        val start = token.startUtf16.toInt()
+        val end = token.endUtf16.toInt()
+        if (start < lastEnd || end > content.length) continue
+
+        // Add plain text before match
+        if (lastEnd < start) {
+            val beforeText = content.substring(lastEnd, start)
             if (beforeText.isNotEmpty()) {
                 builder.pushStyle(plainStyle)
                 builder.append(beforeText)
                 builder.pop()
             }
         }
-        
-        // Add styled match
-        val matchText = content.substring(range.first, range.last + 1)
-        when (type) {
-            "mention" -> {
-                // iOS-style mention with hashtag suffix support
+
+        val matchText = content.substring(start, end)
+        when (val kind = token.kind) {
+            is RichTextTokenKindFfi.Mention -> {
                 val mentionWithoutAt = matchText.removePrefix("@")
                 val (mBase, mSuffix) = splitSuffix(mentionWithoutAt)
 
@@ -530,8 +459,6 @@ private fun appendIOSFormattedContent(
                 val chipAlpha = if (isMentionToMe) MENTION_CHIP_ALPHA_SELF else MENTION_CHIP_ALPHA
                 val mentionWeight = if (isMentionToMe || onInk) FontWeight.Bold else FontWeight.SemiBold
 
-                // Coloured text only, except a mention of you, which gets a soft rounded
-                // background. Not on solid ink bubbles, where it would be a grey box.
                 val displayBase = "@${truncateNickname(mBase)}"
                 val isolated = RtlBidiHelper.isolateLtr(displayBase + mSuffix)
                 val tokenStart = builder.length + 1
@@ -556,7 +483,6 @@ private fun appendIOSFormattedContent(
                     end = baseEnd
                 )
 
-                // Hashtag suffix in lighter color
                 if (mSuffix.isNotEmpty()) {
                     builder.addStyle(
                         SpanStyle(
@@ -568,67 +494,45 @@ private fun appendIOSFormattedContent(
                     )
                 }
             }
-            "hashtag" -> {
-                // Render general hashtags like normal content
+            is RichTextTokenKindFfi.Hashtag -> {
                 builder.pushStyle(plainStyle)
                 builder.append(RtlBidiHelper.isolateLtr(matchText))
                 builder.pop()
             }
-            else -> {
-                if (type == "geohash") {
-                    // Style geohash as a link and add click annotation
-                    builder.pushStyle(linkStyle)
-                    val isolated = RtlBidiHelper.isolateLtr(matchText)
-                    val start = builder.length + 1
-                    builder.append(isolated)
-                    val end = builder.length - 1
-                    val geohash = matchText.removePrefix("#").lowercase()
-                    builder.addStringAnnotation(
-                        tag = "geohash_click",
-                        annotation = geohash,
-                        start = start,
-                        end = end
-                    )
-                    builder.pop()
-                } else if (type == "url") {
-                    // Keep wrapping punctuation outside the LTR isolate and link style,
-                    // while preserving balanced delimiters inside URLs (e.g. Wikipedia paths).
-                    val (linkText, trailing) = splitTrailingUrlPunctuation(matchText)
-                    if (linkText.isEmpty()) {
-                        builder.pushStyle(plainStyle)
-                        builder.append(matchText)
-                        builder.pop()
-                    } else {
-                        builder.pushStyle(linkStyle)
-                        val isolated = RtlBidiHelper.isolateLtr(linkText)
-                        val start = builder.length + 1
-                        builder.append(isolated)
-                        val end = builder.length - 1
-                        builder.addStringAnnotation(
-                            tag = "url_click",
-                            annotation = linkText,
-                            start = start,
-                            end = end
-                        )
-                        builder.pop()
-                        if (trailing.isNotEmpty()) {
-                            builder.pushStyle(plainStyle)
-                            builder.append(trailing)
-                            builder.pop()
-                        }
-                    }
-                } else {
-                    // Fallback: treat as normal text
-                    builder.pushStyle(plainStyle)
-                    builder.append(matchText)
-                    builder.pop()
-                }
+            is RichTextTokenKindFfi.Geohash -> {
+                builder.pushStyle(linkStyle)
+                val isolated = RtlBidiHelper.isolateLtr(matchText)
+                val annoStart = builder.length + 1
+                builder.append(isolated)
+                val annoEnd = builder.length - 1
+                builder.addStringAnnotation(
+                    tag = "geohash_click",
+                    annotation = kind.geohash,
+                    start = annoStart,
+                    end = annoEnd
+                )
+                builder.pop()
+            }
+            is RichTextTokenKindFfi.Url -> {
+                val linkText = kind.displayText
+                builder.pushStyle(linkStyle)
+                val isolated = RtlBidiHelper.isolateLtr(linkText)
+                val annoStart = builder.length + 1
+                builder.append(isolated)
+                val annoEnd = builder.length - 1
+                builder.addStringAnnotation(
+                    tag = "url_click",
+                    annotation = linkText,
+                    start = annoStart,
+                    end = annoEnd
+                )
+                builder.pop()
             }
         }
-        
-        lastEnd = range.last + 1
+
+        lastEnd = end
     }
-    
+
     // Add remaining text
     if (lastEnd < content.length) {
         val remainingText = content.substring(lastEnd)
@@ -636,29 +540,4 @@ private fun appendIOSFormattedContent(
         builder.append(remainingText)
         builder.pop()
     }
-}
-
-private fun splitTrailingUrlPunctuation(url: String): Pair<String, String> {
-    var end = url.length
-    while (end > 0) {
-        val last = url[end - 1]
-        val shouldTrim = when (last) {
-            in URL_TRAILING_PUNCTUATION -> true
-            ')' -> countChar(url, ')', end) > countChar(url, '(', end)
-            ']' -> countChar(url, ']', end) > countChar(url, '[', end)
-            '}' -> countChar(url, '}', end) > countChar(url, '{', end)
-            else -> false
-        }
-        if (!shouldTrim) break
-        end--
-    }
-    return url.substring(0, end) to url.substring(end)
-}
-
-private fun countChar(text: String, target: Char, endExclusive: Int): Int {
-    var count = 0
-    for (i in 0 until endExclusive) {
-        if (text[i] == target) count++
-    }
-    return count
 }

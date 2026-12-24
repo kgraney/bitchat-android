@@ -1,5 +1,10 @@
 package com.bitchat.android.groups
 
+import com.bitchat.core.MemberCandidateFfi
+import com.bitchat.core.MemberSelectionResultFfi
+import com.bitchat.core.nicknameCanonical
+import com.bitchat.core.nicknameParseMemberSelector
+import com.bitchat.core.nicknameResolveMemberSelector
 import com.bitchat.android.R
 import com.bitchat.core.GroupStateTransitionDecision
 import com.bitchat.core.groupEvaluateStateTransition
@@ -114,16 +119,16 @@ internal class GroupCoordinator(
         asAdmin(conversationID) {
             val selector = MemberSelector.parse(rawName)
                 ?: return@asAdmin error(R.string.group_usage_invite)
-            val matches = environment.contacts().filter {
-                selector.matches(it.nickname, it.fingerprint)
+            val candidates = environment.contacts().map {
+                MemberCandidateFfi(id = it.fingerprint, nickname = it.nickname, fingerprintHex = it.fingerprint)
             }
-            when (matches.size) {
-                0 -> error(R.string.group_user_not_found, selector.nickname)
-                1 -> invite(conversationID, listOf(matches.single().fingerprint))
-                else -> error(
+            when (val resolved = nicknameResolveMemberSelector(rawName, candidates)) {
+                MemberSelectionResultFfi.None -> error(R.string.group_user_not_found, selector.nickname)
+                is MemberSelectionResultFfi.Unique -> invite(conversationID, listOf(resolved.id))
+                is MemberSelectionResultFfi.Ambiguous -> error(
                     R.string.group_name_ambiguous,
                     selector.nickname,
-                    MemberSelector.choices(matches.map { it.nickname to it.fingerprint })
+                    resolved.disambiguators.joinToString()
                 )
             }
         }
@@ -147,16 +152,16 @@ internal class GroupCoordinator(
         asAdmin(conversationID) { record ->
             val selector = MemberSelector.parse(rawName)
                 ?: return@asAdmin error(R.string.group_usage_remove)
-            val matches = record.group.members.filter {
-                selector.matches(it.nickname, it.fingerprint)
+            val candidates = record.group.members.map {
+                MemberCandidateFfi(id = it.fingerprint, nickname = it.nickname, fingerprintHex = it.fingerprint)
             }
-            when (matches.size) {
-                0 -> error(R.string.group_not_a_member, selector.nickname)
-                1 -> remove(conversationID, matches.single().fingerprint)
-                else -> error(
+            when (val resolved = nicknameResolveMemberSelector(rawName, candidates)) {
+                MemberSelectionResultFfi.None -> error(R.string.group_not_a_member, selector.nickname)
+                is MemberSelectionResultFfi.Unique -> remove(conversationID, resolved.id)
+                is MemberSelectionResultFfi.Ambiguous -> error(
                     R.string.group_name_ambiguous,
                     selector.nickname,
-                    MemberSelector.choices(matches.map { it.nickname to it.fingerprint })
+                    resolved.disambiguators.joinToString()
                 )
             }
         }
@@ -508,18 +513,15 @@ internal class GroupCoordinator(
 /** `@name` or `@name#suffix`, for telling apart people who use the same name. */
 internal class MemberSelector private constructor(val nickname: String, private val suffix: String) {
     fun matches(nickname: String, fingerprint: String): Boolean =
-        nickname.equals(this.nickname, ignoreCase = true) && fingerprint.endsWith(suffix)
+        nicknameCanonical(nickname) == nicknameCanonical(this.nickname) &&
+            fingerprint.lowercase().endsWith(suffix)
 
     companion object {
-        private val SUFFIX = Regex("^[0-9a-f]{4,64}$")
-
         fun parse(raw: String): MemberSelector? {
-            val text = raw.trim().removePrefix("@")
-            val nickname = text.substringBeforeLast('#')
-            val suffix = text.substringAfterLast('#', "").lowercase()
-            if (nickname.isEmpty()) return null
-            if ('#' in text && !SUFFIX.matches(suffix)) return null
-            return MemberSelector(nickname, suffix)
+            val trimmed = raw.trim().removePrefix("@").trim()
+            val parsed = nicknameParseMemberSelector(raw) ?: return null
+            if ('#' in trimmed && parsed.hexSuffix == null) return null
+            return MemberSelector(parsed.baseName, parsed.hexSuffix.orEmpty())
         }
 
         fun choices(people: List<Pair<String, String>>): String =

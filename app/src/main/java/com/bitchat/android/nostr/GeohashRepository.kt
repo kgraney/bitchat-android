@@ -4,6 +4,12 @@ import android.app.Application
 import com.bitchat.android.model.PeerNickname
 import com.bitchat.android.ui.ChatState
 import com.bitchat.android.ui.GeoPerson
+import com.bitchat.core.NamedPeerEntryFfi
+import com.bitchat.core.NicknameResolutionFfi
+import com.bitchat.core.NicknameSuffixModeFfi
+import com.bitchat.core.nicknameFindGeohashPubkeyForBlock
+import com.bitchat.core.nicknameFindPubkeyByShortId
+import com.bitchat.core.nicknameResolvePeerId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -64,52 +70,42 @@ class GeohashRepository(
      */
     @Synchronized
     fun findPubkeyByNickname(targetNickname: String): String? {
-        // Same unique-or-nil rule as mesh: colliding nicks must use the
-        // people-list suffix (last four hex characters of the pubkey).
-        return com.bitchat.android.ui.uniquePeerIDForNickname(
-            targetNickname,
-            geoNicknames,
-        ) { pubkey -> "#${pubkey.takeLast(4)}" }
+        val entries = geoNicknames.entries.map { (pubkey, name) ->
+            NamedPeerEntryFfi(id = pubkey, nickname = name)
+        }
+        return (nicknameResolvePeerId(
+            query = targetNickname,
+            peers = entries,
+            mode = NicknameSuffixModeFfi.GEOHASH_SUFFIX4
+        ) as? NicknameResolutionFfi.Unique)?.id
     }
 
     /** Resolve a block command within the displayed channel, including anonymous senders. */
     fun findPubkeyForGeohashBlock(geohash: String, targetNickname: String): String? {
-        val base = targetNickname.substringBefore('#')
-        val suffix = targetNickname.substringAfter('#', missingDelimiterValue = "")
-        if (base.isEmpty() || ('#' in targetNickname && suffix.length != 4)) return null
-
-        fun matches(pubkey: String, name: String): Boolean =
-            name.substringBefore('#').equals(base, ignoreCase = true) &&
-                (suffix.isEmpty() || pubkey.endsWith(suffix, ignoreCase = true))
-
         val snapshot = participantStore.snapshots.value
-        val candidates = mutableSetOf<String>()
+        val entries = ArrayList<NamedPeerEntryFfi>()
         for (pubkey in snapshot.participants[geohash].orEmpty().keys) {
             if (dataManager.isGeohashUserBlocked(pubkey)) continue
-            if (matches(pubkey, snapshot.nicknames[pubkey] ?: "anon")) candidates.add(pubkey)
+            entries += NamedPeerEntryFfi(id = pubkey, nickname = snapshot.nicknames[pubkey] ?: "anon")
         }
         // A person can age out of presence while their message is still visible.
         for (message in state.getChannelMessagesValue()["geo:$geohash"].orEmpty()) {
             val pubkey = message.senderNostrPubkey?.lowercase() ?: continue
             if (dataManager.isGeohashUserBlocked(pubkey)) continue
-            if (matches(pubkey, message.originalSender ?: message.sender)) candidates.add(pubkey)
+            entries += NamedPeerEntryFfi(id = pubkey, nickname = message.originalSender ?: message.sender)
         }
-        return candidates.singleOrNull()
+        return (nicknameFindGeohashPubkeyForBlock(targetNickname, entries) as? NicknameResolutionFfi.Unique)?.id
     }
 
     @Synchronized
     fun findPubkeyByShortId(shortId: String): String? {
-        val needle = shortId.trim().lowercase()
-        if (needle.isEmpty()) return null
-        // An 8-hex sender id is only a prefix. Two participants can share it, and the
-        // first map hit would open a DM with the wrong person. Normalize hex case before
-        // deduplicating so the same key stored in different cases counts once.
         val keys = LinkedHashSet<String>()
         geoNicknames.keys.forEach { keys.add(it.lowercase()) }
         geohashParticipants.values.forEach { participants ->
             participants.keys.forEach { keys.add(it.lowercase()) }
         }
-        return keys.filter { it.startsWith(needle) }.singleOrNull()
+        val entries = keys.map { NamedPeerEntryFfi(id = it, nickname = "") }
+        return (nicknameFindPubkeyByShortId(shortId, entries) as? NicknameResolutionFfi.Unique)?.id
     }
 
     // peerID alias -> nostr pubkey mapping for geohash DMs and temp aliases

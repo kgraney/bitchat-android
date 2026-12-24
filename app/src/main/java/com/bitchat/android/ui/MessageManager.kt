@@ -5,6 +5,8 @@ import com.bitchat.android.model.DeliveryStatus
 import com.bitchat.android.model.MessageReactionCodec
 import com.bitchat.android.model.canBecome
 import com.bitchat.android.services.ContactDirectory
+import com.bitchat.core.RichTextTokenKindFfi
+import com.bitchat.core.richTextTokenize
 import java.util.*
 import java.util.Collections
 
@@ -12,9 +14,6 @@ import java.util.Collections
  * Handles all message-related operations including deduplication and organization
  */
 class MessageManager(private val state: ChatState) {
-    private val mentionRegex = Regex("@([a-zA-Z0-9_]+)")
-    private val channelRegex = Regex("#([a-zA-Z0-9_]+)")
-    
     // Message deduplication for duplicate deliveries from multiple local transports.
     private val processedUIMessages = Collections.synchronizedSet(mutableSetOf<String>())
     private val recentSystemEvents = Collections.synchronizedMap(mutableMapOf<String, Long>())
@@ -460,19 +459,21 @@ class MessageManager(private val state: ChatState) {
     
     fun parseMentions(content: String, peerNicknames: Set<String>, currentNickname: String?): List<String> {
         val allNicknames = peerNicknames + (currentNickname ?: "")
-        
-        return mentionRegex.findAll(content)
-            .map { it.groupValues[1] }
+        return richTextTokenize(content)
+            .mapNotNull { (it.kind as? RichTextTokenKindFfi.Mention)?.base }
             .filter { allNicknames.contains(it) }
             .distinct()
-            .toList()
     }
-    
+
     fun parseChannels(content: String): List<String> {
-        return channelRegex.findAll(content)
-            .map { it.groupValues[0] } // Include the #
+        return richTextTokenize(content)
+            .mapNotNull { token ->
+                when (token.kind) {
+                    is RichTextTokenKindFfi.Hashtag, is RichTextTokenKindFfi.Geohash -> token.raw
+                    else -> null
+                }
+            }
             .distinct()
-            .toList()
     }
     
     // MARK: - Emergency Clear
