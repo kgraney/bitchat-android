@@ -388,13 +388,14 @@ internal class BridgeEngine(
         fromPeerId: String,
         directedToUs: Boolean
     ): Boolean {
+        val blockedSender = carrier.toNostrEvent()?.pubkey?.let(deps::isSenderBlocked) ?: false
         return when (
             val outcome = session.admitMeshCarrierBytes(
                 carrierBytes = carrier.encode(),
                 fromPeerId = fromPeerId,
                 directedToUs = directedToUs,
                 relaysConnected = deps.isRelaysConnected(),
-                senderIsBlocked = false,
+                senderIsBlocked = blockedSender,
                 nowMs = nowMsU64()
             )
         ) {
@@ -511,8 +512,8 @@ internal class BridgeEngine(
     }
 
     private fun drainPendingDownlinks() {
-        while (true) {
-            val raw = session.popNextDownlink(nowMsU64()) ?: break
+        val batch = session.drainDueDownlinks(nowMsU64())
+        for (raw in batch.ready) {
             if (!carrierIsEventFresh(raw.createdAtSecs, nowMsU64(), MAX_EVENT_AGE_MS.toULong())) continue
             val event = NostrEvent.fromJsonString(raw.eventJson) ?: continue
             if (shouldSuppressDownlinkAtSend(raw.scope, event)) continue

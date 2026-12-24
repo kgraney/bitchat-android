@@ -30,8 +30,6 @@ internal class GroupKeyDelivery(
      * cooldowns, and bounded remembered-removals LRU all live in shared Rust `bitchat-core`.
      */
     private val tracker = CoreGroupKeyDeliveryTracker()
-    /** Pending wakeup timestamps for non-in-flight retries so an in-flight retry never masks a due timer. */
-    private val scheduledRetries = mutableMapOf<GroupKeyRecipient, Long>()
     private var timer: GroupEnvironment.Cancellable? = null
     private var timerAtMs = Long.MAX_VALUE
 
@@ -55,14 +53,12 @@ internal class GroupKeyDelivery(
 
     fun onRelaysDisconnected() {
         tracker.onRelayDisconnected()
-        scheduledRetries.clear()
         timer?.cancel()
         timer = null
         timerAtMs = Long.MAX_VALUE
     }
 
     fun removeGroup(conversationID: String) {
-        scheduledRetries.keys.removeAll { it.conversationId == conversationID }
         tracker.removeGroup(conversationID)
     }
 
@@ -87,10 +83,16 @@ internal class GroupKeyDelivery(
         }
         if (request.currentEpoch > record.group.epoch) return
         if (!request.verify(member.signingKey) || !mayAnswer(recipient, request)) return
-        val owed = store.update(record.group.peerID) {
-            if (senderFingerprint in it.pending) it
-            else it.copy(pending = it.pending + (senderFingerprint to PendingState.KEY_UPDATE))
-        } ?: return
+        val owed = if (senderFingerprint in record.pending) {
+            record
+        } else {
+            store.recordPendingKeyDeliveries(
+                conversationID = record.group.peerID,
+                fingerprints = listOf(senderFingerprint),
+                kind = PendingState.KEY_UPDATE,
+                epoch = record.group.epoch
+            ) ?: return
+        }
         send(owed, owed.pending.filterKeys { it == senderFingerprint })
     }
 
@@ -150,7 +152,6 @@ internal class GroupKeyDelivery(
             if (tracker.canBeginAttempt(recipient, attempt, nowMs) == KeyAttemptGate.Ready) {
                 val signed = payload ?: return
                 val generation = tracker.beginAttempt(recipient, attempt, nowMs) ?: return@forEach
-                scheduledRetries.remove(recipient)
                 publish(signed, recipient, kind, attempt, generation)
             }
         }
@@ -211,17 +212,10 @@ internal class GroupKeyDelivery(
                 KeyAttemptOutcome.ConfirmedClearPending ->
                     clearPending(recipient.conversationId, setOf(recipient.fingerprint))
                 is KeyAttemptOutcome.Failed -> {
-                    val nextMs = outcome.nextAttemptMs?.toLong()
-                    if (nextMs != null) {
-                        scheduledRetries[recipient] = nextMs
-                        startTimer(nextMs)
-                    } else {
-                        scheduledRetries.remove(recipient)
-                    }
+                    outcome.nextAttemptMs?.toLong()?.let(::startTimer)
                 }
                 KeyAttemptOutcome.StaleCleared,
-                KeyAttemptOutcome.DisconnectedKeptPending ->
-                    scheduledRetries.remove(recipient)
+                KeyAttemptOutcome.DisconnectedKeptPending,
                 KeyAttemptOutcome.Ignored -> Unit
             }
         }
@@ -246,18 +240,15 @@ internal class GroupKeyDelivery(
             timer = null
             timerAtMs = Long.MAX_VALUE
             flush()
-            scheduledRetries.values.filter { it > environment.nowMs }
-                .minOfOrNull { it }
-                ?.let(::startTimer)
+            tracker.nextRetryAtMs()?.toLong()?.let(::startTimer)
         }
     }
 
     private fun clearPending(conversationID: String, fingerprints: Set<String>) {
         if (fingerprints.isEmpty()) return
-        store.update(conversationID) { it.copy(pending = it.pending - fingerprints) }
+        store.clearPendingKeyDeliveries(conversationID, fingerprints)
         fingerprints.forEach { fp ->
             val recipient = GroupKeyRecipient(conversationID, fp)
-            scheduledRetries.remove(recipient)
             tracker.onPendingCleared(recipient)
         }
     }

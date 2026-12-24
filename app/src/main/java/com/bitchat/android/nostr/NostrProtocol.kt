@@ -8,6 +8,7 @@ import com.bitchat.core.PlaceFeedMediaAttachment
 import com.bitchat.core.PlaceFeedThreadReference
 import com.bitchat.core.PrivateMessageOptionsFfi
 import com.bitchat.core.TimestampRandomizationFfi
+import com.bitchat.core.iosParityOpJson
 import com.bitchat.core.nostrCreateBitchatPrivateMessage
 import com.bitchat.core.nostrCreateBridgeMeshEvent
 import com.bitchat.core.nostrCreateBridgePresenceEvent
@@ -26,6 +27,9 @@ import com.bitchat.core.nostrIsGiftWrapAddressedTo
 import com.bitchat.core.nostrNip17FallbackMessageId
 import com.bitchat.core.nostrNormalizeRelayUrl
 import com.bitchat.core.nostrParseDmRelayList
+import com.bitchat.core.nostrPowIterationBudget
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import com.bitchat.core.placeFeedEncodeImetaTag
 import com.bitchat.core.placeFeedIsValidHexIdentifier
 import com.bitchat.core.placeFeedNormalizePubkeyHex
@@ -287,6 +291,40 @@ object NostrProtocol {
             toRecipient = pair.toRecipient.toAndroidEvent(),
             selfCopy = pair.selfCopy.toAndroidEvent()
         )
+    }
+
+    /**
+     * Creates a standalone NIP-17 self-copy gift-wrap annotated with optional `bitchat-mid` and
+     * `bitchat-wire` tags via `bitchat-core` (`iosParityOpJson("nip17_self_copy_wire_mode")`),
+     * so linked devices mirror BitChat-mode outgoing DMs accurately.
+     */
+    fun createNip17SelfCopyWithWireMode(
+        content: String,
+        recipientPubkey: String,
+        senderIdentity: NostrIdentity,
+        originalMessageId: String? = null,
+        peerWireMode: String? = null,
+        nowUnixSecs: Long = System.currentTimeMillis() / 1000L
+    ): NostrEvent? {
+        return runCatching {
+            val req = JsonObject().apply {
+                addProperty("content", content)
+                addProperty("recipient_pubkey_hex", normalizeHexPubkey(recipientPubkey))
+                addProperty("sender_private_key_hex", senderIdentity.privateKeyHex)
+                if (!originalMessageId.isNullOrBlank()) {
+                    addProperty("original_message_id", originalMessageId)
+                }
+                if (!peerWireMode.isNullOrBlank()) {
+                    addProperty("peer_wire_mode", peerWireMode)
+                }
+                addProperty("now_unix_secs", nowUnixSecs)
+            }
+            val resp = JsonParser.parseString(
+                iosParityOpJson("nip17_self_copy_wire_mode", req.toString())
+            ).asJsonObject
+            val eventJson = resp.get("event_json")?.asString ?: return null
+            NostrEvent.fromJsonString(eventJson)
+        }.getOrNull()
     }
 
     /**
@@ -628,7 +666,7 @@ object NostrProtocol {
                 teleported = teleported,
                 powDifficulty = powSettings.difficulty.toUInt(),
                 powStartNonce = null,
-                powMaxIterations = 2_000_000uL,
+                powMaxIterations = nostrPowIterationBudget(powSettings.difficulty.toUInt()),
                 nowUnixSecs = nowUnixSecs
             ).toAndroidEvent()
         } finally {

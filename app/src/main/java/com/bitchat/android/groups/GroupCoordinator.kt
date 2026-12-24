@@ -268,7 +268,7 @@ internal class GroupCoordinator(
     }
 
     fun markSeen(conversationID: String) {
-        if (store.isReady) store.update(conversationID) { it.copy(isUnseen = false) }
+        if (store.isReady) store.markSeen(conversationID)
     }
 
     // Events
@@ -382,13 +382,13 @@ internal class GroupCoordinator(
         ) {
             messages.discardSuperseded(conversationID)
         }
-        store.update(conversationID) {
-            // The sender evidently has this state, and only admins hand out states.
-            it.copy(
-                pending = if (it.group.isAdmin(ownFingerprint)) it.pending - senderFingerprint
-                else emptyMap()
-            )
+        // The sender evidently has this state, and only admins hand out states.
+        val toClear = if (accepted.group.isAdmin(ownFingerprint)) {
+            listOf(senderFingerprint)
+        } else {
+            accepted.pending.keys.toList()
         }
+        store.clearPendingKeyDeliveries(conversationID, toClear)
         if (existing == null) {
             announceMembership(accepted.group, senderFingerprint)
         } else {

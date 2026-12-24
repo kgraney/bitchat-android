@@ -2,6 +2,7 @@ package com.bitchat.android.nostr
 
 import android.util.Log
 import com.bitchat.core.nostrPowCalculateDifficulty
+import com.bitchat.core.nostrPowIterationBudget
 import com.bitchat.core.nostrPowMineEvent
 import com.bitchat.core.nostrPowValidateDifficulty
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,11 @@ object NostrProofOfWork {
         return nostrPowValidateDifficulty(event.toCoreEvent(), minimumDifficulty.toUInt())
     }
 
+    /** Recommended adaptive PoW iteration ceiling from `bitchat-core`. */
+    fun iterationBudget(targetDifficulty: Int): Long =
+        if (targetDifficulty <= 0) 0L
+        else nostrPowIterationBudget(targetDifficulty.toUInt()).toLong()
+
     /**
      * Mine a Nostr event to achieve the target difficulty in native Rust chunks so
      * coroutine cancellation remains responsive.
@@ -39,7 +45,7 @@ object NostrProofOfWork {
     suspend fun mineEvent(
         event: NostrEvent,
         targetDifficulty: Int,
-        maxIterations: Int = 1_000_000
+        maxIterations: Int = iterationBudget(targetDifficulty).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     ): NostrEvent? = withContext(Dispatchers.Default) {
         if (targetDifficulty <= 0) return@withContext event
         if (event.kind < 0 || maxIterations <= 0) return@withContext null
@@ -77,44 +83,6 @@ object NostrProofOfWork {
         val timeElapsed = System.currentTimeMillis() - startTime
         Log.w(TAG, "❌ PoW mining failed after $maxIterations iterations (${timeElapsed}ms)")
         return@withContext null
-    }
-    
-    /**
-     * Add or update the nonce tag in an event
-     * @param event The original event
-     * @param nonce The nonce value
-     * @param targetDifficulty The target difficulty being attempted
-     * @return A new event with the nonce tag added/updated
-     */
-    private fun addNonceTag(event: NostrEvent, nonce: String, targetDifficulty: Int): NostrEvent {
-        val newTags = event.tags.toMutableList()
-        
-        // Remove existing nonce tag if present
-        newTags.removeAll { tag -> tag.isNotEmpty() && tag[0] == "nonce" }
-        
-        // Add new nonce tag with format: ["nonce", nonce_value, target_difficulty]
-        newTags.add(listOf("nonce", nonce, targetDifficulty.toString()))
-        
-        // Update created_at as recommended by NIP-13
-        val updatedCreatedAt = (System.currentTimeMillis() / 1000).toInt()
-        
-        return event.copy(
-            tags = newTags,
-            createdAt = updatedCreatedAt
-        )
-    }
-    
-    /**
-     * Get the committed difficulty from an event's nonce tag
-     * @param event The event to check
-     * @return The committed difficulty, or null if not present
-     */
-    private fun getCommittedDifficulty(event: NostrEvent): Int? {
-        val nonceTag = event.tags.find { tag -> 
-            tag.isNotEmpty() && tag[0] == "nonce" && tag.size >= 3 
-        }
-        
-        return nonceTag?.get(2)?.toIntOrNull()
     }
     
     /**

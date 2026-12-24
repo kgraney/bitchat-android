@@ -272,7 +272,7 @@ class MediaSendingManager(
         }
         val recipient = PrivateMediaRecipientResolver.resolve(toPeerID, meshService)
         if (!isOnMesh(recipient?.meshPeerID) &&
-            AccountNostrConversations.isStandardNip17Plaintext(toPeerID)
+            !AccountNostrConversations.allowsPrivateMedia(toPeerID)
         ) {
             addPrivateMediaSystemMessage(
                 toPeerID,

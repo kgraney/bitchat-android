@@ -76,12 +76,17 @@ class GroupProtocolTest {
     }
 
     @Test
-    fun `a state signed with anything but the current signature is rejected`() {
+    fun `states without any valid signature are rejected while rolling-upgrade 0x07 strips unsigned routing`() {
         val valid = state(adminGroup, author)
         assertNotNull(GroupStatePayload.decode(valid))
-        // Only the field of the older iOS signature is left.
-        assertNull(GroupStatePayload.decode(withoutField(valid, 0x0c)))
-        // The older signature itself carries no weight.
+        // Dropping both signatures is rejected.
+        assertNull(GroupStatePayload.decode(withoutField(withoutField(valid, 0x0c), 0x07)))
+        // Rolling-upgrade compatibility with iOS: a state carrying only 0x07 decodes and verifies
+        // against the legacy signature while stripping unsigned 0x08 Nostr routes.
+        val legacyFull = GroupStatePayload.decode(withoutField(state(fullGroup, founder), 0x0c))!!
+        assertTrue(legacyFull.group.members.all { it.nostrPubkeyHex == null })
+        assertTrue(legacyFull.verify(existing = null))
+        // Current 0x0c signature alone verifies without 0x07.
         val onlyCurrent = GroupStatePayload.decode(withoutField(valid, 0x07))!!
         assertTrue(onlyCurrent.verify(existing = null))
     }
@@ -136,8 +141,9 @@ class GroupProtocolTest {
     @Test
     fun `malformed states are rejected`() {
         val valid = state(adminGroup, author)
-        for (length in 0 until valid.size) {
-            assertNull("length $length", GroupStatePayload.decode(valid.copyOf(length)))
+        val v3Only = withoutField(valid, 0x07)
+        for (length in 0 until v3Only.size) {
+            assertNull("length $length", GroupStatePayload.decode(v3Only.copyOf(length)))
         }
         val fields = GroupTlv.parse(valid)!!.map { it.type to it.value }
         fields.forEach { repeated ->

@@ -2,7 +2,11 @@ package com.bitchat.android.nostr
 
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.services.ContactIdentityResolver
+import com.bitchat.core.EnvelopeFormat as CoreEnvelopeFormat
 import com.bitchat.core.nostrDmAllowsBitchatControls
+import com.bitchat.core.nostrDmAllowsPrivateMedia
+import com.bitchat.core.nostrDmAllowsReaction
+import com.bitchat.core.nostrDmEnvelopeFormatForAccountPeer
 import com.bitchat.core.nostrDmShortNpub
 
 /**
@@ -61,6 +65,35 @@ object AccountNostrConversations {
     ): Boolean = wireMode(peerID, conversationID, store)?.let {
         nostrDmAllowsBitchatControls(it.toCore())
     } == true
+
+    /** Whether private media may be sent to [peerID] over Nostr (`nostrDmAllowsPrivateMedia`). */
+    fun allowsPrivateMedia(
+        peerID: String,
+        conversationID: String = ContactDirectory.canonicalConversationId(peerID),
+        store: NostrPeerInteropStore = NostrPeerInteropStore.shared
+    ): Boolean = wireMode(peerID, conversationID, store)?.let {
+        nostrDmAllowsPrivateMedia(it.toCore())
+    } ?: true
+
+    /** Whether BitChat reaction controls may be sent to [peerID] (`nostrDmAllowsReaction`). */
+    fun allowsReaction(
+        peerID: String,
+        conversationID: String = ContactDirectory.canonicalConversationId(peerID),
+        store: NostrPeerInteropStore = NostrPeerInteropStore.shared
+    ): Boolean = wireMode(peerID, conversationID, store)?.let {
+        nostrDmAllowsReaction(it.toCore())
+    } ?: true
+
+    /** Selects the outbound Nostr envelope format for [pubkeyHex] via `nostrDmEnvelopeFormatForAccountPeer`. */
+    fun envelopeFormatForPeer(
+        pubkeyHex: String,
+        store: NostrPeerInteropStore = NostrPeerInteropStore.shared
+    ): NostrProtocol.EnvelopeFormat = when (
+        nostrDmEnvelopeFormatForAccountPeer(store.mode(pubkeyHex)?.toCore())
+    ) {
+        CoreEnvelopeFormat.NIP44_V2 -> NostrProtocol.EnvelopeFormat.NIP44_V2
+        CoreEnvelopeFormat.LEGACY_V2 -> NostrProtocol.EnvelopeFormat.LEGACY_V2
+    }
 
     private fun wireMode(
         peerID: String,

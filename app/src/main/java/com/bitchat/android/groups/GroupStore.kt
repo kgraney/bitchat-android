@@ -187,6 +187,67 @@ class GroupStore internal constructor(
         }
     }
 
+    internal fun markSeen(conversationID: String): GroupRecord? {
+        if (!isReady) return null
+        val groupID = GroupIds.groupID(conversationID) ?: return null
+        val current = record(conversationID) ?: return null
+        if (!current.isUnseen) return current
+        return mutateRegistry {
+            if (registry.markSeen(groupID)) registry.recordByGroupId(groupID)?.toAndroid() else null
+        }
+    }
+
+    internal fun markParticipated(conversationID: String): GroupRecord? {
+        if (!isReady) return null
+        val groupID = GroupIds.groupID(conversationID) ?: return null
+        val current = record(conversationID) ?: return null
+        if (!current.isUnsolicited) return current
+        return mutateRegistry {
+            if (registry.markParticipated(groupID)) registry.recordByGroupId(groupID)?.toAndroid() else null
+        }
+    }
+
+    internal fun recordPendingKeyDeliveries(
+        conversationID: String,
+        fingerprints: Collection<String>,
+        kind: PendingState,
+        epoch: Long
+    ): GroupRecord? {
+        if (!isReady || fingerprints.isEmpty()) return record(conversationID)
+        val groupID = GroupIds.groupID(conversationID) ?: return null
+        val current = record(conversationID) ?: return null
+        val deliveries = fingerprints.map { fp ->
+            com.bitchat.core.PendingKeyDeliveryInput(
+                fingerprint = fp,
+                kind = when (kind) {
+                    PendingState.INVITE -> com.bitchat.core.PendingKeyDeliveryKind.INVITE
+                    PendingState.KEY_UPDATE -> com.bitchat.core.PendingKeyDeliveryKind.KEY_UPDATE
+                }
+            )
+        }
+        return mutateRegistry {
+            if (registry.recordPendingKeyDeliveries(groupID, deliveries, epoch.coerceAtLeast(0L).toUInt())) {
+                registry.recordByGroupId(groupID)?.toAndroid()
+            } else {
+                null
+            }
+        } ?: current
+    }
+
+    internal fun clearPendingKeyDeliveries(
+        conversationID: String,
+        fingerprints: Collection<String>
+    ): GroupRecord? {
+        if (!isReady || fingerprints.isEmpty()) return record(conversationID)
+        val groupID = GroupIds.groupID(conversationID) ?: return null
+        val current = record(conversationID) ?: return null
+        if (fingerprints.none { it in current.pending }) return current
+        return mutateRegistry {
+            val cleared = registry.clearPendingKeyDeliveries(groupID, fingerprints.toList())
+            if (cleared > 0u) registry.recordByGroupId(groupID)?.toAndroid() else null
+        } ?: current
+    }
+
     internal fun update(
         conversationID: String,
         transform: (GroupRecord) -> GroupRecord

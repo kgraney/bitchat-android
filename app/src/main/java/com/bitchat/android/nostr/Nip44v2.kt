@@ -1,10 +1,14 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.CryptoException
 import com.bitchat.core.NostrException
+import com.bitchat.core.UtilitiesStateStore
 import com.bitchat.core.nostrNip44ConversationKey
 import com.bitchat.core.nostrNip44Decrypt
 import com.bitchat.core.nostrNip44Encrypt
 import com.bitchat.core.nostrNip44EncryptWithNonce
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.macs.HMac
 import org.bouncycastle.crypto.params.KeyParameter
@@ -76,16 +80,36 @@ object Nip44v2 {
 
     // MARK: - Key Schedule
 
+    /** Zeroizing 256-entry LRU shared-key cache in `bitchat-core`, cleared on panic wipe. */
+    private val sharedKeyStore = UtilitiesStateStore()
+
+    /** Clears all cached NIP-44 conversation keys and advances the cache generation (panic wipe). */
+    fun clearSharedKeyCache() {
+        runCatching { sharedKeyStore.commandJson("shared_key_clear", "{}") }
+    }
+
     /**
-     * Derives the 32-byte NIP-44 v2 conversation key using secp256k1 x-only ECDH
-     * and `HKDF-Extract(salt = "nip44-v2", ikm = shared_x)` via `bitchat-core`.
+     * Derives (or fetches from the zeroizing LRU cache) the 32-byte NIP-44 v2 conversation key
+     * using secp256k1 x-only ECDH and `HKDF-Extract(salt = "nip44-v2", ikm = shared_x)` via
+     * `bitchat-core`.
      */
     fun conversationKey(privateKey: ByteArray, peerXOnlyPublicKey: ByteArray): ByteArray {
         if (privateKey.size != KEY_LENGTH || peerXOnlyPublicKey.size != KEY_LENGTH) {
             throw Nip44v2Exception.InvalidKeyLength()
         }
         return try {
-            nostrNip44ConversationKey(privateKey, peerXOnlyPublicKey)
+            val req = JsonObject().apply {
+                addProperty("private_key_hex", privateKey.toHexString())
+                addProperty("peer_pubkey_hex", peerXOnlyPublicKey.toHexString())
+            }
+            val resp = JsonParser.parseString(
+                sharedKeyStore.commandJson("shared_key_get_or_derive", req.toString())
+            ).asJsonObject
+            val keyHex = resp.get("conversation_key_hex")?.asString
+                ?: return nostrNip44ConversationKey(privateKey, peerXOnlyPublicKey)
+            keyHex.hexToByteArray()
+        } catch (e: CryptoException) {
+            throw Nip44v2Exception.InvalidKey(e.message ?: "Invalid secp256k1 key")
         } catch (e: NostrException) {
             throw mapNostrException(e)
         }

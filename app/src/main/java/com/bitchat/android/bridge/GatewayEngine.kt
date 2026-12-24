@@ -234,8 +234,8 @@ internal class GatewayEngine(
     internal val pendingDownlinkCount: Int get() = session.pendingDownlinkCount().toInt()
 
     private fun drainPendingDownlinks() {
-        while (true) {
-            val raw = session.popNextDownlink(nowMsU64()) ?: break
+        val batch = session.drainDueDownlinks(nowMsU64())
+        for (raw in batch.ready) {
             val event = NostrEvent.fromJsonString(raw.eventJson) ?: continue
             if (!isFreshForDownlink(event, nowMs())) continue
             if (emitDownlinkBroadcast(raw, event)) {

@@ -333,7 +333,7 @@ internal class GroupMessageDelivery(
             return null
         }
         val others = group.members.map { it.fingerprint }.filter { it != ownFingerprint }
-        store.update(conversationID) { it.copy(isUnsolicited = false) }
+        store.markParticipated(conversationID)
         return SealedMessage(
             record,
             messageID,

@@ -258,7 +258,7 @@ class MessageSender @Inject constructor(
         if (message.isPrivate != (conversationPeerID != null)) return
         // Plain NIP-17 clients have no BitChat reactions; they would see the encoded text.
         if (conversationPeerID != null &&
-            AccountNostrConversations.isStandardNip17Plaintext(conversationPeerID)
+            !AccountNostrConversations.allowsReaction(conversationPeerID)
         ) return
         val payload = MessageReactionCodec.encode(emoji, targetID)
         if (MessageReactionCodec.parse(payload) == null) return
