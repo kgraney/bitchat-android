@@ -475,13 +475,16 @@ class NostrNip17InteropSimulationTest {
         ).single()
         handler.onGiftWrap(geoBitChatWrap, geohash = "zzzzzz", identity = geoIdentity)
 
-        val convKey = "nostr_${geoSender.publicKeyHex.take(16)}"
+        val convKey = NostrProtocol.geoDmConversationKey(geoSender.publicKeyHex, "zzzzzz")
+        val unscopedKey = "nostr_${geoSender.publicKeyHex.take(16)}"
         assertEquals("zzzzzz", GeohashConversationRegistry.get(convKey))
         assertEquals(geoSender.publicKeyHex, GeohashAliasRegistry.get(convKey))
         assertEquals("hello geo nip44", state.getPrivateChatsValue()[convKey]?.single()?.content)
-        // Account interop store must remain completely untouched!
+        // Account interop store and un-scoped account DM key must remain completely untouched!
+        assertNull(GeohashConversationRegistry.get(unscopedKey))
         assertNull(NostrPeerInteropStore.shared.mode(geoSender.publicKeyHex))
         assertNull(NostrPeerInteropStore.shared.accountDmPubkey(convKey))
+        assertNull(NostrPeerInteropStore.shared.accountDmPubkey(unscopedKey))
     }
 
     @Test

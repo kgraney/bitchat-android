@@ -112,10 +112,14 @@ internal fun rememberGeohashPeople(
             geohashPeople
         }
     }
-    val visiblePeople = remember(peopleIncludingSelf, excludedIdentityAliases) {
+    val visiblePeople = remember(peopleIncludingSelf, excludedIdentityAliases, currentGeohash) {
         peopleIncludingSelf.filterNot { person ->
-            val alias = "nostr_${person.id.take(16)}".lowercase()
-            alias in excludedIdentityAliases
+            val legacyAlias = "nostr_${person.id.take(16)}".lowercase()
+            val geoAlias = currentGeohash?.let {
+                com.bitchat.android.nostr.NostrProtocol.geoDmConversationKey(person.id, it).lowercase()
+            }
+            legacyAlias in excludedIdentityAliases ||
+                (geoAlias != null && geoAlias in excludedIdentityAliases)
         }
     }
     val sections = remember(visiblePeople, myHex, isTeleported, teleportedGeo) {
