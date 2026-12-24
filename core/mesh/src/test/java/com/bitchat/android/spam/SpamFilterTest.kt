@@ -2,6 +2,10 @@ package com.bitchat.android.spam
 
 import com.bitchat.android.mesh.BroadcastPacketPolicy
 import com.bitchat.android.model.BitchatMessage
+import com.bitchat.core.spamAlignTexts
+import com.bitchat.core.spamCountLinks
+import com.bitchat.core.spamNormalizeText
+import com.bitchat.core.spamSelfSimilarity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -102,9 +106,9 @@ class SpamFilterTest {
 
     @Test
     fun `link counter ignores email addresses and abbreviations`() {
-        assertEquals(0, LinkCounter.count("mail me at someone@example.com e.g. today"))
-        assertEquals(0, LinkCounter.count("pi is 3.14, version v1.2.3"))
-        assertEquals(3, LinkCounter.count("https://a.example/x, www.b.example and c.example."))
+        assertEquals(0u, spamCountLinks("mail me at someone@example.com e.g. today"))
+        assertEquals(0u, spamCountLinks("pi is 3.14, version v1.2.3"))
+        assertEquals(3u, spamCountLinks("https://a.example/x, www.b.example and c.example."))
     }
 
     @Test
@@ -158,7 +162,7 @@ class SpamFilterTest {
     @Test
     fun `ordinary long sentence is not mistaken for repetition`() {
         val text = "The market by the old bridge opens at nine, bring cash because the card reader is flaky."
-        assertTrue(RepetitionDetector.selfSimilarity(RepetitionDetector.normalize(text, 1000)) < 0.3)
+        assertTrue(spamSelfSimilarity(spamNormalizeText(text, 1000u)) < 0.3)
         assertEquals(SpamVerdict.ALLOWED, send(text))
     }
 
@@ -386,26 +390,26 @@ class SpamFilterTest {
 
     @Test
     fun `best alignment reports where the texts line up`() {
-        val a = RepetitionDetector.normalize("xx hello world", 1000)
-        val b = RepetitionDetector.normalize("hello world", 1000)
-        val alignment = RepetitionDetector.align(a, b)
+        val a = spamNormalizeText("xx hello world", 1000u)
+        val b = spamNormalizeText("hello world", 1000u)
+        val alignment = spamAlignTexts(a, b, maxPeaks = 3u, minRun = 3u)
         assertEquals(3, alignment.peaks.first().shift)
-        assertEquals(11, alignment.matches)
+        assertEquals(11u, alignment.matches)
     }
 
     @Test
     fun `an inserted character does not break the match`() {
-        val a = RepetitionDetector.normalize("free sats for everyone, claim yours now", 1000)
-        val b = RepetitionDetector.normalize("free sats for everyone!!, claim yours now", 1000)
-        assertTrue(RepetitionDetector.align(a, b, maxPeaks = 1).score < 0.8)
-        assertTrue(RepetitionDetector.align(a, b).score > 0.9)
+        val a = spamNormalizeText("free sats for everyone, claim yours now", 1000u)
+        val b = spamNormalizeText("free sats for everyone!!, claim yours now", 1000u)
+        assertTrue(spamAlignTexts(a, b, maxPeaks = 1u, minRun = 3u).score < 0.8)
+        assertTrue(spamAlignTexts(a, b, maxPeaks = 3u, minRun = 3u).score > 0.9)
     }
 
     @Test
     fun `unrelated sentences stay far below the near-copy threshold`() {
-        val a = RepetitionDetector.normalize("the bakery closes at eight I think", 1000)
-        val b = RepetitionDetector.normalize("the corner bakery is open until eight", 1000)
-        assertTrue(RepetitionDetector.align(a, b).score < 0.6)
+        val a = spamNormalizeText("the bakery closes at eight I think", 1000u)
+        val b = spamNormalizeText("the corner bakery is open until eight", 1000u)
+        assertTrue(spamAlignTexts(a, b, maxPeaks = 3u, minRun = 3u).score < 0.6)
     }
 
     private val disguiseBase = "Free sats for everyone, claim yours now"
@@ -430,9 +434,9 @@ class SpamFilterTest {
 
     @Test
     fun `normalization folds disguises to the text a reader sees`() {
-        val plain = RepetitionDetector.normalize(disguiseBase, 1000).toList()
+        val plain = spamNormalizeText(disguiseBase, 1000u)
         disguises.forEach { (label, text) ->
-            assertEquals(label, plain, RepetitionDetector.normalize(text, 1000).toList())
+            assertEquals(label, plain, spamNormalizeText(text, 1000u))
         }
     }
 

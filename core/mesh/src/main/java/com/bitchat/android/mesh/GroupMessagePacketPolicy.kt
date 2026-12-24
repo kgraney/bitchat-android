@@ -2,13 +2,9 @@ package com.bitchat.android.mesh
 
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessageType
-import com.bitchat.android.protocol.SpecialRecipients
-import com.bitchat.core.protocolBroadcastPacketExpiresAtMs
 import com.bitchat.core.protocolGroupMessageHasEnvelopeShape
 import com.bitchat.core.protocolGroupMessageIsAcceptable
 import com.bitchat.core.protocolGroupMessageIsSilentTelemetry
-import com.bitchat.core.protocolIsFreshBroadcastPacket
 
 /**
  * Checks an opaque private-group packet before it is stored, relayed or delivered,
@@ -29,29 +25,6 @@ object GroupMessagePacketPolicy {
             BinaryProtocol.toCorePacket(packet),
             nowMs.coerceAtLeast(0L).toULong()
         )
-
-    fun isFresh(packet: BitchatPacket, nowMs: Long): Boolean {
-        if (packet.timestamp > Long.MAX_VALUE.toULong() || nowMs < 0L) return false
-        val core = BinaryProtocol.toCorePacket(
-            packet.copy(
-                type = MessageType.GROUP_MESSAGE.value,
-                recipientID = SpecialRecipients.BROADCAST
-            )
-        )
-        return protocolIsFreshBroadcastPacket(core, nowMs.toULong())
-    }
-
-    /** Wall-clock time after which [packet] is no longer fresh. */
-    fun expiresAtMs(packet: BitchatPacket): Long {
-        val core = BinaryProtocol.toCorePacket(
-            packet.copy(
-                type = MessageType.GROUP_MESSAGE.value,
-                recipientID = SpecialRecipients.BROADCAST
-            )
-        )
-        return protocolBroadcastPacketExpiresAtMs(core)?.toLong()
-            ?: (packet.timestamp.toLong() + MAX_AGE_MS)
-    }
 
     /** The cleartext framing of `GroupMessageEnvelope`, without decrypting anything. */
     fun hasEnvelopeShape(payload: ByteArray): Boolean =

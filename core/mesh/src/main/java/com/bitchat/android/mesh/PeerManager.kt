@@ -357,11 +357,6 @@ class PeerManager(
             record.peerId to record.toPeerInfo(applyDynamicDirect = true)
         }
 
-    /**
-     * Precision-6 bridge geohash cell advertised by any connected verified peer (TLV 0x06).
-     */
-    fun getAdvertisedBridgeGeohash(): String? = registry.advertisedBridgeGeohash()
-
     // MARK: - Legacy Methods (maintained for compatibility)
 
     /**

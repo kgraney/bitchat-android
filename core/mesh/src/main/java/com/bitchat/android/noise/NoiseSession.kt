@@ -83,12 +83,7 @@ class NoiseSession(
     fun getState(): NoiseSessionState = state
     fun isEstablished(): Boolean = state is NoiseSessionState.Established
     fun isHandshaking(): Boolean = state is NoiseSessionState.Handshaking
-    fun getCreationTime(): Long = creationTime
     fun isInitiatorRole(): Boolean = isInitiator
-    fun getHandshakeStartMs(): Long? = handshakeStartMs
-    fun getLastHandshakeActivityMs(): Long? = lastHandshakeActivityMs
-
-    internal fun getHandshakeMessage1(): ByteArray? = handshakeMessage1?.clone()
 
     internal fun updateViewState(newState: NoiseSessionState) {
         state = newState
@@ -309,52 +304,6 @@ class NoiseSession(
     }
     
     /**
-     * Check if session needs rekeying (delegated to `bitchat-core`'s 90% lifetime/quota/idle policy).
-     */
-    fun needsRekey(): Boolean {
-        if (!isEstablished()) return false
-        return coreSession?.needsRenegotiation(nowMsU64()) == true
-    }
-    
-    /**
-     * Get session statistics
-     */
-    fun getSessionStats(): String = buildString {
-        appendLine("NoiseSession with $peerID:")
-        appendLine("  State: $state")
-        appendLine("  Role: ${if (isInitiator) "initiator" else "responder"}")
-        appendLine("  Messages sent: $messagesSent")
-        appendLine("  Messages received: $messagesReceived")
-        appendLine("  Session age: ${(clock() - creationTime) / 1000}s")
-        appendLine("  Needs rekey: ${needsRekey()}")
-        appendLine("  Has remote key: ${remoteStaticPublicKey != null}")
-        appendLine("  Has core session: ${coreSession != null}")
-    }
-
-    /**
-     * Reset session state
-     */
-    @Synchronized
-    fun reset() {
-        try {
-            // Destroy existing state
-            destroy()
-
-            // Reset to uninitialized state (handshake will be initialized when needed)
-            state = NoiseSessionState.Uninitialized
-            messagesSent = 0
-            messagesReceived = 0
-
-            remoteStaticPublicKey = null
-            handshakeHash = null
-            handshakeMessage1 = null
-        } catch (e: Exception) {
-            state = NoiseSessionState.Failed(e)
-            Log.e(TAG, "Failed to reset session: ${e.message}")
-        }
-    }
-
-    /**
      * Clean up session resources securely
      */
     @Synchronized
@@ -385,11 +334,7 @@ class NoiseSession(
  * Session-specific errors
  */
 sealed class SessionError(message: String, cause: Throwable? = null) : Exception(message, cause) {
-    object InvalidState : SessionError("Session in invalid state")
-    object NotEstablished : SessionError("Session not established")
-    object HandshakeFailed : SessionError("Handshake failed")
     object EncryptionFailed : SessionError("Encryption failed")
     object DecryptionFailed : SessionError("Decryption failed")
-    class HandshakeInitializationFailed(message: String) : SessionError("Handshake initialization failed: $message")
     class NonceExceeded(message: String) : SessionError(message)
 }

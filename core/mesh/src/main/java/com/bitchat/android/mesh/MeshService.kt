@@ -65,12 +65,9 @@ interface MeshService {
     fun getStaticNoisePublicKey(): ByteArray?
     fun getSigningPublicKey(): ByteArray?
     fun signData(data: ByteArray): ByteArray?
-    fun shouldShowEncryptionIcon(peerID: String): Boolean
-    fun getEncryptedPeers(): List<String>
 
     fun getDeviceAddressForPeer(peerID: String): String?
     fun getDeviceAddressToPeerMapping(): Map<String, String>
-    fun printDeviceAddressesForPeers(): String
     fun getDebugStatus(): String
 
     fun clearAllInternalData()

@@ -1,6 +1,9 @@
 package com.bitchat.android.protocol
 
 import com.bitchat.android.model.BitchatFilePacket
+import com.bitchat.core.padPkcs7
+import com.bitchat.core.signingBlockSize
+import com.bitchat.core.unpadPkcs7
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
@@ -259,7 +262,7 @@ class BinaryProtocolTest {
         assertNotNull("Encoding must not return null", encoded)
 
         // Verify IS_COMPRESSED flag is set in the encoded output
-        val unpadded = MessagePadding.unpad(encoded!!)
+        val unpadded = unpadPkcs7(encoded!!)
         val flags = unpadded[11].toUByte()
         assertTrue("IS_COMPRESSED flag must be set",
             (flags and BinaryProtocol.Flags.IS_COMPRESSED) != 0u.toUByte())
@@ -339,7 +342,7 @@ class BinaryProtocolTest {
         assertNotNull("Encoding must not return null", encoded)
 
         // Unpad to inspect raw flags byte
-        val unpadded = MessagePadding.unpad(encoded!!)
+        val unpadded = unpadPkcs7(encoded!!)
         // Flags byte is at offset 11 in v1 (version=1, type=1, ttl=1, timestamp=8)
         val flags = unpadded[11].toUByte()
         assertEquals("IS_COMPRESSED flag must not be set", 0u.toUByte(),
@@ -439,7 +442,7 @@ class BinaryProtocolTest {
         assertArrayEquals(
             "padded frame must unpad to the exact raw frame",
             unpadded,
-            MessagePadding.unpad(padded)
+            unpadPkcs7(padded)
         )
         assertPacketEquals(packet, BinaryProtocol.decode(unpadded)!!)
         assertPacketEquals(packet, BinaryProtocol.decode(padded)!!)
@@ -513,14 +516,14 @@ class BinaryProtocolTest {
 
         // v1 header: version(1) + type(1) + ttl(1) + timestamp(8) + flags(1) = 12, then payloadLen at 12-13
         val v1 = makePacket(payload = payload)
-        val v1Encoded = MessagePadding.unpad(BinaryProtocol.encode(v1)!!)
+        val v1Encoded = unpadPkcs7(BinaryProtocol.encode(v1)!!)
         val v1Len = ByteBuffer.wrap(v1Encoded, 12, 2)
             .order(ByteOrder.BIG_ENDIAN).short.toUShort().toInt()
         assertEquals("v1 payload length field must match", payload.size, v1Len)
 
         // v2 header: same 12 bytes, then payloadLen at 12-15 (4 bytes)
         val v2 = makePacket(version = 2u, payload = payload)
-        val v2Encoded = MessagePadding.unpad(BinaryProtocol.encode(v2)!!)
+        val v2Encoded = unpadPkcs7(BinaryProtocol.encode(v2)!!)
         val v2Len = ByteBuffer.wrap(v2Encoded, 12, 4)
             .order(ByteOrder.BIG_ENDIAN).int
         assertEquals("v2 payload length field must match", payload.size, v2Len)
@@ -544,14 +547,14 @@ class BinaryProtocolTest {
         val original = makePacket(payload = payload)
 
         val encoded = BinaryProtocol.encode(original)!!
-        val unpadded = MessagePadding.unpad(encoded)
+        val unpadded = unpadPkcs7(encoded)
 
         // Manually set HAS_ROUTE flag (bit 3) on the v1 packet
         val tampered = unpadded.copyOf()
         tampered[11] = (tampered[11].toInt() or 0x08).toByte()
 
         // Re-pad so decode can handle it
-        val repadded = MessagePadding.pad(tampered, MessagePadding.optimalBlockSize(tampered.size))
+        val repadded = padPkcs7(tampered, signingBlockSize(tampered.size.toULong()))
         val decoded = BinaryProtocol.decode(repadded)
 
         assertNotNull("v1 with HAS_ROUTE flag must still decode", decoded)
@@ -634,7 +637,7 @@ class BinaryProtocolTest {
         // Padded data can accidentally contain valid-looking sub-packets.
         val valid = makePacket(payload = "truncation test".toByteArray())
         val encoded = BinaryProtocol.encode(valid)!!
-        val raw = MessagePadding.unpad(encoded)
+        val raw = unpadPkcs7(encoded)
         // raw is the real packet without PKCS#7 padding
 
         // Truncation points that are definitely too short for the declared payload:
@@ -662,12 +665,12 @@ class BinaryProtocolTest {
     @Test
     fun `invalid version returns null`() {
         val valid = makePacket(payload = "version test".toByteArray())
-        val encoded = MessagePadding.unpad(BinaryProtocol.encode(valid)!!)
+        val encoded = unpadPkcs7(BinaryProtocol.encode(valid)!!)
 
         for (badVersion in listOf(0, 3, 255)) {
             val tampered = encoded.copyOf()
             tampered[0] = badVersion.toByte()
-            val repadded = MessagePadding.pad(tampered, MessagePadding.optimalBlockSize(tampered.size))
+            val repadded = padPkcs7(tampered, signingBlockSize(tampered.size.toULong()))
             val result = BinaryProtocol.decode(repadded)
             assertNull("Version $badVersion must return null", result)
         }
@@ -858,7 +861,7 @@ class BinaryProtocolTest {
         assertNotNull("Encoding must not return null", encoded)
 
         // Verify IS_COMPRESSED flag is set
-        val unpadded = MessagePadding.unpad(encoded!!)
+        val unpadded = unpadPkcs7(encoded!!)
         val flags = unpadded[11].toUByte()
         assertTrue("IS_COMPRESSED flag must be set",
             (flags and BinaryProtocol.Flags.IS_COMPRESSED) != 0u.toUByte())
@@ -979,7 +982,7 @@ class BinaryProtocolTest {
         buffer.rewind()
         buffer.get(raw)
 
-        val padded = MessagePadding.pad(raw, MessagePadding.optimalBlockSize(raw.size))
+        val padded = padPkcs7(raw, signingBlockSize(raw.size.toULong()))
         val decoded = BinaryProtocol.decode(padded)
 
         assertNotNull("Packet with route count=0 must decode", decoded)
@@ -1084,7 +1087,7 @@ class BinaryProtocolTest {
         buffer.rewind()
         buffer.get(raw)
 
-        val padded = MessagePadding.pad(raw, MessagePadding.optimalBlockSize(raw.size))
+        val padded = padPkcs7(raw, signingBlockSize(raw.size.toULong()))
         val result = BinaryProtocol.decode(padded)
 
         assertNull("v2 compression bomb (ratio > 1032:1) must be rejected", result)
@@ -1411,7 +1414,7 @@ class BinaryProtocolTest {
         buffer.get(raw)
 
         // Pad to standard block size so decode() can process it
-        val padded = MessagePadding.pad(raw, MessagePadding.optimalBlockSize(raw.size))
+        val padded = padPkcs7(raw, signingBlockSize(raw.size.toULong()))
         val result = BinaryProtocol.decode(padded)
 
         assertNull("Compression bomb (ratio > 1032:1) must be rejected", result)
@@ -1524,7 +1527,7 @@ class BinaryProtocolTest {
         buffer.rewind()
         buffer.get(raw)
 
-        val padded = MessagePadding.pad(raw, MessagePadding.optimalBlockSize(raw.size))
+        val padded = padPkcs7(raw, signingBlockSize(raw.size.toULong()))
         val result = BinaryProtocol.decode(padded)
 
         assertNull("v2 compressed with payloadLength < 4 must return null", result)

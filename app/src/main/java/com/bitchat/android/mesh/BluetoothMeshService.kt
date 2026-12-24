@@ -6,7 +6,6 @@ import com.bitchat.android.crypto.EncryptionService
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.AuthenticatedPeerState
 import com.bitchat.android.model.PeerCapabilities
-import com.bitchat.android.protocol.MessagePadding
 import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.model.IdentityAnnouncement
 import com.bitchat.android.model.NoisePayload
@@ -25,8 +24,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.channels.Channel
 import java.util.*
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.sign
-import kotlin.random.Random
 
 /**
  * Bluetooth mesh service - REFACTORED to use component-based architecture
@@ -1341,11 +1338,7 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
     }
 
     // Local helper to hash payloads to a stable hex ID for progress mapping
-    private fun sha256Hex(bytes: ByteArray): String = try {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        md.update(bytes)
-        md.digest().toHexString()
-    } catch (_: Exception) { bytes.size.toString(16) }
+    private fun sha256Hex(bytes: ByteArray): String = MeshPacketUtils.sha256Hex(bytes)
     
     /**
      * Send private message - SIMPLIFIED iOS-compatible version 
@@ -1838,42 +1831,19 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
 
     fun signData(data: ByteArray): ByteArray? =
         encryptionService.signData(data)
-    
-    /**
-     * Check if encryption icon should be shown for a peer
-     */
-    fun shouldShowEncryptionIcon(peerID: String): Boolean {
-        return encryptionService.hasEstablishedSession(peerID)
-    }
-    
-    /**
-     * Get all peers with established encrypted sessions
-     */
-    fun getEncryptedPeers(): List<String> {
-        // SIMPLIFIED: Return empty list for now since we don't have direct access to sessionManager
-        // This method is not critical for the session retention fix
-        return emptyList()
-    }
-    
+
     /**
      * Get device address for a specific peer ID
      */
     fun getDeviceAddressForPeer(peerID: String): String? {
         return connectionManager.getAddressForObservedPeer(peerID)
     }
-    
+
     /**
      * Get all device addresses mapped to their peer IDs
      */
     fun getDeviceAddressToPeerMapping(): Map<String, String> {
         return connectionManager.getAddressPeerSnapshot()
-    }
-    
-    /**
-     * Print device addresses for all connected peers
-     */
-    fun printDeviceAddressesForPeers(): String {
-        return peerManager.getDebugInfoWithDeviceAddresses(connectionManager.getAddressPeerSnapshot())
     }
 
     /**

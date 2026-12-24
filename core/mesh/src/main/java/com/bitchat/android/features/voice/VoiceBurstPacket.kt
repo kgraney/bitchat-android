@@ -20,8 +20,6 @@ enum class VoiceBurstCodec(val value: UByte) {
     }
 
     companion object {
-        fun fromValue(value: UByte): VoiceBurstCodec? = entries.firstOrNull { it.value == value }
-
         internal fun fromCore(codec: CoreVoiceBurstCodec): VoiceBurstCodec = when (codec) {
             CoreVoiceBurstCodec.AAC_LC16K_MONO -> AAC_LC_16K_MONO
         }
@@ -81,10 +79,6 @@ class VoiceBurstPacket private constructor(
         const val MAX_FRAMES_PER_PACKET = 8
         const val MAX_CONTENT_BYTES = 210
         private val random = SecureRandom()
-
-        /** Bytes before the payload. */
-        fun headerSize(groupID: ByteArray?): Int =
-            if (groupID == null) HEADER_SIZE else HEADER_SIZE + GROUP_ID_SIZE
 
         fun create(
             burstID: ByteArray,

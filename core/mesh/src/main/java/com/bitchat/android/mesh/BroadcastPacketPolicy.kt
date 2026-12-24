@@ -2,9 +2,6 @@ package com.bitchat.android.mesh
 
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessageType
-import com.bitchat.core.protocolBroadcastMaxAgeMs
-import com.bitchat.core.protocolBroadcastPacketExpiresAtMs
 import com.bitchat.core.protocolIsBroadcastPacket
 import com.bitchat.core.protocolIsFreshBroadcastPacket
 
@@ -24,9 +21,6 @@ object BroadcastPacketPolicy {
     fun isBroadcast(packet: BitchatPacket): Boolean =
         protocolIsBroadcastPacket(BinaryProtocol.toCorePacket(packet))
 
-    fun maxAgeMs(type: MessageType): Long? =
-        protocolBroadcastMaxAgeMs(type.value)?.toLong()
-
     /**
      * Returns true when [packet] is within the allowed broadcast freshness window (or is not a
      * broadcast packet subject to broadcast age bounds).
@@ -36,7 +30,4 @@ object BroadcastPacketPolicy {
             BinaryProtocol.toCorePacket(packet),
             nowMs.coerceAtLeast(0L).toULong()
         )
-
-    fun expiresAtMs(packet: BitchatPacket): Long? =
-        protocolBroadcastPacketExpiresAtMs(BinaryProtocol.toCorePacket(packet))?.toLong()
 }

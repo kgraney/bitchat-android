@@ -21,9 +21,7 @@ class GCSFilterTest {
         val sorted = GCSFilter.decodeToSortedSet(params.p, params.m, params.data)
 
         for (id in ids) {
-            val v = GCSFilter.h64(id) % params.m
-            val nonZeroV = if (v == 0L) 1L else v
-            assertTrue("Filter should contain all encoded IDs", GCSFilter.contains(sorted, nonZeroV))
+            assertTrue("Filter should contain all encoded IDs", GCSFilter.containsId(sorted, params.m, id))
         }
     }
 
@@ -54,9 +52,7 @@ class GCSFilterTest {
         
         val retainedIds = ids.take(trimmedN)
         for (id in retainedIds) {
-            val v = GCSFilter.h64(id) % params.m
-            val nonZeroV = if (v == 0L) 1L else v
-            assertTrue("Retained ID should be found in filter", GCSFilter.contains(sorted, nonZeroV))
+            assertTrue("Retained ID should be found in filter", GCSFilter.containsId(sorted, params.m, id))
         }
     }
 
@@ -77,9 +73,7 @@ class GCSFilterTest {
         // Verify elements are successfully stored and found (including those mapping to 0)
         var foundCount = 0
         for (id in ids) {
-            val v = GCSFilter.h64(id) % params.m
-            val nonZeroV = if (v == 0L) 1L else v
-            if (GCSFilter.contains(sorted, nonZeroV)) {
+            if (GCSFilter.containsId(sorted, params.m, id)) {
                 foundCount++
             }
         }

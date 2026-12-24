@@ -130,7 +130,6 @@ class SpamFilter(
 
     companion object {
         private const val MAX_FLAGGED = 500
-        private val CORE_DEFAULTS: CoreSpamFilterConfig by lazy { spamDefaultConfig() }
 
         /** Process-wide filter shared by every transport and geohash handler. */
         val shared = SpamFilter()
@@ -163,8 +162,8 @@ class SpamFilter(
                 crossUserAllowedRepeats = repetition.crossUserAllowedRepeats.coerceAtLeast(0).toUInt(),
                 crossUserMinLength = repetition.crossUserMinLength.coerceAtLeast(0).toUInt(),
                 crossUserHistorySize = repetition.crossUserHistorySize.coerceAtLeast(0).toUInt(),
-                crossUserMaxComparisons = CORE_DEFAULTS.repetition.crossUserMaxComparisons,
-                crossUserMaxAlignments = CORE_DEFAULTS.repetition.crossUserMaxAlignments,
+                crossUserMaxComparisons = coreSpamDefaults.repetition.crossUserMaxComparisons,
+                crossUserMaxAlignments = coreSpamDefaults.repetition.crossUserMaxAlignments,
                 historySize = repetition.historySize.coerceAtLeast(0).toUInt(),
                 historyWindowMs = repetition.historyWindowMs,
                 maxAnalyzedLength = repetition.maxAnalyzedLength.coerceAtLeast(0).toUInt(),

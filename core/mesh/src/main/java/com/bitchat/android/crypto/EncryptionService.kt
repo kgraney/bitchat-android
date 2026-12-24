@@ -14,7 +14,6 @@ import com.bitchat.core.cryptoEd25519DerivePublicKey
 import com.bitchat.core.cryptoEd25519Sign
 import com.bitchat.core.cryptoEd25519Verify
 import com.bitchat.core.cryptoGenerateEd25519Keypair
-import java.util.concurrent.ConcurrentHashMap
 import androidx.core.content.edit
 
 /**
@@ -35,18 +34,13 @@ open class EncryptionService(private val context: Context) {
     
     // Core Noise encryption service
     private val noiseService: NoiseEncryptionService by lazy { NoiseEncryptionService(context) }
-    
-    // Session tracking for established connections
-    private val establishedSessions = ConcurrentHashMap<String, String>() // peerID -> fingerprint
-    
+
     // Ed25519 signing keys (separate from Noise static keys), backed by shared Rust `bitchat-core`
     private lateinit var ed25519PrivateKeySeed: ByteArray
     private lateinit var ed25519PublicKeyBytes: ByteArray
-    
+
     // Callbacks for UI state updates
     var onSessionEstablished: ((String) -> Unit)? = null // peerID
-    var onSessionLost: ((String) -> Unit)? = null // peerID
-    var onHandshakeRequired: ((String) -> Unit)? = null // peerID
     /** A retry-owning handshake timed out. Invoked off the caller's thread; must not block. */
     var onHandshakeRecoveryRequired: ((NoiseHandshakeRecoveryRequest) -> Unit)? = null
     private lateinit var prefs: SharedPreferences
@@ -79,13 +73,7 @@ open class EncryptionService(private val context: Context) {
         // Set up NoiseEncryptionService callbacks
         noiseService.onPeerAuthenticated = { peerID, fingerprint ->
             Log.d(TAG, "✅ Noise session established with $peerID, fingerprint: ${fingerprint.take(16)}...")
-            establishedSessions[peerID] = fingerprint
             onSessionEstablished?.invoke(peerID)
-        }
-        
-        noiseService.onHandshakeRequired = { peerID ->
-            Log.d(TAG, "🤝 Handshake required for $peerID")
-            onHandshakeRequired?.invoke(peerID)
         }
 
         noiseService.onHandshakeRecoveryRequired = { request ->
@@ -129,7 +117,6 @@ open class EncryptionService(private val context: Context) {
     /** Returns true only when both the Noise identity and the signing key were wiped from disk. */
     fun clearPersistentIdentity(): Boolean = SecureIdentityStateManager.outsideAnyWipe {
         val noiseCleared = noiseService.clearPersistentIdentity()
-        establishedSessions.clear()
         
         // Clear Ed25519 signing key from preferences
         try {
@@ -170,18 +157,6 @@ open class EncryptionService(private val context: Context) {
         expectedSession: AuthenticatedNoiseSession
     ): ByteArray = noiseService.encryptForSession(data, peerID, expectedSession)
     
-    /**
-     * Decrypt data from a specific peer using Noise transport encryption
-     */
-    @Throws(Exception::class)
-    fun decrypt(data: ByteArray, peerID: String): ByteArray {
-        val decrypted = noiseService.decrypt(data, peerID)
-        if (decrypted == null) {
-            throw Exception("Failed to decrypt from $peerID")
-        }
-        return decrypted
-    }
-
     @Throws(Exception::class)
     fun decryptWithSession(data: ByteArray, peerID: String): NoiseDecryptionResult {
         return noiseService.decryptWithSession(data, peerID)
@@ -213,29 +188,12 @@ open class EncryptionService(private val context: Context) {
     fun getSessionState(peerID: String): com.bitchat.android.noise.NoiseSession.NoiseSessionState {
         return noiseService.getSessionState(peerID)
     }
-    
-    /**
-     * Get encryption icon state for UI
-     */
-    fun shouldShowEncryptionIcon(peerID: String): Boolean {
-        return hasEstablishedSession(peerID)
-    }
-    
+
     /**
      * Get peer fingerprint for favorites/blocking
      */
     fun getPeerFingerprint(peerID: String): String? {
         return noiseService.getPeerFingerprint(peerID)
-    }
-
-    /**
-     * Return the remote static key authenticated by the live Noise handshake.
-     * This deliberately bypasses announcement and PeerFingerprintManager
-     * caches; callers making downgrade decisions must bind to live channel
-     * authentication, not a self-certified identity payload.
-     */
-    fun getAuthenticatedRemoteStaticKey(peerID: String): ByteArray? {
-        return getAuthenticatedSession(peerID)?.remoteStaticKey?.copyOf()
     }
 
     fun getAuthenticatedSession(peerID: String): AuthenticatedNoiseSession? =
@@ -246,14 +204,7 @@ open class EncryptionService(private val context: Context) {
         expectedSession: AuthenticatedNoiseSession,
         action: () -> Boolean
     ): Boolean = noiseService.withAuthenticatedSession(peerID, expectedSession, action)
-    
-    /**
-     * Get current peer ID for a fingerprint (for peer ID rotation)
-     */
-    fun getCurrentPeerID(fingerprint: String): String? {
-        return noiseService.getPeerID(fingerprint)
-    }
-    
+
     /**
      * Initiate a Noise handshake with a peer
      */
@@ -293,14 +244,6 @@ open class EncryptionService(private val context: Context) {
     }
     
     /**
-     * Process an incoming handshake message
-     */
-    fun processHandshakeMessage(data: ByteArray, peerID: String): ByteArray? {
-        Log.d(TAG, "🤝 Processing handshake message from $peerID")
-        return noiseService.processHandshakeMessage(data, peerID)
-    }
-
-    /**
      * Process one Noise handshake frame while preserving whether this exact call authenticated a
      * new session. Unlike the response-only compatibility API, binding failures are propagated.
      */
@@ -312,112 +255,26 @@ open class EncryptionService(private val context: Context) {
         Log.d(TAG, "🤝 Processing typed handshake message from $peerID")
         return noiseService.processHandshakeMessageWithResult(data, peerID)
     }
-    
+
     /**
      * Remove a peer session (called when peer disconnects)
      */
     open fun removePeer(peerID: String) {
-        establishedSessions.remove(peerID)
         noiseService.removePeer(peerID)
-        onSessionLost?.invoke(peerID)
         Log.d(TAG, "🗑️ Removed session for $peerID")
     }
-    
-    /**
-     * Update peer ID mapping (for peer ID rotation)
-     */
-    fun updatePeerIDMapping(oldPeerID: String?, newPeerID: String, fingerprint: String) {
-        oldPeerID?.let { establishedSessions.remove(it) }
-        establishedSessions[newPeerID] = fingerprint
-        noiseService.updatePeerIDMapping(oldPeerID, newPeerID, fingerprint)
-    }
-    
-    // MARK: - Channel Encryption
-    
-    /**
-     * Set password for a channel (derives encryption key using Argon2id)
-     */
-    fun setChannelPassword(password: String, channel: String) {
-        noiseService.setChannelPassword(password, channel)
-    }
-    
-    /**
-     * Encrypt message for a password-protected channel
-     */
-    fun encryptChannelMessage(message: String, channel: String): ByteArray? {
-        return noiseService.encryptChannelMessage(message, channel)
-    }
-    
-    /**
-     * Decrypt channel message
-     */
-    fun decryptChannelMessage(encryptedData: ByteArray, channel: String): String? {
-        return noiseService.decryptChannelMessage(encryptedData, channel)
-    }
-    
-    /**
-     * Remove channel password (when leaving channel)
-     */
-    fun removeChannelPassword(channel: String) {
-        noiseService.removeChannelPassword(channel)
-    }
-    
-    // MARK: - Session Management
-    
-    /**
-     * Get all peers with established sessions
-     */
-    fun getEstablishedPeers(): List<String> {
-        return establishedSessions.keys.toList()
-    }
-    
-    /**
-     * Get sessions that need rekeying
-     */
-    fun getSessionsNeedingRekey(): List<String> {
-        return noiseService.getSessionsNeedingRekey()
-    }
-    
-    /**
-     * Initiate rekey for a session
-     */
-    fun initiateRekey(peerID: String): ByteArray? {
-        Log.d(TAG, "🔄 Initiating rekey for $peerID")
-        establishedSessions.remove(peerID) // Will be re-added when new session is established
-        return noiseService.initiateRekey(peerID)
-    }
-    
+
     /**
      * Get our identity fingerprint
      */
     fun getIdentityFingerprint(): String {
         return noiseService.getIdentityFingerprint()
     }
-    
-    /**
-     * Get debug information about encryption state
-     */
-    fun getDebugInfo(): String = buildString {
-        appendLine("=== EncryptionService Debug ===")
-        appendLine("Established Sessions: ${establishedSessions.size}")
-        appendLine("Our Fingerprint: ${getIdentityFingerprint().take(16)}...")
-        
-        if (establishedSessions.isNotEmpty()) {
-            appendLine("Active Encrypted Sessions:")
-            establishedSessions.forEach { (peerID, fingerprint) ->
-                appendLine("  $peerID -> ${fingerprint.take(16)}...")
-            }
-        }
-        
-        appendLine("")
-        appendLine(noiseService.toString()) // Include NoiseService state
-    }
-    
+
     /**
      * Shutdown encryption service
      */
     fun shutdown() {
-        establishedSessions.clear()
         noiseService.shutdown()
         Log.d(TAG, "🔌 EncryptionService shut down")
     }

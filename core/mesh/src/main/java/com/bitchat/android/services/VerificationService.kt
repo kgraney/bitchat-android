@@ -54,11 +54,6 @@ object VerificationService {
         fun canonicalBytes(): ByteArray = cryptoVerificationQrCanonicalBytes(toCore())
 
         fun toUrlString(): String = cryptoVerificationQrToUrl(toCore())
-
-        companion object {
-            fun fromUrlString(urlString: String): VerificationQR? =
-                cryptoVerificationQrFromUrl(urlString)?.toAndroid()
-        }
     }
 
     fun buildMyQRString(nickname: String, npub: String?): String? {
@@ -141,16 +136,6 @@ object VerificationService {
         cryptoDecodeVerifyResponse(data)?.let {
             VerifyResponse(it.noiseKeyHex, it.nonceA, it.signature)
         }
-
-    fun verifyResponseSignature(
-        noiseKeyHex: String,
-        nonceA: ByteArray,
-        signature: ByteArray,
-        signerPublicKeyHex: String
-    ): Boolean {
-        encryptionServiceRef?.get() ?: return false
-        return cryptoVerifyResponseSignature(noiseKeyHex, nonceA, signature, signerPublicKeyHex)
-    }
 
     private data class CacheEntry(
         val nickname: String,

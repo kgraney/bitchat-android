@@ -346,9 +346,6 @@ class FavoritesPersistenceService private constructor(
         return true
     }
 
-    fun getMutualFavorites(): List<FavoriteRelationship> =
-        synchronized(dataLock) { coreStore.mutualFavorites().map { it.toAndroid() } }
-
     fun getOurFavorites(): List<FavoriteRelationship> =
         synchronized(dataLock) { coreStore.ourFavorites().map { it.toAndroid() } }
 
@@ -396,18 +393,6 @@ class FavoritesPersistenceService private constructor(
         if (removed) {
             notifyChanged(keyHex)
         }
-    }
-
-    fun clearAllFavorites() {
-        synchronized(dataLock) {
-            coreStore.clearAll()
-            routeStore.clear()
-            saveFavoritesLocked()
-            peerIdIndex.clear()
-            savePeerIdIndexLocked()
-        }
-        Log.i(TAG, "Cleared all favorites")
-        notifyAllCleared()
     }
 
     /** Find Noise key by Nostr pubkey */

@@ -7,9 +7,7 @@ import com.bitchat.core.nostrFriendInviteCreateSigned
 import com.bitchat.core.nostrFriendInviteParseFromText
 import com.bitchat.core.nostrFriendInviteSignBinding
 import com.bitchat.core.nostrFriendInviteToDeepLinkUrl
-import com.bitchat.core.nostrFriendInviteToFavoriteAcceptancePayload
 import com.bitchat.core.nostrFriendInviteToUniversalUrl
-import com.bitchat.core.nostrIsFavoriteControlContent
 import com.bitchat.core.nostrParseFavoriteControl
 
 data class FavoriteControlMessage(
@@ -24,9 +22,6 @@ data class FavoriteControlMessage(
 ) {
     val hasVerifiedBinding: Boolean
         get() = npub != null && noisePublicKey != null && signingPublicKey != null && bindingSignature != null
-
-    val hasVerifiedEd25519Binding: Boolean
-        get() = hasVerifiedBinding && ed25519BindingSignature != null
 
     /** Chat notice shown when [peerName] sends us this control. */
     fun notice(peerName: String, weFavoriteThem: Boolean): String {
@@ -67,8 +62,6 @@ data class FavoriteControlMessage(
     }
 
     companion object {
-        fun isControlContent(content: String): Boolean = nostrIsFavoriteControlContent(content)
-
         fun parse(content: String): FavoriteControlMessage? =
             nostrParseFavoriteControl(content)?.let { parsed ->
                 FavoriteControlMessage(
@@ -163,16 +156,6 @@ object FriendInviteCodec {
 
     fun toDeepLinkUrl(invite: FriendInviteRecord): String? = try {
         nostrFriendInviteToDeepLinkUrl(invite)
-    } catch (_: Exception) {
-        null
-    }
-
-    fun toFavoriteAcceptancePayload(
-        invite: FriendInviteRecord,
-        includeEd25519: Boolean = false,
-        routeRefresh: Boolean = false
-    ): String? = try {
-        nostrFriendInviteToFavoriteAcceptancePayload(invite, includeEd25519, routeRefresh)
     } catch (_: Exception) {
         null
     }

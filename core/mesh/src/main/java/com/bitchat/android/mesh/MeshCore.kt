@@ -1269,10 +1269,6 @@ class MeshCore(
     fun signData(data: ByteArray): ByteArray? =
         encryptionService.signData(data)
 
-    fun shouldShowEncryptionIcon(peerID: String): Boolean = encryptionService.hasEstablishedSession(peerID)
-
-    fun getEncryptedPeers(): List<String> = emptyList()
-
     fun getActivePeerCount(): Int = try { peerManager.getActivePeerCount() } catch (_: Exception) { 0 }
 
     fun refreshPeerList() {

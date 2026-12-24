@@ -388,18 +388,6 @@ class UnifiedMeshService(
     override fun signData(data: ByteArray): ByteArray? =
         bluetooth.signData(data) ?: wifiService()?.signData(data)
 
-    override fun shouldShowEncryptionIcon(peerID: String): Boolean {
-        return hasEstablishedSession(peerID)
-    }
-
-    override fun getEncryptedPeers(): List<String> {
-        val encrypted = linkedSetOf<String>()
-        try { encrypted.addAll(bluetooth.getEncryptedPeers()) } catch (_: Exception) { }
-        try { encrypted.addAll(wifiService()?.getEncryptedPeers().orEmpty()) } catch (_: Exception) { }
-        mergedPeerIDs().filterTo(encrypted) { hasEstablishedSession(it) }
-        return encrypted.toList()
-    }
-
     override fun getDeviceAddressForPeer(peerID: String): String? {
         return try { bluetooth.getDeviceAddressForPeer(peerID) } catch (_: Exception) { null }
             ?: try { wifiService()?.getDeviceAddressForPeer(peerID) } catch (_: Exception) { null }
@@ -410,16 +398,6 @@ class UnifiedMeshService(
         try { merged.putAll(wifiService()?.getDeviceAddressToPeerMapping().orEmpty()) } catch (_: Exception) { }
         try { merged.putAll(bluetooth.getDeviceAddressToPeerMapping()) } catch (_: Exception) { }
         return merged
-    }
-
-    override fun printDeviceAddressesForPeers(): String {
-        return buildString {
-            appendLine(bluetooth.printDeviceAddressesForPeers())
-            wifiService()?.let {
-                appendLine()
-                appendLine(it.printDeviceAddressesForPeers())
-            }
-        }
     }
 
     override fun getDebugStatus(): String {

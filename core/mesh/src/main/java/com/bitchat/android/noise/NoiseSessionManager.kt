@@ -522,28 +522,6 @@ class NoiseSessionManager(
         return action()
     }
 
-    /** Get handshake hash for channel binding (if session established). */
-    fun getHandshakeHash(peerID: String): ByteArray? =
-        getAuthenticatedSession(peerID)?.sessionToken
-
-    /** Get sessions that need rekeying based on time or message count. */
-    fun getSessionsNeedingRekey(): List<String> = core.sessionsNeedingRekey(nowMsU64())
-
-    /** Get debug information. */
-    fun getDebugInfo(): String = buildString {
-        appendLine("=== Noise Session Manager Debug ===")
-        appendLine("Active sessions: ${core.activeSessionCount()}")
-        appendLine("Replacement candidates: ${core.replacementCandidateCount()}")
-        appendLine("Previous sessions: ${core.previousSessionCount()}")
-        appendLine("")
-        if (sessionHandles.isNotEmpty()) {
-            appendLine("Sessions:")
-            sessionHandles.forEach { (peerID, _) ->
-                appendLine("  $peerID: ${getSessionState(peerID)}")
-            }
-        }
-    }
-
     /** Shutdown manager and clean up all sessions. */
     @Synchronized
     fun shutdown() {
@@ -579,7 +557,6 @@ sealed class NoiseSessionError(message: String, cause: Throwable? = null) : Exce
     object InvalidState : NoiseSessionError("Session in invalid state")
     object HandshakeFailed : NoiseSessionError("Handshake failed")
     object HandshakeTimeout : NoiseSessionError("Handshake timed out")
-    object AlreadyEstablished : NoiseSessionError("Session already established")
     object SessionGenerationChanged : NoiseSessionError("Noise session generation changed")
     class PeerIdentityMismatch(claimedPeerID: String, derivedPeerID: String?) : NoiseSessionError(
         "Authenticated Noise key derives to ${derivedPeerID ?: "invalid"}, not claimed peer $claimedPeerID"

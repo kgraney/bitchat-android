@@ -159,7 +159,6 @@ data class PrivateMessagePacket(
 
     companion object {
         private const val MAX_SHORT_VALUE_BYTES = 255
-        const val MAX_EXTENDED_CONTENT_BYTES = 16_000
 
         /** Longest text every client can read in a private message, in UTF-8 bytes. */
         const val MAX_PLAIN_CONTENT_BYTES = MAX_SHORT_VALUE_BYTES

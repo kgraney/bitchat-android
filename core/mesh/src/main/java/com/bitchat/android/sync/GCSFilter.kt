@@ -1,9 +1,9 @@
 package com.bitchat.android.sync
 
 import com.bitchat.core.gcsBuildFilter
+import com.bitchat.core.gcsContainsId
 import com.bitchat.core.gcsDecodeToSortedSet
 import com.bitchat.core.gcsDeriveP
-import java.security.MessageDigest
 
 /**
  * Golomb-Coded Set (GCS) filter implementation for sync backed by shared Rust `bitchat-core`.
@@ -48,8 +48,6 @@ object GCSFilter {
         return (bits / per).coerceAtLeast(1)
     }
 
-    private val sha256ThreadLocal = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
-
     fun buildFilter(
         ids: List<ByteArray>, // 16-byte PacketId bytes
         maxBytes: Int,
@@ -70,28 +68,9 @@ object GCSFilter {
         return LongArray(decoded.size) { decoded[it].toLong() }
     }
 
-    fun contains(sortedValues: LongArray, candidate: Long): Boolean {
-        var lo = 0
-        var hi = sortedValues.size - 1
-        while (lo <= hi) {
-            val mid = (lo + hi) ushr 1
-            val v = sortedValues[mid]
-            if (v == candidate) return true
-            if (v < candidate) lo = mid + 1 else hi = mid - 1
-        }
-        return false
-    }
-
-    internal fun h64(id16: ByteArray): Long {
-        val md = sha256ThreadLocal.get()!!
-        md.reset()
-        md.update(id16)
-        val d = md.digest()
-        var x = 0L
-        for (i in 0 until 8) {
-            x = (x shl 8) or ((d[i].toLong() and 0xFF))
-        }
-        return x and 0x7fff_ffff_ffff_ffffL // positive
+    fun containsId(sortedValues: LongArray, m: Long, id16: ByteArray): Boolean {
+        if (m <= 1L || m > 0xFFFF_FFFFL) return false
+        return gcsContainsId(sortedValues.map { it.toULong() }, m.toUInt(), id16)
     }
 }
 

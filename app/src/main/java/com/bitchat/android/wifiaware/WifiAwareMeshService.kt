@@ -1697,16 +1697,6 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
     override fun signData(data: ByteArray): ByteArray? = meshCore.signData(data)
 
     /**
-     * @return true if the UI should show an “encrypted” indicator for this peer.
-     */
-    override fun shouldShowEncryptionIcon(peerID: String) = meshCore.shouldShowEncryptionIcon(peerID)
-
-    /**
-     * @return a snapshot list of peers with established Noise sessions.
-     */
-    override fun getEncryptedPeers(): List<String> = meshCore.getEncryptedPeers()
-
-    /**
      * @return the current IPv4/IPv6 address of a connected peer, if any.
      * Prefers the scoped IPv6 address format.
      */
@@ -1754,12 +1744,6 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
             )
         } catch (_: Exception) { }
     }
-
-    /**
-     * Utility for logs/UI: pretty-prints one peer-to-address mapping per line.
-     */
-    override fun printDeviceAddressesForPeers(): String =
-        getDeviceAddressToPeerMapping().entries.joinToString("\n") { "${it.key} -> ${it.value}" }
 
     /**
      * @return A detailed string containing the debug status of all mesh components.

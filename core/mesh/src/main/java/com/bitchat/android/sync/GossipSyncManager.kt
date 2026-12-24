@@ -80,20 +80,15 @@ class GossipSyncManager(
         const val PUBLIC_MESSAGE_MAX_AGE_MS: Long = BroadcastPacketPolicy.PUBLIC_MESSAGE_MAX_AGE_MS
         const val SHORT_PACKET_MAX_AGE_MS: Long = BroadcastPacketPolicy.SHORT_PACKET_MAX_AGE_MS
         const val PUBLIC_PACKET_FUTURE_SKEW_MS: Long = BroadcastPacketPolicy.PUBLIC_PACKET_FUTURE_SKEW_MS
-        const val HISTORICAL_ANNOUNCE_MAX_AGE_MS: Long = AnnouncementIdentityValidator.HISTORICAL_MAX_AGE_MS
 
         const val GROUP_MESSAGE_CAPACITY: Int = 200
-        const val GROUP_MESSAGE_MAX_BYTES: Int = 4 * 1024 * 1024
         const val FRAGMENT_CAPACITY: Int = 600
-        const val FRAGMENT_MAX_BYTES: Int = 4 * 1024 * 1024
         const val FILE_TRANSFER_CAPACITY: Int = 200
-        const val FILE_TRANSFER_MAX_BYTES: Int = 4 * 1024 * 1024
 
         const val MAX_RESPONSES_PER_PEER_WINDOW: Int = 8
         const val RESPONSE_RATE_LIMIT_WINDOW_MS: Long = 30_000L
         private const val MAX_PENDING_SYNC_RESPONSES: Int = 32
         private const val MEDIA_SYNC_EVERY_N_ROUNDS: Int = 3
-        internal const val MAX_ORPHAN_HISTORICAL_ANNOUNCEMENTS: Int = 64
 
         val PRIMARY_SYNC_TYPES: SyncTypeFlags =
             SyncTypeFlags.PUBLIC_MESSAGES.union(SyncTypeFlags.GROUP_MESSAGE)
@@ -393,15 +388,6 @@ class GossipSyncManager(
             done.await()
             if (synchronized(stateLock) { archiveOpQueue.isEmpty() && archiveDrainJob == null }) {
                 return
-            }
-        }
-    }
-
-    fun scheduleInitialSync(delayMs: Long = 5_000L) {
-        scope.launch(ioDispatcher) {
-            delay(delayMs)
-            if (hasPeersProvider()) {
-                sendRequestSync(PRIMARY_SYNC_TYPES)
             }
         }
     }

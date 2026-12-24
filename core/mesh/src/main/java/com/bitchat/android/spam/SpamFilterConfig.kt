@@ -3,7 +3,7 @@ package com.bitchat.android.spam
 import com.bitchat.core.SpamFilterConfig as CoreSpamFilterConfig
 import com.bitchat.core.spamDefaultConfig
 
-private val coreSpamDefaults: CoreSpamFilterConfig by lazy { spamDefaultConfig() }
+internal val coreSpamDefaults: CoreSpamFilterConfig by lazy { spamDefaultConfig() }
 
 /**
  * Tunables for [SpamFilter]. Defaults are sourced from shared Rust `bitchat-core`

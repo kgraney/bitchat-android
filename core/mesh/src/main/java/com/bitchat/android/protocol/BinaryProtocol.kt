@@ -217,11 +217,8 @@ object BinaryProtocol {
         com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH +
             PacketPayloadLimits.MAX_FRAME_OVERHEAD_BYTES
     object Flags {
-        const val HAS_RECIPIENT: UByte = 0x01u
-        const val HAS_SIGNATURE: UByte = 0x02u
         const val IS_COMPRESSED: UByte = 0x04u
         const val HAS_ROUTE: UByte = 0x08u
-        const val IS_RSR: UByte = 0x10u
     }
     
     private val androidLimits = androidCompatDecodeLimits()

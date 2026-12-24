@@ -131,22 +131,7 @@ class NoiseChannelEncryption {
         }
     }
 
-    // MARK: - Debug and Management
-
-    /**
-     * Get debug information.
-     */
-    fun getDebugInfo(): String = buildString {
-        val channels = core.activeChannels()
-        appendLine("=== Channel Encryption Debug ===")
-        appendLine("Active channels: ${channels.size}")
-
-        channels.forEach { channel ->
-            val hasPassword = core.getChannelPassword(channel) != null
-            val commitment = core.calculateKeyCommitment(channel)?.take(16)
-            appendLine("  $channel: hasPassword=$hasPassword, commitment=${commitment}...")
-        }
-    }
+    // MARK: - Management
 
     /**
      * Get list of channels with keys.
