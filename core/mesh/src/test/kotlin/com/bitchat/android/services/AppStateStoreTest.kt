@@ -486,4 +486,35 @@ class AppStateStoreTest {
             AppStateStore.publicMessages.value.map { it.content }
         )
     }
+
+    @Test
+    fun `receipt only changes a message in the sender's own chat`() {
+        // Synthetic key: a chat keyed by it is the same person as the mesh ID derived from it.
+        val noiseKey = "ab".repeat(32)
+        val meshID = ContactIdentityResolver.peerIdForNoiseKeyHex(noiseKey)!!
+        fun status() = AppStateStore.privateMessages.value.values.flatten().single().deliveryStatus
+        AppStateStore.addPrivateMessage(
+            noiseKey,
+            BitchatMessage(
+                id = "receipt-target",
+                sender = "me",
+                content = "hello",
+                timestamp = Date(1),
+                isPrivate = true,
+                deliveryStatus = DeliveryStatus.Sent
+            )
+        )
+
+        val stranger = "1122334455667788"
+        AppStateStore.updatePrivateMessageStatus(
+            "receipt-target", DeliveryStatus.Read(stranger, Date(2)), receiptFrom = stranger
+        )
+        assertEquals(DeliveryStatus.Sent, status())
+
+        AppStateStore.updatePrivateMessageStatus(
+            "receipt-target", DeliveryStatus.Delivered(noiseKey, Date(3)), receiptFrom = noiseKey
+        )
+        assertTrue(status() is DeliveryStatus.Delivered)
+        assertTrue(meshID in ContactDirectory.receiptScopes(noiseKey))
+    }
 }

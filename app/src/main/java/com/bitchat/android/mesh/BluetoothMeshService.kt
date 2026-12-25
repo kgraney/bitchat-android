@@ -659,7 +659,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 try {
                     com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(
                         messageID,
-                        com.bitchat.android.model.DeliveryStatus.Delivered(peerID, Date())
+                        com.bitchat.android.model.DeliveryStatus.Delivered(peerID, Date()),
+                        receiptFrom = peerID
                     )
                 } catch (_: Exception) { }
                 delegate?.didReceiveDeliveryAck(messageID, peerID)
@@ -674,7 +675,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 try {
                     com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(
                         messageID,
-                        com.bitchat.android.model.DeliveryStatus.Read(peerID, Date())
+                        com.bitchat.android.model.DeliveryStatus.Read(peerID, Date()),
+                        receiptFrom = peerID
                     )
                 } catch (_: Exception) { }
                 delegate?.didReceiveReadReceipt(messageID, peerID)

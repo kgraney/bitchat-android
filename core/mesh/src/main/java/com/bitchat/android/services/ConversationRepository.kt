@@ -192,10 +192,14 @@ class ConversationRepository constructor(
         false
     }
 
-    fun updateDeliveryStatus(messageID: String, status: DeliveryStatus) {
+    fun updateDeliveryStatus(
+        messageID: String,
+        status: DeliveryStatus,
+        receiptScopes: Set<String>? = null
+    ) {
         scope.launch {
             try {
-                database.updateDeliveryStatus(messageID, status)
+                database.updateDeliveryStatus(messageID, status, receiptScopes)
             } catch (error: Exception) {
                 Log.e(TAG, "Unable to persist delivery status: ${error.message}")
             }
@@ -1051,7 +1055,12 @@ internal class ConversationDatabase(
         )
     }
 
-    fun updateDeliveryStatus(messageID: String, status: DeliveryStatus) {
+    /** With [receiptScopes], only updates a message in a chat known by one of those IDs. */
+    fun updateDeliveryStatus(
+        messageID: String,
+        status: DeliveryStatus,
+        receiptScopes: Set<String>? = null
+    ) {
         val db = writableDatabase
         var found = false
         val existing = db.rawQuery(
@@ -1071,6 +1080,7 @@ internal class ConversationDatabase(
 
         if (!found) return
         if (!existing.canBecome(status)) return
+        if (receiptScopes != null && !isMessageInScopes(db, messageID, receiptScopes)) return
         db.inTransaction {
             val current = rawQuery(
                 "SELECT ${MESSAGE_COLUMNS.joinToString(",")} " +
@@ -1660,6 +1670,17 @@ internal class ConversationDatabase(
             "conversation_id = ? COLLATE NOCASE",
             arrayOf(conversationID)
         )
+    }
+
+    private fun isMessageInScopes(db: SQLiteDatabase, messageID: String, scopes: Set<String>): Boolean {
+        val conversationID = db.rawQuery(
+            "SELECT conversation_id FROM private_messages WHERE message_id = ?",
+            arrayOf(messageID)
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else return false }
+        return scopes.any { scope ->
+            scope.equals(conversationID, ignoreCase = true) ||
+                resolveStoredConversationLocked(db, scope).equals(conversationID, ignoreCase = true)
+        }
     }
 
     private fun resolveStoredConversationLocked(db: SQLiteDatabase, value: String): String {

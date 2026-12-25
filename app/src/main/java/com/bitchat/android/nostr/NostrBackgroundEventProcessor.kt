@@ -155,11 +155,11 @@ internal class NostrBackgroundEventProcessor(
     fun displayNameForGeohashConversation(pubkeyHex: String, sourceGeohash: String): String =
         geohashRepository.displayNameForGeohashConversation(pubkeyHex, sourceGeohash)
 
-    private fun updateDeliveryStatus(messageId: String, status: DeliveryStatus) {
-        messageManager.updateMessageDeliveryStatus(messageId, status)
+    private fun updateDeliveryStatus(messageId: String, status: DeliveryStatus, senderID: String) {
+        messageManager.applyReceipt(messageId, status, senderID)
         // The headless state may not yet contain a just-sent UI message. Update the process store
         // unconditionally so a delivery/read receipt can never be lost during Activity handoff.
-        AppStateStore.updatePrivateMessageStatus(messageId, status)
+        AppStateStore.updatePrivateMessageStatus(messageId, status, receiptFrom = senderID)
     }
 
     private fun notifyGeohashAttentionIfNeeded(

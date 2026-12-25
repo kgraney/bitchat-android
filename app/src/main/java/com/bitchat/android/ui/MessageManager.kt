@@ -311,7 +311,15 @@ class MessageManager(private val state: ChatState) {
         return true
     }
 
-    fun updateMessageDeliveryStatus(messageID: String, status: DeliveryStatus) {
+    /**
+     * Applies a delivery or read receipt from the authenticated [senderID]. Only a message in that
+     * sender's private chat changes: anyone else who learned its ID must not be able to mark it.
+     */
+    fun applyReceipt(messageID: String, status: DeliveryStatus, senderID: String) =
+        updatePrivateChatStatus(messageID, status, senderID)
+
+    private fun updatePrivateChatStatus(messageID: String, status: DeliveryStatus, receiptFrom: String?) {
+        val receiptScopes = receiptFrom?.let(com.bitchat.android.services.ContactDirectory::receiptScopes)
         // Update in private chats. Copy a thread only when one of its messages
         // actually changes, so a no-op receipt does not rebuild the map.
         val updatedPrivateChats = state.getPrivateChatsValue().toMutableMap()
@@ -319,7 +327,10 @@ class MessageManager(private val state: ChatState) {
 
         updatedPrivateChats.forEach { (peerID, messages) ->
             val messageIndex = messages.indexOfFirst { it.id == messageID }
-            if (messageIndex >= 0) {
+            if (messageIndex >= 0 &&
+                (receiptScopes == null ||
+                    com.bitchat.android.services.ContactDirectory.isConversationInScopes(peerID, receiptScopes))
+            ) {
                 val current = messages[messageIndex].deliveryStatus
                 val finalStatus = if (current.canBecome(status)) status else current
                 if (!isUnchangedDelivery(current, finalStatus)) {
@@ -334,9 +345,13 @@ class MessageManager(private val state: ChatState) {
         if (updated) {
             state.setPrivateChats(updatedPrivateChats)
             // Keep process-wide store in sync to prevent snapshot overwrites resetting status
-            try { com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(messageID, status) } catch (_: Exception) { }
+            try { com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(messageID, status, receiptFrom) } catch (_: Exception) { }
         }
-        
+    }
+
+    fun updateMessageDeliveryStatus(messageID: String, status: DeliveryStatus) {
+        updatePrivateChatStatus(messageID, status, receiptFrom = null)
+
         // Update in main messages
         val updatedMessages = state.getMessagesValue().toMutableList()
         val messageIndex = updatedMessages.indexOfFirst { it.id == messageID }

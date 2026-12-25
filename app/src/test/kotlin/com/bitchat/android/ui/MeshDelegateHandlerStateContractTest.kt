@@ -93,16 +93,21 @@ class MeshDelegateHandlerStateContractTest {
             sender = "me",
             deliveryStatus = DeliveryStatus.Sending
         )
-        state.setMessages(listOf(outgoing))
+        state.setPrivateChats(mapOf("peer-a" to listOf(outgoing)))
+        fun status() = state.privateChats.value.getValue("peer-a").single().deliveryStatus
+
+        // Someone else who knows the ID cannot mark the message.
+        handler.didReceiveReadReceipt("outgoing", "peer-b")
+        assertEquals(DeliveryStatus.Sending, status())
 
         handler.didReceiveDeliveryAck("outgoing", "peer-a")
-        assertTrue(state.messages.value.single().deliveryStatus is DeliveryStatus.Delivered)
+        assertTrue(status() is DeliveryStatus.Delivered)
 
         handler.didReceiveReadReceipt("outgoing", "peer-a")
-        assertTrue(state.messages.value.single().deliveryStatus is DeliveryStatus.Read)
+        assertTrue(status() is DeliveryStatus.Read)
 
         handler.didReceiveDeliveryAck("outgoing", "peer-a")
-        assertTrue(state.messages.value.single().deliveryStatus is DeliveryStatus.Read)
+        assertTrue(status() is DeliveryStatus.Read)
     }
 
     @Test

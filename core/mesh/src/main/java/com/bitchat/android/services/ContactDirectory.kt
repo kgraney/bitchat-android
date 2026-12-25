@@ -123,6 +123,35 @@ object ContactDirectory {
         return aliases
     }
 
+    /**
+     * Every ID this contact's private chat can be stored under, lowercase. A receipt from
+     * [senderID] may only change messages in one of these chats.
+     */
+    fun receiptScopes(senderID: String): Set<String> {
+        val value = senderID.trim()
+        if (value.isEmpty()) return emptySet()
+        val scopes = linkedSetOf(value)
+        runCatching {
+            scopes += aliasesForConversation(value)
+            scopes += aliasesForConversation(canonicalConversationId(value))
+        }
+        // A chat may still be keyed by the mesh ID it started with.
+        scopes += scopes.mapNotNull { scope ->
+            if (ContactIdentityResolver.isNoiseKeyHex(scope)) {
+                ContactIdentityResolver.peerIdForNoiseKeyHex(scope)
+            } else {
+                ContactIdentityResolver.fingerprintFromContactConversationId(scope)
+                    ?.takeIf { it.length >= 16 }
+                    ?.take(16)
+            }
+        }
+        return scopes.mapTo(linkedSetOf()) { it.lowercase() }
+    }
+
+    fun isConversationInScopes(conversationID: String, scopes: Set<String>): Boolean =
+        conversationID.lowercase() in scopes ||
+            runCatching { canonicalConversationId(conversationID).lowercase() in scopes }.getOrDefault(false)
+
     private fun buildSnapshot(
         rawQuery: String,
         includeFullMeshScan: Boolean

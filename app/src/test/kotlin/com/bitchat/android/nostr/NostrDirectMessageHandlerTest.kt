@@ -96,7 +96,7 @@ class NostrDirectMessageHandlerTest {
             application = application,
             state = state,
             privateChatManager = privateChatManager,
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -163,7 +163,7 @@ class NostrDirectMessageHandlerTest {
             application = application,
             state = state,
             privateChatManager = privateChatManager,
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -217,7 +217,7 @@ class NostrDirectMessageHandlerTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -275,7 +275,7 @@ class NostrDirectMessageHandlerTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -375,7 +375,7 @@ class NostrDirectMessageHandlerTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -443,7 +443,7 @@ class NostrDirectMessageHandlerTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -710,7 +710,7 @@ class NostrDirectMessageHandlerTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -823,7 +823,7 @@ class NostrDirectMessageHandlerTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -931,7 +931,7 @@ class NostrDirectMessageHandlerTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,

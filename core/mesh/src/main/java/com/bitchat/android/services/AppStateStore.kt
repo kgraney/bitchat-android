@@ -607,7 +607,17 @@ object AppStateStore {
         messageID in seenMessageIds
     }
 
-    fun updatePrivateMessageStatus(messageID: String, status: DeliveryStatus) {
+    /**
+     * @param receiptFrom the authenticated sender when [status] comes from a delivery or read
+     *   receipt. The message then only changes if it is in that sender's chat. Null for our own
+     *   status changes.
+     */
+    fun updatePrivateMessageStatus(
+        messageID: String,
+        status: DeliveryStatus,
+        receiptFrom: String? = null
+    ) {
+        val receiptScopes = receiptFrom?.let(ContactDirectory::receiptScopes)
         synchronized(this) {
             if (privateConversationWritesSuspended) return
             val map = _privateMessages.value.toMutableMap()
@@ -615,7 +625,9 @@ object AppStateStore {
             map.keys.toList().forEach { peer ->
                 val list = map[peer]?.toMutableList() ?: mutableListOf()
                 val idx = list.indexOfFirst { it.id == messageID }
-                if (idx >= 0) {
+                if (idx >= 0 &&
+                    (receiptScopes == null || ContactDirectory.isConversationInScopes(peer, receiptScopes))
+                ) {
                     if (list[idx].deliveryStatus.canBecome(status)) {
                         list[idx] = list[idx].copy(deliveryStatus = status)
                         map[peer] = list
@@ -629,7 +641,7 @@ object AppStateStore {
             // Full histories are unloaded after a chat closes, so the message may only exist in
             // SQLite. Always offer the update to the repository; it safely ignores unknown IDs
             // and enforces the same monotonic status rules as the in-memory path.
-            conversationRepository?.updateDeliveryStatus(messageID, status)
+            conversationRepository?.updateDeliveryStatus(messageID, status, receiptScopes)
         }
     }
 

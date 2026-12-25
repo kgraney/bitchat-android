@@ -535,7 +535,8 @@ class MeshCore(
                 try {
                     com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(
                         messageID,
-                        com.bitchat.android.model.DeliveryStatus.Delivered(peerID, java.util.Date())
+                        com.bitchat.android.model.DeliveryStatus.Delivered(peerID, java.util.Date()),
+                        receiptFrom = peerID
                     )
                 } catch (_: Exception) { }
                 delegate?.didReceiveDeliveryAck(messageID, peerID)
@@ -546,7 +547,8 @@ class MeshCore(
                 try {
                     com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(
                         messageID,
-                        com.bitchat.android.model.DeliveryStatus.Read(peerID, java.util.Date())
+                        com.bitchat.android.model.DeliveryStatus.Read(peerID, java.util.Date()),
+                        receiptFrom = peerID
                     )
                 } catch (_: Exception) { }
                 delegate?.didReceiveReadReceipt(messageID, peerID)

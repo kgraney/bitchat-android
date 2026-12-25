@@ -164,7 +164,7 @@ class NostrNip17InteropSimulationTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -329,7 +329,7 @@ class NostrNip17InteropSimulationTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -445,7 +445,7 @@ class NostrNip17InteropSimulationTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -505,7 +505,7 @@ class NostrNip17InteropSimulationTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -611,7 +611,7 @@ class NostrNip17InteropSimulationTest {
                     on { getMyPeerID() } doReturn "1122334455667788"
                 }
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -685,7 +685,7 @@ class NostrNip17InteropSimulationTest {
                 dataManager = dataManager,
                 noiseSessionDelegate = mock<NoiseSessionDelegate>()
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -915,7 +915,7 @@ class NostrNip17InteropSimulationTest {
                     dataManager = dataManager,
                     noiseSessionDelegate = mock<NoiseSessionDelegate>()
                 ),
-                updateDeliveryStatus = { _, _ -> },
+                updateDeliveryStatus = { _, _, _ -> },
                 scope = scope,
                 repo = GeohashRepository(app, state, dataManager, scope),
                 dataManager = dataManager,

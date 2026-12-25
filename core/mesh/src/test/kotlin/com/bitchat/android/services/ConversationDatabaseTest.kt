@@ -673,4 +673,30 @@ class ConversationDatabaseTest {
         isPrivate = true,
         senderPeerID = "0123456789abcdef"
     )
+
+    @Test
+    fun `receipt updates a stored message only for an ID of its chat`() {
+        val message = BitchatMessage(
+            id = "stored-receipt-target",
+            sender = "me",
+            content = "hello",
+            timestamp = Date(1),
+            isPrivate = true,
+            deliveryStatus = DeliveryStatus.Sent
+        )
+        database.upsertMessage(
+            conversationID = "contact_alice",
+            aliases = setOf("contact_alice", "0123456789abcdef"),
+            displayName = "alice",
+            message = message,
+            isRead = true
+        )
+        fun status() = database.loadSnapshot().chats.getValue("contact_alice").single().deliveryStatus
+
+        database.updateDeliveryStatus(message.id, DeliveryStatus.Read("eve", Date(2)), setOf("fedcba9876543210"))
+        assertEquals(DeliveryStatus.Sent, status())
+
+        database.updateDeliveryStatus(message.id, DeliveryStatus.Read("alice", Date(3)), setOf("0123456789ABCDEF"))
+        assertEquals(DeliveryStatus.Read("alice", Date(3)), status())
+    }
 }

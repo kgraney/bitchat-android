@@ -39,7 +39,7 @@ class NostrDirectMessageHandler(
     private val application: Application,
     private val state: ChatState,
     private val privateChatManager: PrivateChatManager,
-    private val updateDeliveryStatus: (String, DeliveryStatus) -> Unit,
+    private val updateDeliveryStatus: (messageID: String, status: DeliveryStatus, senderID: String) -> Unit,
     private val scope: CoroutineScope,
     private val repo: GeohashRepository,
     private val dataManager: com.bitchat.android.services.DataManager,
@@ -391,7 +391,8 @@ class NostrDirectMessageHandler(
                 withContext(Dispatchers.Main) {
                     updateDeliveryStatus(
                         action.messageId,
-                        DeliveryStatus.Delivered(conversationID, Date())
+                        DeliveryStatus.Delivered(conversationID, Date()),
+                        conversationID
                     )
                 }
             }
@@ -414,7 +415,8 @@ class NostrDirectMessageHandler(
                 withContext(Dispatchers.Main) {
                     updateDeliveryStatus(
                         action.messageId,
-                        DeliveryStatus.Read(conversationID, Date())
+                        DeliveryStatus.Read(conversationID, Date()),
+                        conversationID
                     )
                 }
             }
