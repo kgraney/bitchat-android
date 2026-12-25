@@ -169,6 +169,7 @@ internal fun PlaceFeedComposer(
     placeholder: String,
     isSending: Boolean,
     isMining: Boolean,
+    onCancelMining: () -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
     replyingTo: String? = null,
@@ -406,7 +407,7 @@ internal fun PlaceFeedComposer(
                     enabled = canSend,
                     isSending = isSending,
                     isMining = isMining,
-                    onClick = onSend
+                    onClick = if (isMining) onCancelMining else onSend
                 )
             }
         }
@@ -585,7 +586,10 @@ private fun PendingAttachmentPill(
     }
 }
 
-/** Send: a bare arrow while there is nothing to send, on an ink disc once armed or sending. */
+/**
+ * Send: a bare arrow while there is nothing to send, on an ink disc once armed or sending. While
+ * proof of work is being computed it is a cancel button instead.
+ */
 @Composable
 private fun SendButton(
     enabled: Boolean,
@@ -595,7 +599,7 @@ private fun SendButton(
 ) {
     val palette = LocalPaperPalette.current
     val label = when {
-        isMining -> stringResource(R.string.place_feed_mining)
+        isMining -> stringResource(R.string.cancel)
         isSending -> stringResource(R.string.place_feed_sending)
         else -> stringResource(R.string.place_feed_send)
     }
@@ -609,7 +613,11 @@ private fun SendButton(
     ComposerDisc(
         container = container,
         contentDescription = label,
-        modifier = Modifier.pressScaleClickable(onClick = onClick, enabled = enabled, onClickLabel = label)
+        modifier = Modifier.pressScaleClickable(
+            onClick = onClick,
+            enabled = enabled || isMining,
+            onClickLabel = label
+        )
     ) {
         if (isSending) {
             CircularProgressIndicator(
@@ -618,6 +626,14 @@ private fun SendButton(
                 color = tint,
                 trackColor = Color.Transparent
             )
+            if (isMining) {
+                Icon(
+                    imageVector = PaperIcons.Close,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(10.dp)
+                )
+            }
         } else {
             Icon(
                 imageVector = PaperIcons.ArrowUp,

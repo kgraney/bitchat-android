@@ -36,6 +36,8 @@ import com.bitchat.core.placeFeedParseThreadReference
 import com.bitchat.core.placeFeedValidatedPowDifficulty
 import com.bitchat.core.protocolFitsStandardNip17Plaintext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -55,6 +57,7 @@ class PoWMiningFailedException(val difficulty: Int) :
 object NostrProtocol {
 
     private const val TAG = "NostrProtocol"
+    private const val POW_ITERATIONS_PER_CALL = 20_000uL
 
     /** Minimum committed NIP-13 leading-zero bit count for verified PoW badges & filters. */
     const val VERIFIED_POW_THRESHOLD_BITS = 8
@@ -442,20 +445,48 @@ object NostrProtocol {
             PoWPreferenceManager.startMining()
         }
         try {
-            nostrCreateGeohashTextNote(
+            fun create(noteOptions: GeohashTextNoteOptionsFfi) = nostrCreateGeohashTextNote(
                 content = content,
                 geohash = geohash,
                 senderPrivateKeyHex = senderIdentity.privateKeyHex,
-                options = options,
+                options = noteOptions,
                 createdAtSecs = createdAtSeconds.toLong()
             ).toAndroidEvent()
-        } catch (e: NostrException.PowMiningFailed) {
-            throw PoWMiningFailedException(e.difficulty.toInt())
+
+            if (effectivePow <= 0) return@withContext create(options)
+            minePow(effectivePow) { startNonce, iterations ->
+                try {
+                    create(options.copy(powStartNonce = startNonce, powMaxIterations = iterations))
+                } catch (_: NostrException.PowMiningFailed) {
+                    null
+                }
+            } ?: throw PoWMiningFailedException(effectivePow)
         } finally {
             if (effectivePow > 0) {
                 PoWPreferenceManager.stopMining()
             }
         }
+    }
+
+    /**
+     * Runs [attempt] over consecutive nonce ranges until it returns a result or core's budget for
+     * [difficulty] is used up (null). A core call cannot be interrupted, so short ranges are what
+     * lets a cancelled send stop.
+     */
+    private suspend fun <T : Any> minePow(
+        difficulty: Int,
+        attempt: (startNonce: ULong, iterations: ULong) -> T?
+    ): T? {
+        val budget = nostrPowIterationBudget(difficulty.toUInt())
+        val firstNonce = kotlin.random.Random.nextLong(1_000_000L).toULong()
+        var done = 0uL
+        while (done < budget) {
+            currentCoroutineContext().ensureActive()
+            val iterations = minOf(POW_ITERATIONS_PER_CALL, budget - done)
+            attempt(firstNonce + done, iterations)?.let { return it }
+            done += iterations
+        }
+        return null
     }
 
     /**
@@ -603,15 +634,25 @@ object NostrProtocol {
         Log.d(TAG, "PoW enabled for geohash event: difficulty=${powSettings.difficulty}")
         try {
             PoWPreferenceManager.startMining()
-            nostrCreateEphemeralGeohashEventWithPow(
+            minePow(powSettings.difficulty) { startNonce, iterations ->
+                // Without a match the event comes back with no nonce tag.
+                nostrCreateEphemeralGeohashEventWithPow(
+                    content = content,
+                    geohash = geohash,
+                    senderPrivateKeyHex = senderIdentity.privateKeyHex,
+                    nickname = nickname?.takeIf { it.isNotEmpty() },
+                    teleported = teleported,
+                    powDifficulty = powSettings.difficulty.toUInt(),
+                    powStartNonce = startNonce,
+                    powMaxIterations = iterations,
+                    nowUnixSecs = nowUnixSecs
+                ).toAndroidEvent().takeIf { event -> event.tags.any { it.firstOrNull() == "nonce" } }
+            } ?: nostrCreateEphemeralGeohashEvent(
                 content = content,
                 geohash = geohash,
                 senderPrivateKeyHex = senderIdentity.privateKeyHex,
                 nickname = nickname?.takeIf { it.isNotEmpty() },
                 teleported = teleported,
-                powDifficulty = powSettings.difficulty.toUInt(),
-                powStartNonce = null,
-                powMaxIterations = nostrPowIterationBudget(powSettings.difficulty.toUInt()),
                 nowUnixSecs = nowUnixSecs
             ).toAndroidEvent()
         } finally {

@@ -224,6 +224,8 @@ class GeohashSession @Inject constructor(
                     com.bitchat.android.bridge.BridgeRuntime.tryGetInstance()
                         ?.uplinkGeohashViaMesh(event, channel.geohash, liveLocationToken)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send geohash message: ${e.message}")
             }

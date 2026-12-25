@@ -271,4 +271,19 @@ class PlaceFeedProtocolTest {
         assertNull(NostrProtocol.parseExpirationEpochSeconds("Infinity"))
         assertNull(NostrProtocol.parseExpirationEpochSeconds(""))
     }
+
+    @Test
+    fun minedNoteCarriesTheRequestedProofOfWork() = runTest {
+        // About 65,000 hashes on average, so mining usually spans several core calls.
+        val event = NostrProtocol.createGeohashTextNote(
+            content = "Synthetic mined note",
+            geohash = "u4pruydq",
+            senderIdentity = NostrIdentity.fromSeed("synthetic-miner-maple"),
+            createdAtSeconds = 1_800_000_000,
+            powDifficulty = 16
+        )
+        assertTrue(event.isValidSignature())
+        assertEquals(listOf("16"), event.tags.filter { it[0] == "nonce" }.map { it[2] })
+        assertTrue(event.id.startsWith("0000"))
+    }
 }

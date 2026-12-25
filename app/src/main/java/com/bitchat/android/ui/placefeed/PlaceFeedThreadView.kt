@@ -151,6 +151,7 @@ internal fun PlaceFeedThreadView(
             placeholder = stringResource(R.string.place_feed_reply_placeholder),
             isSending = ui.isSending,
             isMining = ui.isMining,
+            onCancelMining = ui.onCancelMining,
             onSend = onSend,
             replyingTo = "@${target.displayName}",
             onCancelReply = if (replyTarget != null) ({ onReplyTargetChange(null) }) else null

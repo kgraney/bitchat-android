@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -61,6 +62,9 @@ class PlaceFeedManagerTest {
         /** When set, identity lookups block on it (on [ioOverride]) to hold a publish mid-flight. */
         var identityGate: java.util.concurrent.CountDownLatch? = null
         var ioOverride: CoroutineDispatcher? = null
+        /** Zero publishes every inbound event at once, so tests can look right after delivering it. */
+        var timelineUpdateIntervalMs = 0L
+        var timelineOverride: CoroutineDispatcher? = null
         /** When true, each cell gets its own synthetic persona instead of one shared key. */
         var perCellPersonas: Boolean = false
         private val eoseHandlers = mutableListOf<() -> Unit>()
@@ -114,6 +118,8 @@ class PlaceFeedManagerTest {
                 acceptsLiveLocationToken = { liveTokenValid && it == 42L },
                 ioDispatcher = ioOverride ?: dispatcher,
                 verifyDispatcher = dispatcher,
+                timelineDispatcher = timelineOverride ?: dispatcher,
+                timelineUpdateIntervalMs = timelineUpdateIntervalMs,
                 mainDispatcher = dispatcher,
                 isPubkeyBlocked = { it in blockedPubkeys },
                 onOwnPostEngagement = { ownPostEngagements.add(it) },
@@ -1578,5 +1584,122 @@ class PlaceFeedManagerTest {
             ),
             harness.ownPostEngagements[1]
         )
+    }
+
+    @Test
+    fun aBurstOfEventsIsPublishedInFewUpdates() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val harness = Harness(backgroundScope, dispatcher)
+        harness.timelineUpdateIntervalMs = 100L
+        val manager = harness.createManager(placeIdentity, publicIdentity)
+        manager.openPlace(syntheticGeohash, isLiveDerived = false)
+        var updates = 0
+        backgroundScope.launch(dispatcher) { manager.posts.collect { updates++ } }
+        updates = 0
+
+        // Created up front: the test clock runs on while signing happens on another thread.
+        val notes = List(200) { index ->
+            NostrProtocol.createGeohashTextNote(
+                content = "Synthetic note $index",
+                geohash = syntheticGeohash,
+                senderIdentity = peerIdentity,
+                createdAtSeconds = (harness.nowSec - 1_000 + index).toInt(),
+                powDifficulty = 0
+            )
+        }
+
+        notes.take(100).forEach { harness.lastEventHandler?.invoke(it) }
+        // The first event shows at once and the rest wait for the next update.
+        assertEquals(1, manager.posts.value.size)
+        advanceTimeBy(101)
+        runCurrent()
+        assertEquals(100, manager.posts.value.size)
+        assertEquals(2, updates)
+
+        // The end of the backlog shows everything without waiting.
+        notes.drop(100).forEach { harness.lastEventHandler?.invoke(it) }
+        harness.lastEoseHandler?.invoke()
+        assertTrue(manager.initialLoadComplete.value)
+        assertEquals(200, manager.posts.value.size)
+        assertTrue("$updates updates", updates <= 4)
+    }
+
+    @Test
+    fun closingDuringARebuildKeepsTheFeedIdle() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val harness = Harness(backgroundScope, dispatcher)
+        harness.timelineUpdateIntervalMs = 100L
+        harness.timelineOverride = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val manager = harness.createManager(placeIdentity, publicIdentity)
+        manager.openPlace(syntheticGeohash, isLiveDerived = false)
+        harness.lastEventHandler?.invoke(
+            NostrProtocol.createGeohashTextNote(
+                content = "Synthetic note",
+                geohash = syntheticGeohash,
+                senderIdentity = peerIdentity,
+                createdAtSeconds = (harness.nowSec - 60).toInt(),
+                powDifficulty = 0
+            )
+        )
+        manager.close()
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(PlaceFeedState.IDLE, manager.state.value)
+
+        manager.resetForPanic()
+        advanceTimeBy(500)
+        runCurrent()
+        assertTrue(manager.posts.value.isEmpty())
+    }
+
+    @Test
+    fun feedWithoutRelaysStaysLoadedAfterPostingThroughTheMesh() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val harness = Harness(
+            backgroundScope, dispatcher, relays = emptyList(), relaysConnected = false, canUplinkViaMesh = true
+        )
+        val manager = harness.createManager(placeIdentity, publicIdentity)
+        manager.openPlace(syntheticGeohash, isLiveDerived = false)
+        assertTrue(manager.initialLoadComplete.value)
+        assertEquals(PlaceFeedState.NO_RELAYS, manager.state.value)
+
+        val done = CompletableDeferred<Boolean>()
+        manager.sendPost(
+            content = "Synthetic post over the mesh",
+            nickname = "maple",
+            identityMode = PostingIdentityMode.PLACE_PERSONA,
+            powDifficulty = 0,
+            onComplete = { done.complete(it) }
+        )
+        assertTrue(awaitReal(done))
+        assertEquals(1, manager.posts.value.size)
+        assertTrue(manager.initialLoadComplete.value)
+        assertEquals(PlaceFeedState.READY, manager.state.value)
+    }
+
+    @Test
+    fun cancellingProofOfWorkPublishesNothing() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val harness = Harness(backgroundScope, dispatcher)
+        val manager = harness.createManager(placeIdentity, publicIdentity)
+        manager.openPlace(syntheticGeohash, isLiveDerived = false)
+
+        val done = CompletableDeferred<Boolean>()
+        manager.sendPost(
+            content = "Synthetic post that is called off",
+            nickname = "maple",
+            identityMode = PostingIdentityMode.PLACE_PERSONA,
+            powDifficulty = PlaceFeedManager.MAX_POW_DIFFICULTY,
+            onComplete = { done.complete(it) }
+        )
+        assertTrue(manager.isMining.value)
+        manager.cancelMining()
+
+        assertFalse(awaitReal(done))
+        awaitCondition { !manager.isSending.value }
+        assertFalse(manager.isMining.value)
+        assertNull(manager.errorMessage.value)
+        assertTrue(harness.sentEvents.isEmpty())
+        assertTrue(manager.posts.value.isEmpty())
     }
 }

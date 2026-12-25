@@ -25,12 +25,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.LinkedHashMap
@@ -96,6 +98,10 @@ data class PlaceFeedDependencies(
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** Where inbound Schnorr signatures are checked; kept off the main thread. */
     val verifyDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** Where the timeline is rebuilt after inbound events; kept off the main thread. */
+    val timelineDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** Shortest time between two timeline updates caused by inbound events. */
+    val timelineUpdateIntervalMs: Long = 100L,
     val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     val isPubkeyBlocked: (pubkeyHex: String) -> Boolean = { false },
     val onOwnPostEngagement: (PlaceFeedEngagementEvent) -> Unit = {},
@@ -182,6 +188,10 @@ class PlaceFeedManager internal constructor(
     private val _isSending = MutableStateFlow(false)
     val isSending: StateFlow<Boolean> = _isSending.asStateFlow()
 
+    /** True while a post's proof of work is being computed; [cancelMining] stops it. */
+    private val _isMining = MutableStateFlow(false)
+    val isMining: StateFlow<Boolean> = _isMining.asStateFlow()
+
     private val _ownPlacePubkey = MutableStateFlow<String?>(null)
     val ownPlacePubkey: StateFlow<String?> = _ownPlacePubkey.asStateFlow()
 
@@ -226,6 +236,14 @@ class PlaceFeedManager internal constructor(
 
     private var sessionGeneration = 0L
     private val inFlightJobs = mutableSetOf<Job>()
+
+    /** The send that is computing proof of work, if any. Nothing of it has been published yet. */
+    private var miningJob: Job? = null
+
+    /** Raised by every change to the published timeline or state, so older rebuilds are dropped. */
+    private var timelineVersion = 0L
+    private var timelineDirty = false
+    private var timelineJob: Job? = null
     private val inFlightReactionKeys = mutableSetOf<String>()
 
     /** Test hook: whether a reaction toggle is still being published (repeat taps are ignored meanwhile). */
@@ -344,6 +362,7 @@ class PlaceFeedManager internal constructor(
 
         if (currentTarget?.geohash != normalized) {
             sessionGeneration++
+            cancelMining()
             _ownPlacePubkey.value = null
             _ownCellPubkeys.value = emptyMap()
             _isSending.value = false
@@ -367,8 +386,7 @@ class PlaceFeedManager internal constructor(
         isPlaceOpen = false
         gatewaySessionSnapshot = GatewaySessionSnapshot()
         cancelSubscriptionOnly()
-        session.setState(PlaceFeedSessionStateFfi.IDLE)
-        _state.value = PlaceFeedState.IDLE
+        setState(PlaceFeedSessionStateFfi.IDLE)
         _errorMessage.value = null
     }
 
@@ -554,8 +572,7 @@ class PlaceFeedManager internal constructor(
         } ?: current.geohash
         val relays = relaysForTarget(deps, current.geohash, postGeohash)
         if (relays.isEmpty() && !deps.canUplinkViaMesh()) {
-            session.setState(PlaceFeedSessionStateFfi.NO_RELAYS)
-            _state.value = PlaceFeedState.NO_RELAYS
+            setState(PlaceFeedSessionStateFfi.NO_RELAYS)
             _errorMessage.value = "No geo relays available nearby"
             onComplete?.invoke(false)
             return
@@ -600,19 +617,21 @@ class PlaceFeedManager internal constructor(
                     if (settings.enabled && settings.difficulty > 0) settings.difficulty else 0
                 }).coerceIn(0, MAX_POW_DIFFICULTY)
 
-                val event = NostrProtocol.createGeohashTextNote(
-                    content = trimmed,
-                    geohash = postGeohash,
-                    senderIdentity = identity,
-                    nickname = PlaceFeedValidation.sanitizeNickname(nickname),
-                    expiresAtSeconds = expiresAtSeconds,
-                    urgent = urgent,
-                    replyTo = replyTo,
-                    teleported = teleported,
-                    attachments = attachments,
-                    createdAtSeconds = deps.nowSeconds().toInt(),
-                    powDifficulty = effectivePow
-                )
+                val event = trackMining(effectivePow) {
+                    NostrProtocol.createGeohashTextNote(
+                        content = trimmed,
+                        geohash = postGeohash,
+                        senderIdentity = identity,
+                        nickname = PlaceFeedValidation.sanitizeNickname(nickname),
+                        expiresAtSeconds = expiresAtSeconds,
+                        urgent = urgent,
+                        replyTo = replyTo,
+                        teleported = teleported,
+                        attachments = attachments,
+                        createdAtSeconds = deps.nowSeconds().toInt(),
+                        powDifficulty = effectivePow
+                    )
+                }
 
                 if (generation != sessionGeneration) {
                     onComplete?.invoke(false)
@@ -695,6 +714,26 @@ class PlaceFeedManager internal constructor(
         }
     }
 
+    /** Stops a post whose proof of work is still being computed. It is not published. */
+    fun cancelMining() {
+        miningJob?.cancel()
+    }
+
+    private suspend fun <T> trackMining(difficulty: Int, block: suspend () -> T): T {
+        if (difficulty <= 0) return block()
+        val job = currentCoroutineContext().job
+        miningJob = job
+        _isMining.value = true
+        try {
+            return block()
+        } finally {
+            if (miningJob === job) {
+                miningJob = null
+                _isMining.value = false
+            }
+        }
+    }
+
     /**
      * Toggles a NIP-25 emoji reaction on [post].
      * Adding publishes kind-7; removing removes locally and emits geohash-tagged NIP-09 kind-5.
@@ -716,8 +755,7 @@ class PlaceFeedManager internal constructor(
         val targetGeohash = post.geohash.ifEmpty { current.geohash }
         val relays = relaysForTarget(deps, current.geohash, targetGeohash)
         if (relays.isEmpty() && !deps.canUplinkViaMesh()) {
-            session.setState(PlaceFeedSessionStateFfi.NO_RELAYS)
-            _state.value = PlaceFeedState.NO_RELAYS
+            setState(PlaceFeedSessionStateFfi.NO_RELAYS)
             _errorMessage.value = "No geo relays available nearby"
             return
         }
@@ -908,8 +946,7 @@ class PlaceFeedManager internal constructor(
         val targetGeohash = post.geohash.ifEmpty { current.geohash }
         val relays = relaysForTarget(deps, current.geohash, targetGeohash)
         if (relays.isEmpty() && !deps.canUplinkViaMesh()) {
-            session.setState(PlaceFeedSessionStateFfi.NO_RELAYS)
-            _state.value = PlaceFeedState.NO_RELAYS
+            setState(PlaceFeedSessionStateFfi.NO_RELAYS)
             _errorMessage.value = "No geo relays available nearby"
             return
         }
@@ -1003,7 +1040,7 @@ class PlaceFeedManager internal constructor(
         if (!outcome.accepted) return
 
         if (outcome.timelineChanged || _state.value != session.state().toAndroidState()) {
-            syncTimelineFromSession()
+            scheduleTimelineSync()
         }
         if (outcome.needsExpiryTimer) {
             armExpiryPruneTimerIfNeeded()
@@ -1080,8 +1117,7 @@ class PlaceFeedManager internal constructor(
         cells: List<String>,
         token: Long?
     ) {
-        session.setState(PlaceFeedSessionStateFfi.LOADING)
-        _state.value = PlaceFeedState.LOADING
+        setState(PlaceFeedSessionStateFfi.LOADING)
         _initialLoadComplete.value = false
         _errorMessage.value = null
         subscribedGeohashList = cells
@@ -1092,9 +1128,7 @@ class PlaceFeedManager internal constructor(
         val relays = runCatching { deps.relayLookup(centerGeohash, GEO_RELAY_COUNT) }.getOrDefault(emptyList())
         if (relays.isEmpty()) {
             activeRelays = emptyList()
-            session.setState(PlaceFeedSessionStateFfi.NO_RELAYS)
-            _initialLoadComplete.value = true
-            _state.value = PlaceFeedState.NO_RELAYS
+            finishLoadingWithoutRelays(PlaceFeedSessionStateFfi.NO_RELAYS)
             _errorMessage.value = "No geo relays available nearby"
             return
         }
@@ -1120,9 +1154,7 @@ class PlaceFeedManager internal constructor(
         } catch (e: Exception) {
             deps.logError("Failed to subscribe to Place Feed: ${e.message}")
             _errorMessage.value = "Failed to connect to relays"
-            session.setState(PlaceFeedSessionStateFfi.CONNECTING)
-            _initialLoadComplete.value = true
-            _state.value = PlaceFeedState.CONNECTING
+            finishLoadingWithoutRelays(PlaceFeedSessionStateFfi.CONNECTING)
             scheduleConnectivityRetry(deps, relays)
             return
         }
@@ -1375,8 +1407,8 @@ class PlaceFeedManager internal constructor(
         initialLoadFallbackJob?.cancel()
         initialLoadFallbackJob = null
         val nextState = session.onPrimaryEose(deps.anyRelayConnected(relays)).toAndroidState()
-        _initialLoadComplete.value = session.initialLoadComplete()
-        _state.value = nextState
+        // Everything received so far must be on screen by the time loading is reported as done.
+        syncTimelineFromSession()
         if (nextState == PlaceFeedState.CONNECTING) {
             scheduleConnectivityRetry(deps, relays)
         }
@@ -1467,6 +1499,7 @@ class PlaceFeedManager internal constructor(
 
     private fun stopAndClearTarget() {
         sessionGeneration++
+        cancelMining()
         _isSending.value = false
         isPlaceOpen = false
         gatewaySessionSnapshot = GatewaySessionSnapshot()
@@ -1484,21 +1517,81 @@ class PlaceFeedManager internal constructor(
         _errorMessage.value = null
     }
 
-    private fun syncTimelineFromSession() {
+    private fun setState(state: PlaceFeedSessionStateFfi) {
+        session.setState(state)
+        timelineVersion++
+        _state.value = state.toAndroidState()
+    }
+
+    /**
+     * Ends the initial load when no subscription could be opened. The session must know too, or
+     * the next timeline sync would show the feed as loading again.
+     */
+    private fun finishLoadingWithoutRelays(state: PlaceFeedSessionStateFfi) {
+        session.onPrimaryEose(false)
+        setState(state)
+        _initialLoadComplete.value = session.initialLoadComplete()
+    }
+
+    private data class Timeline(
+        val posts: List<PlaceFeedPost>,
+        val repliesByRootId: Map<String, List<PlaceFeedPost>>,
+        val reactionsByPostId: Map<String, List<PlaceFeedReaction>>,
+        val state: PlaceFeedState,
+        val initialLoadComplete: Boolean
+    )
+
+    /** Copies the whole session; safe to call off the main thread. */
+    private fun buildTimeline(): Timeline {
         val snap = session.snapshot()
-        _posts.value = snap.posts.map { it.toAndroidPost() }
-        _repliesByRootId.value = snap.repliesByRootId.mapValues { (_, list) -> list.map { it.toAndroidPost() } }
-        _reactionsByPostId.value = snap.reactionsByPostId.mapValues { (_, list) ->
-            list.map {
-                PlaceFeedReaction(
-                    emoji = it.emoji,
-                    count = it.count.toInt(),
-                    includesCurrentUser = it.includesOwn
-                )
+        return Timeline(
+            posts = snap.posts.map { it.toAndroidPost() },
+            repliesByRootId = snap.repliesByRootId.mapValues { (_, list) -> list.map { it.toAndroidPost() } },
+            reactionsByPostId = snap.reactionsByPostId.mapValues { (_, list) ->
+                list.map {
+                    PlaceFeedReaction(
+                        emoji = it.emoji,
+                        count = it.count.toInt(),
+                        includesCurrentUser = it.includesOwn
+                    )
+                }
+            },
+            state = snap.state.toAndroidState(),
+            initialLoadComplete = snap.initialLoadComplete
+        )
+    }
+
+    private fun publish(timeline: Timeline) {
+        timelineVersion++
+        _posts.value = timeline.posts
+        _repliesByRootId.value = timeline.repliesByRootId
+        _reactionsByPostId.value = timeline.reactionsByPostId
+        _state.value = timeline.state
+        _initialLoadComplete.value = timeline.initialLoadComplete
+    }
+
+    /** Publishes the session at once. For the user's own actions and place changes. */
+    private fun syncTimelineFromSession() = publish(buildTimeline())
+
+    /**
+     * Publishes inbound events: the first at once, then at most one update per
+     * [PlaceFeedDependencies.timelineUpdateIntervalMs]. Opening a busy place delivers hundreds of
+     * events, and every update rebuilds the whole feed.
+     */
+    private fun scheduleTimelineSync() {
+        val deps = dependencies ?: return
+        timelineDirty = true
+        if (timelineJob?.isActive == true) return
+        timelineJob = scope.launch {
+            while (timelineDirty) {
+                timelineDirty = false
+                val version = timelineVersion
+                val timeline = withContext(deps.timelineDispatcher) { buildTimeline() }
+                // Something newer was published meanwhile, so this copy may be out of date.
+                if (version == timelineVersion) publish(timeline) else timelineDirty = true
+                delay(deps.timelineUpdateIntervalMs)
             }
         }
-        _state.value = snap.state.toAndroidState()
-        _initialLoadComplete.value = snap.initialLoadComplete
     }
 
     private fun PlaceFeedPostFfi.toAndroidPost(): PlaceFeedPost = PlaceFeedPost(
