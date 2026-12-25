@@ -28,7 +28,9 @@ from tools.release_gate.release_gate import (
 )
 
 
-APPLICATION_ID = "com.bitchat.droid"
+# Must match the default in app/build.gradle.kts: "prepare" erases the data of this app, and on a
+# test phone the released app may be installed beside it.
+APPLICATION_ID = "com.bitchat.droid.core"
 
 
 def find_adb() -> str:

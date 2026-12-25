@@ -312,6 +312,11 @@ class ReleaseGateTest(unittest.TestCase):
         self.assertNotIn("serial", probe)
         self.assertIn("wifi-aware", probe["capabilities"])
 
+    def test_application_id_matches_the_build(self):
+        for build_file in ("app/build.gradle.kts", "wear/build.gradle.kts"):
+            text = (android_lab.REPOSITORY_ROOT / build_file).read_text(encoding="utf-8")
+            self.assertIn(f'"{android_lab.APPLICATION_ID}"\n', text)
+
     @mock.patch("tools.release_gate.android_lab.run_adb")
     def test_disposable_cleanup_targets_the_real_application_id(self, run_adb):
         run_adb.side_effect = ["", "Success"]
@@ -322,11 +327,11 @@ class ReleaseGateTest(unittest.TestCase):
             [
                 mock.call(
                     "ephemeral-selector",
-                    ["shell", "am", "force-stop", "com.bitchat.droid"],
+                    ["shell", "am", "force-stop", "com.bitchat.droid.core"],
                 ),
                 mock.call(
                     "ephemeral-selector",
-                    ["shell", "pm", "clear", "com.bitchat.droid"],
+                    ["shell", "pm", "clear", "com.bitchat.droid.core"],
                 ),
             ],
             run_adb.call_args_list,
@@ -339,7 +344,7 @@ class ReleaseGateTest(unittest.TestCase):
             "TOTAL 2048",
             "7",
             "11",
-            "WakeLock com.bitchat.droid\nWakeLock another.package",
+            "WakeLock com.bitchat.droid.core\nWakeLock another.package",
             "level: 73",
         ]
         metrics = android_lab.collect_resource_snapshot("ephemeral-selector")
@@ -357,7 +362,7 @@ class ReleaseGateTest(unittest.TestCase):
         self.assertEqual(
             mock.call(
                 "ephemeral-selector",
-                ["shell", "pidof", "com.bitchat.droid"],
+                ["shell", "pidof", "com.bitchat.droid.core"],
             ),
             run_adb.call_args_list[0],
         )
