@@ -252,6 +252,17 @@ class ConversationRepository constructor(
         }
     }
 
+    /** Moves the messages stored under [oldConversationID]. Does nothing if there are none. */
+    fun moveConversation(oldConversationID: String, newConversationID: String) {
+        scope.launch {
+            try {
+                database.moveConversation(oldConversationID, newConversationID)
+            } catch (error: Exception) {
+                Log.e(TAG, "Unable to move conversation: ${error.message}")
+            }
+        }
+    }
+
     fun updateConversationIdentity(
         conversationID: String,
         aliases: Set<String>,
@@ -1136,6 +1147,24 @@ internal class ConversationDatabase(
                 db = this,
                 targetConversationID = targetConversationID,
                 aliases = aliases + targetConversationID,
+                displayName = null,
+                now = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun moveConversation(oldConversationID: String, newConversationID: String) {
+        if (oldConversationID.isBlank() || newConversationID.isBlank()) return
+        writableDatabase.inTransaction {
+            val messageCount = longForQuery(
+                "SELECT COUNT(*) FROM private_messages WHERE conversation_id = ? COLLATE NOCASE",
+                arrayOf(oldConversationID)
+            )
+            if (messageCount == 0L) return@inTransaction
+            mergeAliasesLocked(
+                db = this,
+                targetConversationID = newConversationID,
+                aliases = setOf(oldConversationID, newConversationID),
                 displayName = null,
                 now = System.currentTimeMillis()
             )

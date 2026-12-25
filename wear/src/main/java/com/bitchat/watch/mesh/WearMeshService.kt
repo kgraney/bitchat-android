@@ -201,10 +201,15 @@ class WearMeshService private constructor(private val context: Context) {
                     if (!connectionManager.hasObservedPeer(peerID)) {
                         meshCore.setDirectConnection(peerID, false)
                     }
+                    val disconnectedAt = System.currentTimeMillis()
                     serviceScope.launch {
                         delay(PEER_DISCONNECT_GRACE_MS)
                         try {
-                            if (!connectionManager.hasObservedPeer(peerID)) {
+                            // Heard since then means that other devices relay for it.
+                            val lastSeen = meshCore.getPeerInfo(peerID)?.lastSeen ?: 0L
+                            if (!connectionManager.hasObservedPeer(peerID) &&
+                                lastSeen <= disconnectedAt
+                            ) {
                                 Log.i(TAG, "Peer $peerID did not return after disconnect; removing")
                                 meshCore.removePeer(peerID)
                             }

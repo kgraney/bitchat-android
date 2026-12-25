@@ -1,5 +1,6 @@
 package com.bitchat.android.ui
 
+import com.bitchat.android.nostr.NostrProtocol
 import com.bitchat.android.groups.BitchatGroup
 import com.bitchat.android.groups.GroupMember
 import com.bitchat.android.model.BitchatMessage
@@ -311,7 +312,7 @@ class ConversationSummaryTest {
     @Test
     fun `connected display names put live mesh nicknames after geohash aliases`() {
         val pubkey = "ab".repeat(32)
-        val geohashAlias = "nostr_${pubkey.take(16)}"
+        val geohashAlias = NostrProtocol.geoDmConversationKey(pubkey, "u4pruy")
 
         val names = buildConnectedConversationDisplayNames(
             peerNicknames = mapOf(
@@ -319,7 +320,11 @@ class ConversationSummaryTest {
                 "offline-peer" to "Offline Mesh"
             ),
             connectedPeers = listOf("peer-a"),
-            geohashConversationNames = mapOf(pubkey to "Alice Geo")
+            geohashConversationNames = mapOf(pubkey to "Alice Geo"),
+            geohashConversationPubkeys = mapOf(
+                geohashAlias to pubkey,
+                "nostr_1111111111111111" to "cd".repeat(32)
+            )
         )
 
         assertEquals(listOf(geohashAlias, "peer-a"), names.keys.toList())
@@ -487,4 +492,6 @@ class ConversationSummaryTest {
         identityAliases = setOf(id),
         isConnected = isConnected
     )
+
+
 }

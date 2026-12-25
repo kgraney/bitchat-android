@@ -98,6 +98,26 @@ class ConversationListPreferences private constructor(
         saveDrafts(_drafts.value)
     }
 
+    /** Carries pin, mute and draft over to another key. A draft already there stays. */
+    fun moveConversation(oldConversationID: String, newConversationID: String) {
+        val old = normalize(oldConversationID)
+        val new = normalize(newConversationID)
+        if (old == new) return
+        if (old in _pinned.value) {
+            _pinned.value = _pinned.value - old + new
+            saveSet(PINNED_KEY, _pinned.value)
+        }
+        if (old in _muted.value) {
+            _muted.value = _muted.value - old + new
+            saveSet(MUTED_KEY, _muted.value)
+        }
+        _drafts.value[old]?.let { draft ->
+            val moved = mapOf(new to draft) + (_drafts.value - old)
+            _drafts.value = moved
+            saveDrafts(moved)
+        }
+    }
+
     /**
      * Re-key list preferences when a transient mesh ID becomes a stable contact identity.
      * Without this, pin, mute, and draft state appears to disappear after a Noise/favorite update.

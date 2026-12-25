@@ -900,6 +900,20 @@ class NostrRelayBackgroundRecoveryRobolectricTest {
 
         assertTrue("8th forged signature strike must quarantine relay", manager.isRelayQuarantined(targetRelay))
         assertTrue("Quarantined relay socket must be closed immediately", ws.closed)
+
+        // Returning to the foreground cancels the pending reconnect and is refused at once.
+        fun sockets() = factory.openedWithListeners.count { it.first.url == targetRelay }
+        val before = sockets()
+        isBackground.value = false
+        dispatcher.scheduler.runCurrent()
+        assertEquals(before, sockets())
+        var waitedMs = 0L
+        while (manager.isRelayQuarantined(targetRelay) && waitedMs < 2 * 60 * 60 * 1000L) {
+            advance(60_000L)
+            waitedMs += 60_000L
+        }
+        advance(60_000L)
+        assertEquals("The relay is tried again after its quarantine", before + 1, sockets())
     }
 
     @Test

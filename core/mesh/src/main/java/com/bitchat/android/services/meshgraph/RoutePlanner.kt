@@ -41,7 +41,7 @@ object RoutePlanner {
         }
     }
 
-    private fun isPassivelySuppressed(peerID: String, nowMs: Long): Boolean = runCatching {
+    internal fun isPassivelySuppressed(peerID: String, nowMs: Long): Boolean = runCatching {
         val req = JsonObject().apply {
             addProperty("peer_id", peerID.lowercase())
             addProperty("now_ms", nowMs.coerceAtLeast(0L))
@@ -51,7 +51,7 @@ object RoutePlanner {
         ).asJsonObject.get("suppressed")?.asBoolean == true
     }.getOrDefault(false)
 
-    private fun noteRoutedSend(peerID: String, nowMs: Long) {
+    internal fun noteRoutedSend(peerID: String, nowMs: Long) {
         runCatching {
             val req = JsonObject().apply {
                 addProperty("peer_id", peerID.lowercase())

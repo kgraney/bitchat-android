@@ -816,7 +816,8 @@ private fun ShareAppGroup() {
                 .clickable(
                     enabled = prepareRowTapAction(
                         apkStatus,
-                        releaseStatus
+                        releaseStatus,
+                        apkUiState.canDownload
                     ) != null,
                     role = Role.Button
                 ) {
@@ -966,6 +967,7 @@ private fun ShareAppGroup() {
                     )
                 is ApkPreparationStatus.Ready -> {
                     if (
+                        apkUiState.canDownload &&
                         apkStatus.source ==
                         UniversalApkManager.ApkSource.INSTALLED
                     ) {
@@ -1000,7 +1002,7 @@ private fun ShareAppGroup() {
                 }
                 is ApkPreparationStatus.Resumable,
                 is ApkPreparationStatus.Error ->
-                    ApkPrepareRowIconButton(
+                    if (apkUiState.canDownload) ApkPrepareRowIconButton(
                         icon = PaperIcons.RotateCw,
                         description = stringResource(
                             R.string.prepare_apk_retry

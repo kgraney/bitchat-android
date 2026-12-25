@@ -63,4 +63,14 @@ class ActionLineTest {
         assertNull(actionLineOf(message("* alice hugs \u202ebob *")))
         assertNull(actionLineOf(message("* alice hugs https://evil.test *")))
     }
+
+    @Test
+    fun `a hug without a target is ordinary text`() {
+        assertNull(actionLineOf(message("* alice gives a warm hug 🫂 *")))
+        assertNull(actionLineOf(message("* alice gives  a warm hug 🫂 *")))
+        assertEquals(
+            "alice gives bob a warm hug 🫂",
+            actionLineOf(message("* alice gives bob a warm hug 🫂 *"))
+        )
+    }
 }

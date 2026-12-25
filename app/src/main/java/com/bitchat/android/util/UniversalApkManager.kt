@@ -30,8 +30,12 @@ import java.security.MessageDigest
  */
 class UniversalApkManager(
     private val context: Context,
-    private val downloadSources: List<ApkDownloadSource> = DefaultApkDownloadSources.all
+    private val downloadSources: List<ApkDownloadSource> =
+        DefaultApkDownloadSources.forApplication(context.packageName)
 ) {
+    /** True if nobody publishes this build of the app, so only the installed APK can be shared. */
+    val hasNoDownloadSource: Boolean get() = downloadSources.isEmpty()
+
     init {
         require(downloadSources.map { it.id }.distinct().size == downloadSources.size) {
             "APK download source ids must be unique"

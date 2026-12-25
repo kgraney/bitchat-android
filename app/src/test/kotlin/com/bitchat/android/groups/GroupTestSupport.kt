@@ -71,6 +71,9 @@ internal class TestNetwork {
     private val links = mutableSetOf<Set<TestPhone>>()
     val phones = mutableListOf<TestPhone>()
 
+    var timersFired = 0
+        private set
+
     /** Phones whose mesh session went stale: what is sent to them over it is lost. */
     val staleSessions = mutableSetOf<TestPhone>()
 
@@ -106,6 +109,8 @@ internal class TestNetwork {
             val next = timers.filter { it.first <= endMs }.minByOrNull { it.first } ?: break
             timers.remove(next)
             nowMs = next.first
+            timersFired += 1
+            check(timersFired < 10_000) { "A timer keeps firing" }
             next.second()
             run()
         }

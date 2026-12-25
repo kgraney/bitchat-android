@@ -69,4 +69,21 @@ class NostrIdentityWipeRobolectricTest {
             NostrIdentityBridge.clearAllAssociations(app)
         }
     }
+
+    @Test
+    fun `a key that cannot be read is neither replaced nor overwritten`() {
+        val saved = mutableListOf<String>()
+
+        assertNull(
+            NostrIdentityBridge.loadOrCreateAccountIdentity(
+                load = { throw SecurityException("synthetic keystore failure") },
+                save = saved::add
+            )
+        )
+        assertNull(NostrIdentityBridge.loadOrCreateAccountIdentity({ "damaged" }, saved::add))
+        assertTrue(saved.isEmpty())
+
+        val created = NostrIdentityBridge.loadOrCreateAccountIdentity({ null }, saved::add)
+        assertEquals(listOf(created!!.privateKeyHex), saved)
+    }
 }

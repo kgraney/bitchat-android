@@ -333,4 +333,38 @@ class ConversationRepositoryTest {
         )
         return deletionID
     }
+
+    @Test
+    fun `moving a conversation takes its messages along and leaves others alone`() {
+        repository = ConversationRepository(
+            context = context,
+            dispatcher = dispatcher,
+            databaseName = databaseName,
+            storageCipher = InMemoryConversationStorageCipher()
+        )
+        fun store(conversationID: String, messageID: String) = repository.upsertMessage(
+            conversationID = conversationID,
+            aliases = setOf(conversationID),
+            displayName = "synthetic",
+            message = BitchatMessage(
+                id = messageID, sender = "synthetic", content = messageID,
+                timestamp = Date(100L), isPrivate = true
+            ),
+            isRead = true
+        )
+        store("old-key", "first")
+        store("unrelated", "other")
+        repository.moveConversation("old-key", "new-key")
+        store("new-key", "second")
+        // Repeated on every start: by then there is nothing to move.
+        repository.moveConversation("old-key", "new-key")
+        repository.moveConversation("never-used", "also-never-used")
+
+        val moved = AtomicReference<PersistedConversationSnapshot>()
+        repository.initialize(moved::set)
+        runBlocking { repository.awaitPendingWrites() }
+        assertEquals(setOf("new-key", "unrelated"), moved.get().chats.keys)
+        val full = runBlocking { repository.loadConversationAndWait("new-key") }!!
+        assertEquals(listOf("first", "second"), full.chats.getValue("new-key").map { it.id })
+    }
 }

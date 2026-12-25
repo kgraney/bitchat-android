@@ -244,8 +244,10 @@ class MeshGraphService private constructor() {
 
     private fun internPeerId(peerID: String): ByteArray {
         stringToBytes[peerID]?.let { return it }
-        val parsed = parseStrictHexPeerId(peerID)
-        val bytes = parsed ?: ByteArray(8).also { buf ->
+        // Real peer IDs convert both ways by themselves. Remembering every one that any
+        // announcement lists would grow without limit.
+        parseStrictHexPeerId(peerID)?.let { return it }
+        val bytes = ByteArray(8).also { buf ->
             val id = syntheticCounter++
             buf[0] = 0xFE.toByte()
             for (i in 1 until 8) {

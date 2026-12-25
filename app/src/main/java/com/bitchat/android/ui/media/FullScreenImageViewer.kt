@@ -24,6 +24,7 @@ import androidx.compose.animation.core.Animatable
 import android.view.WindowManager
 import android.content.Context
 import android.content.ContentValues
+import android.graphics.Bitmap
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
@@ -35,19 +36,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Image
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.stringResource
 import com.bitchat.android.R
+import com.bitchat.android.features.media.BoundedImageDecoder
 import com.bitchat.android.core.ui.component.paper.MonoLabel
 import com.bitchat.android.core.ui.component.paper.PaperEmptyIconSize
 import com.bitchat.android.core.ui.component.paper.PaperHeroIcon
@@ -128,7 +135,16 @@ fun FullScreenImageViewer(imagePaths: List<String>, initialIndex: Int = 0, onClo
                         }
                 ) { page ->
                     val currentPath = imagePaths[page]
-                    val bmp = remember(currentPath) { try { android.graphics.BitmapFactory.decodeFile(currentPath) } catch (_: Exception) { null } }
+                    val window = LocalWindowInfo.current.containerSize
+                    var isDecoded by remember(currentPath) { mutableStateOf(false) }
+                    val bmp by produceState<Bitmap?>(null, currentPath, window) {
+                        value = withContext(Dispatchers.IO) {
+                            BoundedImageDecoder.decodeFileToFit(
+                                currentPath, window.width, window.height
+                            )
+                        }
+                        isDecoded = true
+                    }
 
                     bmp?.let {
                         Image(
@@ -137,7 +153,7 @@ fun FullScreenImageViewer(imagePaths: List<String>, initialIndex: Int = 0, onClo
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Fit
                         )
-                    } ?: ImageUnavailable()
+                    } ?: if (isDecoded) ImageUnavailable() else Unit
                 }
 
                 Row(

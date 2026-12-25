@@ -81,6 +81,18 @@ class BitchatApplication : Application() {
             com.bitchat.android.favorites.FavoritesPersistenceService.initialize(this)
         } catch (_: Exception) { }
 
+        // Initialize Geohash Registries and encrypted Nostr peer interop store for persistence
+        try {
+            com.bitchat.android.nostr.GeohashAliasRegistry.initialize(this)
+            com.bitchat.android.nostr.GeohashConversationRegistry.initialize(this)
+            com.bitchat.android.nostr.NostrPeerInteropStore.shared.initialize(this)
+        } catch (_: Exception) { }
+
+        // Queued ahead of the restore below, which then already sees the current keys.
+        try {
+            com.bitchat.android.nostr.GeohashConversationMigration.run(this)
+        } catch (_: Exception) { }
+
         // Restore private conversations before background transports can deliver new messages.
         // AppStateStore merges any in-flight arrivals by message ID, so startup cannot replace
         // newer transport state with an older database snapshot.
@@ -109,13 +121,6 @@ class BitchatApplication : Application() {
         try {
             val enabled = com.bitchat.android.diagnostics.DebugPreferenceManager.getWifiAwareEnabled(false)
             com.bitchat.android.wifiaware.WifiAwareController.initialize(this, enabled)
-        } catch (_: Exception) { }
-
-        // Initialize Geohash Registries and encrypted Nostr peer interop store for persistence
-        try {
-            com.bitchat.android.nostr.GeohashAliasRegistry.initialize(this)
-            com.bitchat.android.nostr.GeohashConversationRegistry.initialize(this)
-            com.bitchat.android.nostr.NostrPeerInteropStore.shared.initialize(this)
         } catch (_: Exception) { }
 
         // Private groups must be listening before any transport delivers keys or messages

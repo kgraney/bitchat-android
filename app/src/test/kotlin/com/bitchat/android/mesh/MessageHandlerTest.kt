@@ -1270,4 +1270,31 @@ class MessageHandlerTest {
         )
         handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link"))
     }
+
+    @Test
+    fun `public voice from a blocked peer is relayed but not heard`() {
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(
+            PeerInfo(
+                id = peerID, nickname = nickname, isConnected = true, isDirectConnection = true,
+                noisePublicKey = noiseKey, signingPublicKey = signingKey,
+                isVerifiedNickname = true, lastSeen = System.currentTimeMillis()
+            )
+        )
+        whenever(delegate.getBroadcastRecipient()).thenReturn(SpecialRecipients.BROADCAST)
+        // Not a voice frame: anybody who is heard has it refused.
+        val packet = BitchatPacket(
+            version = 1u,
+            type = MessageType.VOICE_FRAME.value,
+            senderID = peerID.hexToBytes(),
+            recipientID = SpecialRecipients.BROADCAST,
+            timestamp = System.currentTimeMillis().toULong(),
+            payload = byteArrayOf(1),
+            signature = signature,
+            ttl = 3u
+        )
+        assertFalse(handler.handlePublicVoiceFrame(RoutedPacket(packet, peerID, "direct-link")))
+
+        whenever(delegate.isPeerBlocked(eq(peerID), anyOrNull())).thenReturn(true)
+        assertTrue(handler.handlePublicVoiceFrame(RoutedPacket(packet, peerID, "direct-link")))
+    }
 }

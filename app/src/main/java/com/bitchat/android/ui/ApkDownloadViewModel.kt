@@ -13,6 +13,7 @@ import com.bitchat.android.util.AppVersion
 import com.bitchat.android.util.GitHubReleaseClient
 import com.bitchat.android.util.LatestReleaseProvider
 import com.bitchat.android.util.ShareableApkVariant
+import com.bitchat.android.util.ApkDownloadFailureReason
 import com.bitchat.android.util.UniversalApkManager
 import com.bitchat.android.util.WorkManagerApkDownloader
 import kotlinx.coroutines.Dispatchers
@@ -88,7 +89,8 @@ data class ApkUiState(
     val downloadProgress: Int = 0,
     val showPrepareDialog: Boolean = false,
     val showDeleteDialog: Boolean = false,
-    val showShareApkDialog: Boolean = false
+    val showShareApkDialog: Boolean = false,
+    val canDownload: Boolean = true
 )
 
 // --- Events (UI → ViewModel) ---
@@ -126,8 +128,10 @@ internal enum class PrepareRowTapAction {
  */
 internal fun prepareRowTapAction(
     status: ApkPreparationStatus,
-    releaseStatus: ApkReleaseStatus = ApkReleaseStatus.Unknown
+    releaseStatus: ApkReleaseStatus = ApkReleaseStatus.Unknown,
+    canDownload: Boolean = true
 ): PrepareRowTapAction? = when {
+    !canDownload -> null
     status is ApkPreparationStatus.NotDownloaded -> PrepareRowTapAction.OpenPrepareDialog
     // Consent was already given for these; resuming straight away avoids a redundant prompt.
     status is ApkPreparationStatus.Resumable -> PrepareRowTapAction.StartDownload
@@ -169,7 +173,7 @@ class ApkDownloadViewModel internal constructor(
         private const val TAG = "ApkDownloadVM"
     }
 
-    private val _state = MutableStateFlow(ApkUiState())
+    private val _state = MutableStateFlow(ApkUiState(canDownload = !apkManager.hasNoDownloadSource))
     val state: StateFlow<ApkUiState> = _state.asStateFlow()
 
     private val _effect = Channel<ApkUiEffect>(Channel.BUFFERED)
@@ -203,7 +207,8 @@ class ApkDownloadViewModel internal constructor(
         when (
             prepareRowTapAction(
                 _state.value.apkStatus,
-                _state.value.releaseStatus
+                _state.value.releaseStatus,
+                _state.value.canDownload
             )
         ) {
             PrepareRowTapAction.OpenPrepareDialog ->
@@ -222,7 +227,7 @@ class ApkDownloadViewModel internal constructor(
         val status = _state.value.apkStatus
         val hasUpdate = (_state.value.releaseStatus as? ApkReleaseStatus.Known)
             ?.isNewerThanSharedApk == true
-        if (status is ApkPreparationStatus.Ready &&
+        if (_state.value.canDownload && status is ApkPreparationStatus.Ready &&
             (status.source == UniversalApkManager.ApkSource.INSTALLED || hasUpdate)
         ) {
             _state.update { it.copy(showPrepareDialog = true) }
@@ -311,7 +316,12 @@ class ApkDownloadViewModel internal constructor(
 
     private fun checkStatus() {
         viewModelScope.launch {
-            val resolvedStatus = resolveApkStatus()
+            val resolvedStatus = resolveApkStatus().let {
+                if (it is ApkPreparationStatus.Ready || _state.value.canDownload) it
+                else ApkPreparationStatus.Error(
+                    ApkFailureMessage(ApkDownloadFailureReason.NoSources.messageRes)
+                )
+            }
             _state.update { current ->
                 // WorkManager is the source of truth for active work. A queued or newly started
                 // job legitimately has no partial file yet, so never infer that it is orphaned
@@ -350,7 +360,7 @@ class ApkDownloadViewModel internal constructor(
     }
 
     private fun refreshReleaseMetadata() {
-        if (metadataRefreshJob?.isActive == true) return
+        if (!_state.value.canDownload || metadataRefreshJob?.isActive == true) return
         metadataRefreshJob = viewModelScope.launch {
             _state.update { it.copy(releaseStatus = ApkReleaseStatus.Checking) }
             latestReleaseProvider.latestRelease()

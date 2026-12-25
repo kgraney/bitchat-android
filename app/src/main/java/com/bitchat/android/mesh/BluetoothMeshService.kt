@@ -733,15 +733,14 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 return securityManager.validatePacket(packet, peerID)
             }
 
+            private fun ingressPeer(routed: RoutedPacket): String? {
+                val address = routed.relayAddress ?: return null
+                val linkID = routed.ingressLinkID ?: return null
+                return connectionManager.getObservedPeerForLink(address, linkID)
+            }
+
             override fun validateSyncResponse(routed: RoutedPacket): Boolean {
-                val address = routed.relayAddress
-                val linkID = routed.ingressLinkID
-                val linkPeer = if (address != null && linkID != null) {
-                    connectionManager.getObservedPeerForLink(address, linkID)
-                } else {
-                    null
-                }
-                val responder = linkPeer ?: routed.peerID ?: return false
+                val responder = ingressPeer(routed) ?: routed.peerID ?: return false
                 return gossipSyncManager.validateRsr(responder, routed.packet)
             }
             
@@ -871,6 +870,9 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             override fun handleRequestSync(routed: RoutedPacket) {
                 // Decode request and respond with missing packets
                 val fromPeer = routed.peerID ?: return
+                // Requests are never relayed. Answering one that names somebody else would send
+                // them traffic they did not ask for and use up their quota.
+                if (ingressPeer(routed)?.equals(fromPeer, ignoreCase = true) == false) return
                 val req = RequestSyncPacket.decode(routed.packet.payload) ?: return
                 gossipSyncManager.handleRequestSync(fromPeer, req)
             }
@@ -1395,7 +1397,11 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                     // The UI handles sent messages through its own sending path.
 
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to encrypt private message for $recipientPeerID: ${e.message}")
+                    Log.e(TAG, "Failed to encrypt private message: ${e.message}")
+                    // A session that reached its age or message limit is gone after the attempt.
+                    if (!encryptionService.hasEstablishedSession(recipientPeerID)) {
+                        messageHandler.delegate?.initiateNoiseHandshake(recipientPeerID)
+                    }
                 }
             } else {
                 // Fire and forget - initiate handshake but don't queue exactly like iOS

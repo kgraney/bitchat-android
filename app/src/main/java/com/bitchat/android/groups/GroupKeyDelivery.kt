@@ -33,8 +33,12 @@ internal class GroupKeyDelivery(
     private var timer: GroupEnvironment.Cancellable? = null
     private var timerAtMs = Long.MAX_VALUE
 
+    /** Everyone with a relay attempt in the tracker, so it can be dropped once nothing is owed. */
+    private val attempted = mutableSetOf<GroupKeyRecipient>()
+
     /** Sends the state to everyone who is owed it, over every transport that works right now. */
     fun flush(conversationID: String? = null) {
+        forgetSettled()
         val records = conversationID?.let { listOfNotNull(store.record(it)) }
             ?: store.records.toList()
         records.forEach { record ->
@@ -60,6 +64,20 @@ internal class GroupKeyDelivery(
 
     fun removeGroup(conversationID: String) {
         tracker.removeGroup(conversationID)
+        attempted.removeAll { it.conversationId == conversationID }
+    }
+
+    /**
+     * The debt can also end without a delivery: the member left, another admin took over, or a
+     * state from someone else settled it. Their retry times would otherwise stay due forever.
+     */
+    private fun forgetSettled() {
+        attempted.removeAll { recipient ->
+            val isOwed = store.record(recipient.conversationId)
+                ?.pending?.containsKey(recipient.fingerprint) == true
+            if (!isOwed) tracker.onPendingCleared(recipient)
+            !isOwed
+        }
     }
 
     /**
@@ -152,6 +170,7 @@ internal class GroupKeyDelivery(
             if (tracker.canBeginAttempt(recipient, attempt, nowMs) == KeyAttemptGate.Ready) {
                 val signed = payload ?: return
                 val generation = tracker.beginAttempt(recipient, attempt, nowMs) ?: return@forEach
+                attempted += recipient
                 publish(signed, recipient, kind, attempt, generation)
             }
         }
@@ -240,7 +259,11 @@ internal class GroupKeyDelivery(
             timer = null
             timerAtMs = Long.MAX_VALUE
             flush()
-            tracker.nextRetryAtMs()?.toLong()?.let(::startTimer)
+            // What is still due after the flush could not be sent now, so let some time pass.
+            tracker.nextRetryAtMs()?.toLong()?.let { nextMs ->
+                val nowMs = environment.nowMs
+                startTimer(if (nextMs > nowMs) nextMs else nowMs + UNSENDABLE_RETRY_MS)
+            }
         }
     }
 
@@ -250,6 +273,7 @@ internal class GroupKeyDelivery(
         fingerprints.forEach { fp ->
             val recipient = GroupKeyRecipient(conversationID, fp)
             tracker.onPendingCleared(recipient)
+            attempted -= recipient
         }
     }
 
@@ -266,5 +290,9 @@ internal class GroupKeyDelivery(
     private fun PendingState.toCore(): PendingKeyDeliveryKind = when (this) {
         PendingState.INVITE -> PendingKeyDeliveryKind.INVITE
         PendingState.KEY_UPDATE -> PendingKeyDeliveryKind.KEY_UPDATE
+    }
+
+    private companion object {
+        const val UNSENDABLE_RETRY_MS = 60_000L
     }
 }

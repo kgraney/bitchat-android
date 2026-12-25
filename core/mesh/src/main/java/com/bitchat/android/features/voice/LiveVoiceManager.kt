@@ -315,6 +315,13 @@ class LiveVoiceManager private constructor(private val context: Context) {
         applyActions(absorption.extraActions, recipientNickname = AppStateStore.nickname.value, pendingGroupNote = null)
         rescheduleDeadline(reassembler.nextDeadlineMs())
 
+        // Still open only if no audio arrived before the note: the note takes over its row.
+        activeStreams.remove(absorption.key)?.let { handle ->
+            runCatching { handle.output.close() }
+            handle.player?.finishAfterDrain()
+            handle.file.delete()
+            publishLiveState()
+        }
         val finishedFile = finishedFiles.remove(absorption.key)
         val sharedID = message.id.takeIf {
             messageScope == LiveVoiceScope.DIRECT_MESSAGE &&

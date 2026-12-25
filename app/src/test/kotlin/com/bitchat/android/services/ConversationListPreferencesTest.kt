@@ -107,4 +107,21 @@ class ConversationListPreferencesTest {
             canonicalize = canonicalize
         )
     }
+
+    @Test
+    fun `moving a conversation carries pin mute and draft over`() {
+        val first = preferences()
+        first.togglePinned("old-key")
+        first.toggleMuted("old-key")
+        first.setDraft("old-key", "unfinished reply")
+
+        first.moveConversation("old-key", "new-key")
+
+        val restored = preferences()
+        assertTrue(restored.isPinned("new-key"))
+        assertTrue(restored.isMuted("new-key"))
+        assertEquals("unfinished reply", restored.draftFor("new-key"))
+        assertFalse(restored.isPinned("old-key"))
+        assertNull(restored.draftFor("old-key"))
+    }
 }

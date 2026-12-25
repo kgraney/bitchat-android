@@ -279,10 +279,13 @@ internal fun projectGeohashConversationNames(people: List<GeoPerson>): Map<Strin
 internal fun buildConnectedConversationDisplayNames(
     peerNicknames: Map<String, String>,
     connectedPeers: Collection<String>,
-    geohashConversationNames: Map<String, String>
+    geohashConversationNames: Map<String, String>,
+    geohashConversationPubkeys: Map<String, String> = emptyMap()
 ): Map<String, String> {
-    val geohashAliases = geohashConversationNames.entries.map { (pubkey, name) ->
-        "nostr_${pubkey.take(16)}" to name
+    val namesByPubkey = geohashConversationNames.mapKeys { (pubkey, _) -> pubkey.lowercase() }
+    // The key of a location chat cannot be made from the pubkey alone.
+    val geohashAliases = geohashConversationPubkeys.mapNotNull { (conversationID, pubkey) ->
+        namesByPubkey[pubkey.lowercase()]?.let { conversationID to it }
     }
     val meshNames = connectedPeers.mapNotNull { peerID ->
         peerNicknames[peerID]?.let { peerID to it }

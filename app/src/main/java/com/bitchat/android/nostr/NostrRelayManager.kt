@@ -2055,6 +2055,32 @@ class NostrRelayManager internal constructor(
         graceJob.invokeOnCompletion { eoseGraceJobs.remove(subscriptionId, graceJob) }
     }
 
+    /** Whoever asked for the connection may have cancelled the reconnect that was pending. */
+    private suspend fun reconnectAfterQuarantine(
+        relayUrl: String,
+        nowMonoMs: ULong,
+        liveLocationToken: Long?
+    ) {
+        val caller = currentCoroutineContext()[Job]
+        val delayMs = admissionGate.remainingCooldownMs(relayUrl, nowMonoMs).toLong()
+            .coerceAtLeast(1_000L)
+        synchronized(relaysList) {
+            relaysList.find { it.url == relayUrl }?.nextReconnectTime =
+                System.currentTimeMillis() + delayMs
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            delay(delayMs)
+            connectToRelay(relayUrl, liveLocationToken)
+        }
+        reconnectJobs.put(relayUrl, job)?.takeIf { it !== caller }?.cancel()
+        if (liveLocationToken != null) liveLocationConnectionJobs.add(job)
+        job.invokeOnCompletion {
+            reconnectJobs.remove(relayUrl, job)
+            if (liveLocationToken != null) liveLocationConnectionJobs.remove(job)
+        }
+        job.start()
+    }
+
     private suspend fun connectToRelay(
         urlString: String,
         liveLocationToken: Long? = null
@@ -2080,6 +2106,7 @@ class NostrRelayManager internal constructor(
         val nowMonoMs = monotonicClockMs().coerceAtLeast(0L).toULong()
         if (admissionGate.isQuarantined(urlString, nowMonoMs)) {
             Log.w(TAG, "Skipping connection to quarantined relay")
+            reconnectAfterQuarantine(urlString, nowMonoMs, connectionToken)
             return
         }
 

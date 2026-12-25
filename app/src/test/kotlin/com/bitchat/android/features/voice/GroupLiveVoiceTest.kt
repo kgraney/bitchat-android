@@ -162,6 +162,25 @@ class GroupLiveVoiceTest {
     }
 
     @Test
+    fun `a direct note that overtakes all audio takes over the live row`() {
+        speak(start(groupID = null))
+        val live = rows(talker).single()
+        val note = note().copy(
+            content = "/synthetic/voice_0102030405060708.m4a", recipientNickname = null
+        )
+
+        assertTrue(liveVoice.absorbFinalizedVoiceNote(note))
+
+        val row = rows(talker).single()
+        assertEquals(note.content, row.content)
+        assertFalse(File(live.content).exists())
+        assertTrue(liveVoice.activeTalkers.value.isEmpty())
+        // Audio that is still on its way does not start another row.
+        speak(frames(1, groupID = null))
+        assertEquals(1, rows(talker).size)
+    }
+
+    @Test
     fun `a note replaces only a live row of its own sender, group and burst`() {
         speak(start(), frames(1), end(total = 1))
         val otherGroup = GroupIds.peerID(ByteArray(16))

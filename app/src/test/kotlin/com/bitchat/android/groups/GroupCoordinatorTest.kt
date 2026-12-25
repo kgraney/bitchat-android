@@ -1074,4 +1074,41 @@ class GroupCoordinatorTest {
     )
 
     private fun text(id: Int, vararg arguments: Any) = alice.environment.text(id, *arguments)
+
+    @Test
+    fun `retries stop once nothing is owed`() {
+        network.connectRelays(alice)
+        alice.environment.favorites += listOf(bob.fingerprint, carol.fingerprint)
+        network.relaysAccept = false
+        val group = created()
+        alice.coordinator.invite(group, listOf(bob.fingerprint, carol.fingerprint))
+        network.run()
+        assertEquals(setOf(bob.fingerprint, carol.fingerprint), alice.record.pending.keys)
+
+        alice.coordinator.remove(group, bob.fingerprint)
+        alice.coordinator.remove(group, carol.fingerprint)
+        network.run()
+        assertTrue(alice.record.pending.isEmpty())
+
+        val before = network.timersFired
+        network.advance(60 * 60 * 1000)
+        assertTrue("${network.timersFired - before} timers", network.timersFired - before <= 2)
+    }
+
+    @Test
+    fun `a retry that cannot be sent does not run in a loop`() {
+        network.connectRelays(alice)
+        alice.environment.favorites += bob.fingerprint
+        network.relaysAccept = false
+        val group = created()
+        alice.coordinator.invite(group, listOf(bob.fingerprint))
+        network.run()
+
+        // Still owed, but there is no longer any address to send it to.
+        alice.environment.favorites -= bob.fingerprint
+        val before = network.timersFired
+        network.advance(60 * 60 * 1000)
+        assertEquals(setOf(bob.fingerprint), alice.record.pending.keys)
+        assertTrue("${network.timersFired - before} timers", network.timersFired - before <= 61)
+    }
 }

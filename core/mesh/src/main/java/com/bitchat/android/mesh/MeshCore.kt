@@ -700,6 +700,10 @@ class MeshCore(
 
             override fun handleRequestSync(routed: RoutedPacket) {
                 val fromPeer = routed.peerID ?: return
+                // Requests are never relayed. Answering one that names somebody else would send
+                // them traffic they did not ask for and use up their quota.
+                val linkPeer = hooks.ingressPeerProvider?.invoke(routed)
+                if (linkPeer?.equals(fromPeer, ignoreCase = true) == false) return
                 val req = RequestSyncPacket.decode(routed.packet.payload) ?: return
                 gossipSyncManager.handleRequestSync(fromPeer, req)
             }
@@ -928,6 +932,10 @@ class MeshCore(
                     dispatchGlobal(RoutedPacket(signedPacket))
                 } catch (e: Exception) {
                     Log.e("MeshCore", "Failed to encrypt private message: ${e.message}")
+                    // A session that reached its age or message limit is gone after the attempt.
+                    if (!encryptionService.hasEstablishedSession(recipientPeerID)) {
+                        initiateNoiseHandshake(recipientPeerID)
+                    }
                 }
             } else {
                 initiateNoiseHandshake(recipientPeerID)

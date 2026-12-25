@@ -61,6 +61,7 @@ class NoiseSessionManagerIdentityBindingTest {
         val victim = identity()
         val aliceManager = manager(alice)
         val bobManager = manager(bob)
+        val victimManager = manager(victim)
         var authenticatedCallbacks = 0
         aliceManager.onSessionEstablished = { _, _ -> authenticatedCallbacks += 1 }
 
@@ -72,8 +73,14 @@ class NoiseSessionManagerIdentityBindingTest {
         }
 
         assertFalse(aliceManager.hasEstablishedSession(victim.peerID))
-        assertNull(aliceManager.getSession(victim.peerID))
         assertTrue("No authenticated callback may escape a mismatched initiator", authenticatedCallbacks == 0)
+
+        // Anybody in range can send a forged reply, so it must not end the handshake.
+        val genuineReply = victimManager.processHandshakeMessage(alice.peerID, message1)!!
+        val message3 = aliceManager.processHandshakeMessage(victim.peerID, genuineReply)!!
+        victimManager.processHandshakeMessage(alice.peerID, message3)
+        assertTrue(aliceManager.hasEstablishedSession(victim.peerID))
+        assertArrayEquals(victim.publicKey, aliceManager.getRemoteStaticKey(victim.peerID))
     }
 
     @Test
@@ -95,7 +102,7 @@ class NoiseSessionManagerIdentityBindingTest {
         }
 
         assertFalse(bobManager.hasEstablishedSession(victim.peerID))
-        assertNull(bobManager.getSession(victim.peerID))
+        assertNull(bobManager.getRemoteStaticKey(victim.peerID))
         assertTrue("No authenticated callback may escape a mismatched responder", authenticatedCallbacks == 0)
     }
 

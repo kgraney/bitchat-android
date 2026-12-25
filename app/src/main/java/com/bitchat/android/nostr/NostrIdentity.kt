@@ -34,7 +34,7 @@ data class NostrIdentity(
             val (privateKeyHex, publicKeyHex) = NostrCrypto.generateKeyPair()
             val npub = Bech32.encode("npub", publicKeyHex.hexToByteArray())
             
-            Log.d(TAG, "Generated new Nostr identity: npub=$npub")
+            Log.d(TAG, "Generated new Nostr identity")
             
             return NostrIdentity(
                 privateKeyHex = privateKeyHex,
@@ -138,26 +138,40 @@ object NostrIdentityBridge {
                 cachedCurrentIdentity?.let { return@synchronized it }
                 val stateManager = SecureIdentityStateManager(context)
 
-                // Try to load existing Nostr private key
-                val existingKey = loadNostrPrivateKey(stateManager)
-                if (existingKey != null) {
-                    return@synchronized try {
-                        NostrIdentity.fromPrivateKey(existingKey).also { cachedCurrentIdentity = it }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to create identity from stored key: ${e.message}")
-                        null
-                    }
-                }
-
-                // Generate new identity
-                val newIdentity = NostrIdentity.generate()
-                saveNostrPrivateKey(stateManager, newIdentity.privateKeyHex)
-                cachedCurrentIdentity = newIdentity
-
-                Log.i(TAG, "Created new Nostr identity: ${newIdentity.getShortNpub()}")
-                newIdentity
+                loadOrCreateAccountIdentity(
+                    load = { stateManager.getSecureValue(NOSTR_PRIVATE_KEY) },
+                    save = { saveNostrPrivateKey(stateManager, it) }
+                )?.also { cachedCurrentIdentity = it }
             }
         }
+    }
+
+    /**
+     * Creates and saves an identity only when there is none. A stored key that cannot be read
+     * right now may be readable later, so a failure returns null and leaves the key alone.
+     */
+    internal fun loadOrCreateAccountIdentity(
+        load: () -> String?,
+        save: (String) -> Unit
+    ): NostrIdentity? {
+        val existingKey = try {
+            load()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load Nostr private key: ${e.message}")
+            return null
+        }
+        if (existingKey != null) {
+            return try {
+                NostrIdentity.fromPrivateKey(existingKey)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to create identity from stored key: ${e.message}")
+                null
+            }
+        }
+        val newIdentity = NostrIdentity.generate()
+        save(newIdentity.privateKeyHex)
+        Log.i(TAG, "Created new Nostr identity")
+        return newIdentity
     }
 
     /**
@@ -256,16 +270,6 @@ object NostrIdentityBridge {
     }
     
     // MARK: - Private Methods
-    
-    private fun loadNostrPrivateKey(stateManager: SecureIdentityStateManager): String? {
-        return try {
-            // Use public methods instead of reflection to access the encrypted preferences
-            stateManager.getSecureValue(NOSTR_PRIVATE_KEY)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to load Nostr private key: ${e.message}")
-            null
-        }
-    }
     
     private fun saveNostrPrivateKey(stateManager: SecureIdentityStateManager, privateKeyHex: String) {
         try {

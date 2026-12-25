@@ -34,7 +34,7 @@ internal fun actionLineOf(message: BitchatMessage): String? {
         action = action,
         senderName = name,
         isPrivate = message.isPrivate
-    )
+    ) ?: return null
     val parsed = parseCoreActionEmote(canonicalContent, parseAsPrivate) ?: return null
     if (parsed.actor != name) return null
     if (parsed.target.isEmpty() || parsed.target.any(Char::isWhitespace)) return null
@@ -50,11 +50,14 @@ private fun normalizeForCoreActionParser(
     action: String,
     senderName: String,
     isPrivate: Boolean
-): Pair<String, Boolean> {
+): Pair<String, Boolean>? {
+    val hugPrefix = "$senderName gives "
     return when {
-        action.startsWith("$senderName gives ") && action.endsWith(HUG_EMOJI_SUFFIX) -> {
+        action.startsWith(hugPrefix) && action.endsWith(HUG_EMOJI_SUFFIX) -> {
+            // Without a target the prefix and the suffix share a space: not an action line.
+            if (action.length <= hugPrefix.length + HUG_EMOJI_SUFFIX.length) return null
             val target = action.substring(
-                senderName.length + " gives ".length,
+                hugPrefix.length,
                 action.length - HUG_EMOJI_SUFFIX.length
             )
             "* $senderName sent $target a warm hug *" to false

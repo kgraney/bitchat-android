@@ -113,9 +113,13 @@ object ContactDirectory {
         aliases.add(resolution.conversationID)
         resolution.meshPeerID?.let { aliases.add(it) }
         resolution.noiseKeyHex?.let { aliases.add(it) }
-        resolution.nostrPubkey
-            ?.let { ContactIdentityResolver.nostrAliasForPubkey(it) }
-            ?.let { aliases.add(it) }
+        // A location chat's key is a hash of the area and the pubkey, so the alias made from the
+        // bare pubkey is a different conversation. Linking the two would merge or delete both.
+        if (!ContactIdentityResolver.isNostrAlias(resolution.conversationID)) {
+            resolution.nostrPubkey
+                ?.let { ContactIdentityResolver.nostrAliasForPubkey(it) }
+                ?.let { aliases.add(it) }
+        }
         return aliases
     }
 

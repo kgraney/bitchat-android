@@ -9,6 +9,7 @@ import com.bitchat.android.favorites.FavoritesChangeListener
 import com.bitchat.android.favorites.FavoritesPersistenceService
 import com.bitchat.android.groups.GroupIds
 import com.bitchat.android.groups.GroupRuntime
+import com.bitchat.android.nostr.GeohashAliasRegistry
 import com.bitchat.android.nostr.GeohashConversationRegistry
 import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.services.ContactDirectory
@@ -346,7 +347,8 @@ class ConversationDirectory @Inject constructor(
                 buildConnectedConversationDisplayNames(
                     peerNicknames = peerNicknames,
                     connectedPeers = connectedPeers,
-                    geohashConversationNames = geohashNames
+                    geohashConversationNames = geohashNames,
+                    geohashConversationPubkeys = GeohashAliasRegistry.snapshot()
                 )
             }.collect { connectedNames ->
                 conversationListPreferences.canonicalizeAliases()

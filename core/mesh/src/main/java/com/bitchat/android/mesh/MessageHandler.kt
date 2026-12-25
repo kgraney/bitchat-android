@@ -114,6 +114,8 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 registerDecryptFailure(peerID, packet, errorKind ?: "DecryptionFailed", isDeferredRetry)
                 return false
             }
+            // Proof that the peer reaches us, so routes to it are not failing
+            RoutePlanner.noteInboundActivity(peerID)
             val decryptedData = decryption.plaintext
 
             if (decryptedData.isEmpty()) {
@@ -616,6 +618,8 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             MeshBridgeTraffic.handler?.onVerifiedAnnouncement(peerID, announcement)
         } catch (_: Exception) { }
 
+        RoutePlanner.noteInboundActivity(peerID)
+
         // Update mesh graph from verified announcement (TLV 0x04 directNeighbors + TLV 0x05 v2 capability)
         try {
             com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
@@ -760,6 +764,8 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val peerInfo = delegate?.getPeerInfo(peerID)
         if (peerInfo == null || !peerInfo.isVerifiedNickname) return false
         RoutePlanner.noteInboundActivity(peerID)
+        // Hidden from the user, but still valid traffic that others may want relayed
+        if (delegate?.isPeerBlocked(peerID, null) == true) return true
         return LiveVoiceManager.getInstance(appContext).handleFrame(
             peerID = peerID,
             nickname = delegate?.getPeerNickname(peerID) ?: peerID,
@@ -792,6 +798,7 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val senderDisplayName = delegate?.getPeerNickname(peerID)
             ?: peerInfo.nickname.takeIf { it.isNotBlank() }
             ?: "unknown"
+        RoutePlanner.noteInboundActivity(peerID)
         // Hidden from the user, but still valid traffic that others may want relayed
         val isBlocked = delegate?.isPeerBlocked(peerID, null) == true
         

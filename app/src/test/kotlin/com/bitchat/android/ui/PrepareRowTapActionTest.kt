@@ -106,4 +106,12 @@ class PrepareRowTapActionTest {
         assertNull(prepareRowTapAction(ApkPreparationStatus.Loading))
     }
 
+    @Test
+    fun `nothing is offered to a build that nobody publishes`() {
+        listOf(
+            ApkPreparationStatus.NotDownloaded,
+            ready(ShareableApkVariant.ARM64),
+            error()
+        ).forEach { assertNull(prepareRowTapAction(it, canDownload = false)) }
+    }
 }
