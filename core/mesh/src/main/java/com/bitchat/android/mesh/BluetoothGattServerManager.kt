@@ -1,5 +1,6 @@
 package com.bitchat.android.mesh
 
+import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
@@ -68,6 +69,7 @@ class BluetoothGattServerManager(
     /**
      * Disconnect a specific device (used by ConnectionManager to enforce overall limits)
      */
+    @SuppressLint("MissingPermission") // Needs an open server; failures are caught
     fun disconnectDevice(device: BluetoothDevice) {
         try {
             gattServer?.cancelConnection(device)
@@ -118,6 +120,7 @@ class BluetoothGattServerManager(
     /**
      * Stop GATT server
      */
+    @SuppressLint("MissingPermission") // A server only exists if permission was granted
     fun stop() {
         if (!isActive) {
             // Idempotent stop
@@ -162,6 +165,7 @@ class BluetoothGattServerManager(
      * Setup GATT server with proper sequencing
      */
     @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission") // Checked first; Android ends the app if it is revoked
     private suspend fun setupGattServer() {
         if (!permissionManager.hasBluetoothPermissions()) return
         
@@ -463,6 +467,7 @@ class BluetoothGattServerManager(
      * Stop advertising
      */
     @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission") // Checked first
     private fun stopAdvertising() {
         if (!permissionManager.hasBluetoothPermissions() || bleAdvertiser == null) return
         try {

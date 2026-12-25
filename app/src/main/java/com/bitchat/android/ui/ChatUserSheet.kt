@@ -21,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bitchat.android.R
 import com.bitchat.android.core.ui.component.paper.PaperButton
 import com.bitchat.android.core.ui.component.paper.PaperButtonStyle
@@ -59,6 +60,7 @@ fun ChatUserSheet(
 ) {
     val clipboardManager = LocalClipboardManager.current
     val palette = LocalPaperPalette.current
+    val nickname by viewModel.nickname.collectAsStateWithLifecycle()
     val userActions = MessageUserActions(viewModel, targetNickname, selectedMessage)
 
     if (isPresented) {
@@ -95,7 +97,7 @@ fun ChatUserSheet(
 
             // Only show user actions for other users' messages or when no message is selected
             val isOwnMessage = selectedMessage?.isFromSelf(
-                viewModel.nickname.value,
+                nickname,
                 viewModel.myPeerID
             ) == true
             // Copy is only offered for text: media messages hold a file path or, until they

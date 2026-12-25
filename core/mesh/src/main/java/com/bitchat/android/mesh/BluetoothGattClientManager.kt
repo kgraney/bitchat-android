@@ -1,5 +1,6 @@
 package com.bitchat.android.mesh
 
+import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -159,6 +160,7 @@ class BluetoothGattClientManager(
     /**
      * Stop client manager
      */
+    @SuppressLint("MissingPermission") // Connections only exist if permission was granted
     fun stop() {
         scanningDesired = false
         scanDutyCycleJob?.cancel()
@@ -302,6 +304,7 @@ class BluetoothGattClientManager(
      * Stop scanning
      */
     @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission") // Checked first
     private fun stopScanning(force: Boolean = false) {
         if (!permissionManager.hasBluetoothPermissions() || bleScanner == null) return
         
@@ -393,6 +396,7 @@ class BluetoothGattClientManager(
     /**
      * Handle scan result and initiate connection if appropriate
      */
+    @SuppressLint("MissingPermission") // Scanning needs permission; failures are caught
     private fun handleScanResult(result: ScanResult) {
         val device = result.device
         val rssi = result.rssi
@@ -476,6 +480,7 @@ class BluetoothGattClientManager(
      */
     @Suppress("DEPRECATION")
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    @SuppressLint("MissingPermission") // Checked first; Android ends the app if it is revoked
     private fun connectToDevice(device: BluetoothDevice, rssi: Int, peerID: String? = null) {
         if (!isClientRoleEnabled()) return
         if (!permissionManager.hasBluetoothPermissions()) return

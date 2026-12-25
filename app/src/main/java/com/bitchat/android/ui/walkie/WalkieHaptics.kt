@@ -1,5 +1,6 @@
 package com.bitchat.android.ui.walkie
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.os.Build
@@ -178,6 +179,7 @@ internal class WalkieHaptics(private val view: View) {
                     add(PRIMITIVE_LOW_TICK)
                 }
             }
+            @SuppressLint("WrongConstant") // The list above holds only primitives
             val flags = runCatching { vibrator.arePrimitivesSupported(*all.toIntArray()) }.getOrNull()
                 ?: return emptySet()
             return all.filterIndexed { index, _ -> flags.getOrElse(index) { false } }.toSet()

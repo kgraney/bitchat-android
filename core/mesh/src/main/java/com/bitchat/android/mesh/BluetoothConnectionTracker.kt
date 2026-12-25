@@ -1,5 +1,6 @@
 package com.bitchat.android.mesh
 
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
@@ -425,6 +426,7 @@ class BluetoothConnectionTracker(
      * executes in `finally` even if [connectionScope] is cancelled immediately afterward.
      */
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    @SuppressLint("MissingPermission") // Connections only exist if permission was granted
     fun closeClientConnections(connections: List<DeviceConnection>, immediate: Boolean = false) {
         val gatts = connections.mapNotNull { it.takeIf { c -> c.isClient }?.gatt }
         if (gatts.isEmpty()) return
@@ -444,6 +446,7 @@ class BluetoothConnectionTracker(
         }
     }
 
+    @SuppressLint("MissingPermission") // Connections only exist if permission was granted
     private fun closeGatts(gatts: List<BluetoothGatt>) {
         gatts.forEach { gatt ->
             try {

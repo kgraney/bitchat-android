@@ -1,5 +1,6 @@
 package com.bitchat.android.mesh
 
+import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.content.Context
 import android.util.Log
@@ -227,6 +228,7 @@ class BluetoothConnectionManager(
     /**
      * Centralized connection limit enforcement
      */
+    @SuppressLint("MissingPermission") // Connections only exist if permission was granted
     private fun enforceStrictLimits() {
         if (!isActive) return
         
@@ -466,6 +468,7 @@ class BluetoothConnectionManager(
     }
 
     // Expose local adapter address for debug UI
+    @SuppressLint("MissingPermission", "HardwareIds") // Without permission this throws and gives null
     fun getLocalAdapterAddress(): String? = try { bluetoothAdapter?.address } catch (e: Exception) { null }
 
     /**
@@ -517,7 +520,7 @@ class BluetoothConnectionManager(
     fun getDebugInfo(): String {
         return buildString {
             appendLine("=== Bluetooth Connection Manager ===")
-            appendLine("Bluetooth MAC Address: ${bluetoothAdapter?.address}")
+            appendLine("Bluetooth MAC Address: ${getLocalAdapterAddress()}")
             appendLine("Active: $isActive")
             appendLine("Bluetooth Enabled: ${bluetoothAdapter?.isEnabled}")
             appendLine("Has Permissions: ${permissionManager.hasBluetoothPermissions()}")

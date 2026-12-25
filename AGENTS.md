@@ -79,6 +79,12 @@ tools/arti-build/verify-checksums.sh
 ```
 
 CI runs `testDebugUnitTest lintDebug`; instrumented tests require a device or emulator.
+
+Lint errors fail the build in every module, and there is no baseline. Fix the
+cause; if a finding is wrong, use `@SuppressLint` on the smallest scope with the
+reason beside it. Never edit `core/bitchat-core/src/main/java` by hand: fix the
+generated bindings in `bitchat-core` and vendor them again.
+
 Follow `docs/reproducible-builds.md` and `docs/maintainer-release-guide.md` for
 dependency and release work.
 

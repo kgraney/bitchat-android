@@ -1,8 +1,7 @@
 package com.bitchat.android.ui.theme
 
 import androidx.compose.runtime.remember
-import java.util.Locale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLocale
 import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -150,7 +149,7 @@ fun BitchatTheme(
         }
     }
 
-    val language = (LocalConfiguration.current.locales[0] ?: Locale.getDefault()).language
+    val language = LocalLocale.current.platformLocale.language
 
     CompositionLocalProvider(
         LocalPaperPalette provides paperPalette,

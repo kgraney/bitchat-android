@@ -2,7 +2,7 @@ package com.bitchat.android.ui
 
 import com.bitchat.android.core.ui.component.text.ROUNDED_HIGHLIGHT_TAG
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,7 +54,7 @@ internal fun messageTimePattern(locale: Locale, is24Hour: Boolean): String =
 /** Formats message times the way the phone's clock does. */
 @Composable
 internal fun rememberMessageTimeFormatter(): SimpleDateFormat {
-    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val locale = LocalLocale.current.platformLocale
     val is24Hour = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
     return remember(locale, is24Hour) {
         SimpleDateFormat(messageTimePattern(locale, is24Hour), locale)
