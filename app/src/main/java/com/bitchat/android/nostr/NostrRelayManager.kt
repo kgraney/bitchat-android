@@ -2207,6 +2207,11 @@ class NostrRelayManager internal constructor(
         }
     }
 
+    /** Lets relays deliver [eventId] again, for an event whose handler could not use it yet. */
+    fun forgetEvent(eventId: String) {
+        admissionGate.forgetEvent(eventId)
+    }
+
     private fun handleMessage(message: String, relayUrl: String) {
         try {
             val response = NostrResponse.fromRawJson(message)

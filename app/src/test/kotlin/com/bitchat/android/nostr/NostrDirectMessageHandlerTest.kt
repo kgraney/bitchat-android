@@ -148,6 +148,53 @@ class NostrDirectMessageHandlerTest {
     }
 
     @Test
+    fun `message received while our clock is wrong arrives once it is corrected`() {
+        val application = RuntimeEnvironment.getApplication()
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val dataManager = DataManager(application)
+        val realNow = System.currentTimeMillis() / 1000
+        var clock = realNow - 30L * 86_400L
+        val forgotten = mutableListOf<String>()
+        val handler = NostrDirectMessageHandler(
+            application = application,
+            state = state,
+            privateChatManager = PrivateChatManager(
+                state = state,
+                messageManager = MessageManager(state),
+                dataManager = dataManager,
+                noiseSessionDelegate = mock<NoiseSessionDelegate>()
+            ),
+            updateDeliveryStatus = { _, _, _ -> },
+            scope = scope,
+            repo = GeohashRepository(application, state, dataManager, scope),
+            dataManager = dataManager,
+            seenStoreProvider = { mock<SeenMessageStore>() },
+            nostrTransportProvider = { mock<NostrTransport>() },
+            clockSeconds = { clock },
+            forgetRelayEvent = { forgotten += it }
+        )
+        val recipient = NostrIdentity.generate()
+        val giftWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content = "hello", messageID = "clock")
+            ),
+            sender = NostrIdentity.generate(),
+            recipient = recipient,
+            rumorCreatedAt = realNow.toInt() - 60,
+            giftWrapCreatedAt = realNow.toInt() - 60
+        )
+
+        handler.onGiftWrap(giftWrap, "", recipient)
+        assertEquals(listOf(giftWrap.id), forgotten)
+        assertEquals(0, state.getPrivateChatsValue().values.sumOf { it.size })
+
+        clock = realNow
+        handler.onGiftWrap(giftWrap, "", recipient)
+        waitForMessage(state, "clock")
+        assertEquals(1, forgotten.size)
+    }
+
+    @Test
     fun `blocked geohash sender gets no delivery ack`() {
         val application = RuntimeEnvironment.getApplication()
         val state = ChatState(scope).apply { setNickname("recipient") }

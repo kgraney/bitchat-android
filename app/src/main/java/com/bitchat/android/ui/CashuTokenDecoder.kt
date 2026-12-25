@@ -17,7 +17,8 @@ import java.util.Locale
  * to hold/redeem funds.
  */
 object CashuTokenDecoder {
-    const val MAX_TOKEN_LENGTH = 60_000
+    /** Same limit as `bitchat-core` and iOS. */
+    const val MAX_TOKEN_LENGTH = 160_000
 
     data class TokenInfo(
         val version: Char,

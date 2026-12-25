@@ -84,6 +84,7 @@ internal class NostrBackgroundEventProcessor(
         repo = geohashRepository,
         dataManager = dataManager,
         decryptionDispatcher = directMessageDecryptionDispatcher,
+        forgetRelayEvent = { NostrRelayManager.getInstance(application).forgetEvent(it) },
         onGroupMessage = { GroupRuntime.getInstance(application).onNostrMessage(it) },
         onGroupState = { type, payload, senderPubkeyHex ->
             GroupRuntime.getInstance(application).onNostrState(type, payload, senderPubkeyHex)

@@ -19,6 +19,7 @@ import com.bitchat.android.ui.ChatState
 import com.bitchat.android.ui.PrivateChatManager
 import com.bitchat.android.ui.PrivateMessageOrigin
 import com.bitchat.core.NoisePayloadType as CoreNoisePayloadType
+import com.bitchat.core.NostrDmDropReasonFfi
 import com.bitchat.core.NostrDmInboundActionFfi
 import com.bitchat.core.NostrDmInboundContextFfi
 import com.bitchat.core.NostrDmPreflightResultFfi
@@ -79,7 +80,8 @@ class NostrDirectMessageHandler(
     private val decryptionDispatcher: CoroutineDispatcher? = null,
     private val localContactIdentity: (noisePublicKey: ByteArray) -> LocalContactIdentity = {
         LocalContactIdentity.lookup(application, it)
-    }
+    },
+    private val forgetRelayEvent: (eventId: String) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "NostrDirectMessageHandler"
@@ -142,6 +144,12 @@ class NostrDirectMessageHandler(
         val decrypted = when (preflight) {
             is NostrDmPreflightResultFfi.Dropped -> {
                 Log.v(TAG, "Dropped gift wrap in preflight: ${preflight.reason}")
+                // Our clock may be the wrong one; accept the message again once it is corrected.
+                if (preflight.reason == NostrDmDropReasonFfi.INVALID_OUTER_TIMESTAMP ||
+                    preflight.reason == NostrDmDropReasonFfi.IMPLAUSIBLE_RUMOR_TIMESTAMP
+                ) {
+                    forgetRelayEvent(giftWrap.id)
+                }
                 return
             }
             is NostrDmPreflightResultFfi.Decrypted -> preflight.message

@@ -52,7 +52,9 @@ class DmRelayListResolver internal constructor(
                             id = id,
                             handler = handler,
                             targetRelayUrls = targetRelays,
-                            owner = NostrRelayManager.OWNER_BACKGROUND
+                            owner = NostrRelayManager.OWNER_BACKGROUND,
+                            // An unchanged list comes back as the same event on every lookup.
+                            observeOnly = true
                         )
                     },
                     unsubscribe = { id ->
