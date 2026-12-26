@@ -1267,31 +1267,38 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
     private fun dispatchVoiceFrame(request: VoiceFrameRequest) {
         try {
             val recipientPeerID = request.recipientPeerID
-            val packet = if (recipientPeerID == null) {
-                BitchatPacket(
-                    version = 1u,
-                    type = MessageType.VOICE_FRAME.value,
-                    senderID = hexStringToByteArray(myPeerID),
-                    recipientID = SpecialRecipients.BROADCAST,
-                    timestamp = System.currentTimeMillis().toULong(),
-                    payload = request.payload,
-                    ttl = MAX_TTL
+            val outgoingPacket = if (recipientPeerID == null) {
+                signPacketBeforeBroadcast(
+                    BitchatPacket(
+                        version = 1u,
+                        type = MessageType.VOICE_FRAME.value,
+                        senderID = hexStringToByteArray(myPeerID),
+                        recipientID = SpecialRecipients.BROADCAST,
+                        timestamp = System.currentTimeMillis().toULong(),
+                        payload = request.payload,
+                        ttl = MAX_TTL
+                    )
                 )
             } else {
                 if (!encryptionService.hasEstablishedSession(recipientPeerID)) return
                 val plaintext = NoisePayload(NoisePayloadType.VOICE_FRAME, request.payload).encode()
                 val ciphertext = encryptionService.encrypt(plaintext, recipientPeerID)
-                BitchatPacket(
-                    version = 1u,
-                    type = MessageType.NOISE_ENCRYPTED.value,
-                    senderID = hexStringToByteArray(myPeerID),
-                    recipientID = hexStringToByteArray(recipientPeerID),
-                    timestamp = System.currentTimeMillis().toULong(),
-                    payload = ciphertext,
-                    ttl = MAX_TTL
+                // NOISE_ENCRYPTED frames are already authenticated by the Noise AEAD tag;
+                // omit the redundant 64-byte outer Ed25519 signature (matching iOS) so live
+                // voice bursts stay in the 256-byte BLE padding bucket instead of 512 bytes.
+                applyRouteIfAvailable(
+                    BitchatPacket(
+                        version = 1u,
+                        type = MessageType.NOISE_ENCRYPTED.value,
+                        senderID = hexStringToByteArray(myPeerID),
+                        recipientID = hexStringToByteArray(recipientPeerID),
+                        timestamp = System.currentTimeMillis().toULong(),
+                        payload = ciphertext,
+                        ttl = MAX_TTL
+                    )
                 )
             }
-            broadcastRoutedPacket(RoutedPacket(signPacketBeforeBroadcast(packet)))
+            broadcastRoutedPacket(RoutedPacket(outgoingPacket))
         } catch (e: Exception) {
             Log.w(TAG, "Live voice frame send failed: ${e.message}")
         }

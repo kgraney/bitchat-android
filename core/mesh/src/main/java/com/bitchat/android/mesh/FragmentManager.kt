@@ -4,11 +4,14 @@ import android.util.Log
 import com.bitchat.android.model.FragmentPayload
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
+import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.util.AppConstants
 import com.bitchat.android.util.toHexString
 import com.bitchat.core.FragmentReassembler
 import com.bitchat.core.WireException
+import com.bitchat.core.encodeFragmentPayload
 import com.bitchat.core.planOutboundFragments
+import com.bitchat.core.splitFrameIntoFragments
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
@@ -54,14 +57,16 @@ class FragmentManager internal constructor(
         createFragments(packet, maxFragments, maxFrameBytes = null)
 
     /**
-     * Create a fragment plan with caller-selected count and serialized frame-byte
-     * bounds. Public transport sends bound both count and frame bytes to the
-     * receiver's per-type reassembly ceiling.
+     * Create a fragment plan with caller-selected count, serialized frame-byte, and
+     * optional per-link ATT payload bounds. Public transport sends bound both count and
+     * frame bytes to the receiver's per-type reassembly ceiling; low-MTU BLE links can
+     * additionally pass [maxLinkPayloadBytes] so outer fragments fit within `ATT_MTU - 3`.
      */
     fun createFragments(
         packet: BitchatPacket,
         maxFragments: Int,
-        maxFrameBytes: Int?
+        maxFrameBytes: Int?,
+        maxLinkPayloadBytes: Int? = null
     ): List<BitchatPacket> {
         try {
             if (maxFragments !in 1..0xFFFF) {
@@ -75,6 +80,26 @@ class FragmentManager internal constructor(
             if (packet.payload.size > AppConstants.Protocol.MAX_PAYLOAD_LENGTH) {
                 Log.w(TAG, "Rejecting outbound packet payload above protocol cap: ${packet.payload.size}")
                 return emptyList()
+            }
+            if (maxLinkPayloadBytes != null && maxLinkPayloadBytes < FRAGMENT_SIZE_THRESHOLD) {
+                val fullData = packet.toBinaryData(padding = false) ?: return emptyList()
+                if (maxFrameBytes != null && fullData.size > maxFrameBytes) {
+                    Log.w(
+                        TAG,
+                        "Rejecting outbound frame (${fullData.size} B) exceeding cap $maxFrameBytes B"
+                    )
+                    return emptyList()
+                }
+                if (fullData.size <= maxLinkPayloadBytes) {
+                    return listOf(packet)
+                }
+                val fragments = buildLinkBoundedFragmentPackets(
+                    packet = packet,
+                    encodedData = fullData,
+                    maxAttPayloadBytes = maxLinkPayloadBytes,
+                    maxFragments = maxFragments
+                ) ?: return emptyList()
+                return fragments
             }
             val fragmentId = FragmentPayload.generateFragmentID()
             val planned = planOutboundFragments(
@@ -93,6 +118,106 @@ class FragmentManager internal constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Fragment creation failed (type=${packet.type}, payload=${packet.payload.size} bytes): ${e.message}", e)
             return emptyList()
+        }
+    }
+
+    /**
+     * Split an already-encoded outer packet frame (for example a BLE-padded `NOISE_ENCRYPTED`
+     * frame) into unpadded `MessageType.FRAGMENT` wire frames that each fit within
+     * [maxAttPayloadBytes].
+     *
+     * Returns `null` when [packet] is already a `FRAGMENT`, [encodedData] already fits, or
+     * [maxAttPayloadBytes] is too small to carry a fragment header and chunk payload.
+     */
+    fun createFragmentsForLinkPayload(
+        packet: BitchatPacket,
+        encodedData: ByteArray,
+        maxAttPayloadBytes: Int
+    ): List<ByteArray>? {
+        if (packet.type == MessageType.FRAGMENT.value) return null
+        if (encodedData.size <= maxAttPayloadBytes) return null
+        val fragmentPackets = buildLinkBoundedFragmentPackets(
+            packet = packet,
+            encodedData = encodedData,
+            maxAttPayloadBytes = maxAttPayloadBytes,
+            maxFragments = AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS
+        ) ?: return null
+        val encodedFragments = ArrayList<ByteArray>(fragmentPackets.size)
+        for (fragmentPacket in fragmentPackets) {
+            val bytes = fragmentPacket.toBinaryData(padding = false) ?: return null
+            if (bytes.size > maxAttPayloadBytes) {
+                Log.w(
+                    TAG,
+                    "Encoded fragment size ${bytes.size} exceeded link ATT limit $maxAttPayloadBytes"
+                )
+                return null
+            }
+            encodedFragments += bytes
+        }
+        return encodedFragments
+    }
+
+    private fun buildLinkBoundedFragmentPackets(
+        packet: BitchatPacket,
+        encodedData: ByteArray,
+        maxAttPayloadBytes: Int,
+        maxFragments: Int
+    ): List<BitchatPacket>? {
+        if (packet.type == MessageType.FRAGMENT.value) return null
+        val route = packet.route?.takeIf { it.isNotEmpty() }
+        val hasRoute = route != null
+        val outerVersion: UByte = if (hasRoute) 2u else 1u
+        val headerSize = if (hasRoute) 16 else 14
+        val senderSize = 8
+        val recipientSize = if (packet.recipientID != null) 8 else 0
+        val routeSize = if (route != null) 1 + route.size * 8 else 0
+        val outerOverhead = headerSize + senderSize + recipientSize + routeSize + FragmentPayload.HEADER_SIZE
+        val chunkSize = (maxAttPayloadBytes - outerOverhead).coerceAtMost(MAX_FRAGMENT_SIZE)
+        if (chunkSize <= 0) {
+            Log.w(
+                TAG,
+                "Link ATT payload limit $maxAttPayloadBytes too small for fragment overhead $outerOverhead"
+            )
+            return null
+        }
+        return try {
+            val fragmentId = FragmentPayload.generateFragmentID()
+            val payloads = splitFrameIntoFragments(
+                frameBytes = encodedData,
+                originalType = packet.type,
+                fragmentId = fragmentId,
+                chunkSize = chunkSize.toUInt()
+            )
+            if (payloads.isEmpty() || payloads.size > maxFragments) {
+                Log.w(
+                    TAG,
+                    "Link-bounded fragment count ${payloads.size} exceeded limit $maxFragments"
+                )
+                return null
+            }
+            payloads.map { payload ->
+                BitchatPacket(
+                    version = outerVersion,
+                    type = MessageType.FRAGMENT.value,
+                    senderID = packet.senderID,
+                    recipientID = packet.recipientID,
+                    timestamp = packet.timestamp,
+                    payload = encodeFragmentPayload(payload),
+                    signature = null,
+                    ttl = packet.ttl,
+                    route = route,
+                    isRsr = packet.isRsr
+                )
+            }
+        } catch (e: WireException) {
+            Log.w(
+                TAG,
+                "Link-bounded fragmentation rejected (type=${packet.type}, size=${encodedData.size}, limit=$maxAttPayloadBytes): ${e.message}"
+            )
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "Link-bounded fragmentation failed: ${e.message}")
+            null
         }
     }
 

@@ -8,6 +8,9 @@ import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.service.notifications.NotificationManager
 import com.bitchat.android.sync.GossipSyncManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.MockedConstruction
@@ -96,6 +99,47 @@ class BluetoothMeshServicePeerSafetyTest {
             mesh.sendPrivateMessage("hello", NEIGHBOUR, "peer", "message-1")
 
             verify(encryption, timeout(5_000)).initiateHandshake(NEIGHBOUR, retryOnTimeout = true)
+        }
+
+    @Test
+    fun `direct live voice frames omit redundant outer signature to stay in 256B bucket while public voice frames stay signed`() =
+        withMesh { mesh, mocks ->
+            val encryption = mocks.encryption.constructed().first()
+            val connections = mocks.connections.constructed().single()
+            whenever(encryption.hasEstablishedSession(NEIGHBOUR)).thenReturn(true)
+            whenever(encryption.encrypt(any(), eq(NEIGHBOUR))).thenAnswer { invocation ->
+                val plaintext = invocation.arguments[0] as ByteArray
+                ByteArray(plaintext.size + 16) { 0x5A } // Noise AEAD adds 16-byte Poly1305 tag
+            }
+            whenever(encryption.signData(any())).thenReturn(ByteArray(64) { 0x33 })
+
+            // Typical 180-byte live AAC voice burst payload (header + ~4 frames)
+            val voicePayload = ByteArray(180) { 0x11 }
+            mesh.sendVoiceFrame(NEIGHBOUR, voicePayload)
+            mesh.sendVoiceFrame(null, voicePayload)
+
+            val captor = argumentCaptor<RoutedPacket>()
+            verify(connections, timeout(5_000).times(2)).broadcastPacket(captor.capture())
+
+            val directPacket = captor.allValues.first { it.packet.type == MessageType.NOISE_ENCRYPTED.value }.packet
+            assertNull(
+                "NOISE_ENCRYPTED live voice frames must omit redundant outer Ed25519 signature (matching iOS)",
+                directPacket.signature
+            )
+            val paddedDirectBytes = directPacket.toBinaryData(padding = true)!!
+            assertEquals(
+                "Unsigned NOISE_ENCRYPTED voice frame should pad to 256 bytes, not 512",
+                256,
+                paddedDirectBytes.size
+            )
+
+            val publicPacket = captor.allValues.first { it.packet.type == MessageType.VOICE_FRAME.value }.packet
+            assertEquals(
+                "Public VOICE_FRAME packets must retain 64-byte Ed25519 signature",
+                64,
+                publicPacket.signature?.size
+            )
+            assertTrue(publicPacket.toBinaryData(padding = false)!!.size <= 512)
         }
 
     private companion object {

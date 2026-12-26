@@ -435,6 +435,245 @@ class BluetoothPacketBroadcasterLinkGenerationTest {
         }
     }
 
+    @Suppress("DEPRECATION")
+    @Test
+    fun `per-link MTU fragmentation splits 512B padded Noise frame on MTU-512 link and reassembles`() {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val tracker = BluetoothConnectionTracker(scope, mock())
+        val senderFragments = FragmentManager()
+        val receiverFragments = FragmentManager()
+        val broadcaster = BluetoothPacketBroadcaster(
+            connectionScope = scope,
+            connectionTracker = tracker,
+            fragmentManager = senderFragments,
+            myPeerID = LOCAL_PEER_ID
+        )
+
+        val address = "AA:BB:CC:DD:EE:06"
+        val device = mockDevice(address)
+        var latestValue: ByteArray? = null
+        val clientChar = mock<BluetoothGattCharacteristic>()
+        whenever(clientChar.setValue(any<ByteArray>())).thenAnswer {
+            latestValue = (it.arguments[0] as ByteArray).copyOf()
+            true
+        }
+        val sentFrames = mutableListOf<ByteArray>()
+        val clientGatt = mock<BluetoothGatt>()
+        whenever(clientGatt.writeCharacteristic(any())).thenAnswer {
+            sentFrames += requireNotNull(latestValue)
+            true
+        }
+
+        try {
+            tracker.addDeviceConnection(
+                address,
+                DeviceConnection(
+                    device = device,
+                    gatt = clientGatt,
+                    characteristic = clientChar,
+                    role = ConnectionRole.CLIENT,
+                    linkID = "mtu-512-client",
+                    mtu = 512 // maxAttPayloadBytes = 509
+                )
+            )
+            assertTrue(tracker.observePeerIfCurrent(address, "mtu-512-client", REMOTE_PEER_ID))
+
+            // 240-byte payload + 30-byte header -> 270B raw -> 512B PKCS#7 padded (> 509B limit).
+            val noisePacket = BitchatPacket(
+                version = 1u,
+                type = MessageType.NOISE_ENCRYPTED.value,
+                senderID = MeshPacketUtils.hexStringToByteArray(LOCAL_PEER_ID),
+                recipientID = MeshPacketUtils.hexStringToByteArray(REMOTE_PEER_ID),
+                timestamp = 1_700_000_000_000uL,
+                payload = ByteArray(240) { (it * 7).toByte() },
+                ttl = 7u
+            )
+            assertEquals(512, noisePacket.toBinaryData(padding = true)!!.size)
+
+            assertTrue(
+                broadcaster.sendPacketToPeer(
+                    routed = RoutedPacket(noisePacket),
+                    targetPeerID = REMOTE_PEER_ID,
+                    gattServer = null,
+                    characteristic = null
+                )
+            )
+
+            // Drain all queued fragments via write-complete callbacks.
+            var safety = 0
+            while (safety < 16) {
+                val before = sentFrames.size
+                broadcaster.onGattClientWriteComplete(address, "mtu-512-client", BluetoothGatt.GATT_SUCCESS)
+                if (sentFrames.size == before) break
+                safety++
+            }
+
+            assertEquals("512B padded frame on 509B ATT limit should split into 2 fragments", 2, sentFrames.size)
+            assertTrue("Every fragment must fit in 509B ATT limit", sentFrames.all { it.size <= 509 })
+
+            var reassembled: BitchatPacket? = null
+            for (raw in sentFrames) {
+                val outer = BitchatPacket.fromBinaryData(raw)!!
+                assertEquals(MessageType.FRAGMENT.value, outer.type)
+                reassembled = receiverFragments.handleFragment(outer) ?: reassembled
+            }
+            assertEquals(MessageType.NOISE_ENCRYPTED.value, reassembled?.type)
+            assertTrue(noisePacket.payload.contentEquals(reassembled!!.payload))
+        } finally {
+            broadcaster.shutdown()
+            senderFragments.shutdown()
+            receiverFragments.shutdown()
+            tracker.stop()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `per-link MTU fragmentation splits 256B padded voice frame on MTU-185 link and keeps 512B unfragmented on MTU-517`() {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val tracker = BluetoothConnectionTracker(scope, mock())
+        val senderFragments = FragmentManager()
+        val receiverFragments = FragmentManager()
+        val broadcaster = BluetoothPacketBroadcaster(
+            connectionScope = scope,
+            connectionTracker = tracker,
+            fragmentManager = senderFragments,
+            myPeerID = LOCAL_PEER_ID
+        )
+
+        val lowMtuAddr = "AA:BB:CC:DD:EE:07"
+        val highMtuAddr = "AA:BB:CC:DD:EE:08"
+        val lowDevice = mockDevice(lowMtuAddr)
+        val highDevice = mockDevice(highMtuAddr)
+
+        var lowVal: ByteArray? = null
+        val lowChar = mock<BluetoothGattCharacteristic>()
+        whenever(lowChar.setValue(any<ByteArray>())).thenAnswer {
+            lowVal = (it.arguments[0] as ByteArray).copyOf()
+            true
+        }
+        val lowFrames = mutableListOf<ByteArray>()
+        val lowGatt = mock<BluetoothGatt>()
+        whenever(lowGatt.writeCharacteristic(any())).thenAnswer {
+            lowFrames += requireNotNull(lowVal)
+            true
+        }
+
+        var highVal: ByteArray? = null
+        val highChar = mock<BluetoothGattCharacteristic>()
+        whenever(highChar.setValue(any<ByteArray>())).thenAnswer {
+            highVal = (it.arguments[0] as ByteArray).copyOf()
+            true
+        }
+        val highFrames = mutableListOf<ByteArray>()
+        val highGatt = mock<BluetoothGatt>()
+        whenever(highGatt.writeCharacteristic(any())).thenAnswer {
+            highFrames += requireNotNull(highVal)
+            true
+        }
+
+        try {
+            tracker.addDeviceConnection(
+                lowMtuAddr,
+                DeviceConnection(
+                    device = lowDevice,
+                    gatt = lowGatt,
+                    characteristic = lowChar,
+                    role = ConnectionRole.CLIENT,
+                    linkID = "mtu-185",
+                    mtu = 185 // maxAttPayloadBytes = 182
+                )
+            )
+            tracker.addDeviceConnection(
+                highMtuAddr,
+                DeviceConnection(
+                    device = highDevice,
+                    gatt = highGatt,
+                    characteristic = highChar,
+                    role = ConnectionRole.CLIENT,
+                    linkID = "mtu-517",
+                    mtu = 517 // maxAttPayloadBytes = 512
+                )
+            )
+
+            // 1) 140-byte encrypted voice frame -> 170B raw (<= 182B), 256B padded (> 182B):
+            //    exercises synchronous per-link MTU fragmentation in framesForLink.
+            val voice256 = BitchatPacket(
+                version = 1u,
+                type = MessageType.NOISE_ENCRYPTED.value,
+                senderID = MeshPacketUtils.hexStringToByteArray(LOCAL_PEER_ID),
+                recipientID = MeshPacketUtils.hexStringToByteArray(REMOTE_PEER_ID),
+                timestamp = 1_700_000_000_001uL,
+                payload = ByteArray(140) { (it + 3).toByte() },
+                ttl = 7u
+            )
+            assertEquals(256, voice256.toBinaryData(padding = true)!!.size)
+
+            assertTrue(
+                broadcaster.sendPacketToLink(RoutedPacket(voice256), lowMtuAddr, "mtu-185", null, null)
+            )
+            var guard = 0
+            while (guard < 16) {
+                val before = lowFrames.size
+                broadcaster.onGattClientWriteComplete(lowMtuAddr, "mtu-185", BluetoothGatt.GATT_SUCCESS)
+                if (lowFrames.size == before) break
+                guard++
+            }
+            assertEquals(2, lowFrames.size)
+            assertTrue("Every fragment must fit in 182B ATT limit", lowFrames.all { it.size <= 182 })
+            var reassembled: BitchatPacket? = null
+            for (raw in lowFrames) {
+                reassembled = receiverFragments.handleFragment(BitchatPacket.fromBinaryData(raw)!!) ?: reassembled
+            }
+            assertTrue(voice256.payload.contentEquals(reassembled!!.payload))
+
+            // 2) 180-byte encrypted voice frame -> 210B raw (> 182B):
+            //    exercises FragmentingPacketSender MTU-bounded async fragmentation.
+            lowFrames.clear()
+            val voice210Raw = voice256.copy(
+                timestamp = 1_700_000_000_002uL,
+                payload = ByteArray(180) { (it + 9).toByte() }
+            )
+            assertTrue(
+                broadcaster.sendPacketToLink(RoutedPacket(voice210Raw), lowMtuAddr, "mtu-185", null, null)
+            )
+            scope.advanceTimeBy(100L)
+            scope.runCurrent()
+            guard = 0
+            while (guard < 16) {
+                val before = lowFrames.size
+                broadcaster.onGattClientWriteComplete(lowMtuAddr, "mtu-185", BluetoothGatt.GATT_SUCCESS)
+                scope.advanceTimeBy(50L)
+                scope.runCurrent()
+                if (lowFrames.size == before) break
+                guard++
+            }
+            assertEquals(2, lowFrames.size)
+            assertTrue("Every async fragment must fit in 182B ATT limit", lowFrames.all { it.size <= 182 })
+            var reassembledAsync: BitchatPacket? = null
+            for (raw in lowFrames) {
+                reassembledAsync = receiverFragments.handleFragment(BitchatPacket.fromBinaryData(raw)!!) ?: reassembledAsync
+            }
+            assertTrue(voice210Raw.payload.contentEquals(reassembledAsync!!.payload))
+
+            // 3) 512B padded Noise frame on MTU-517 (512B ATT limit) sends directly in 1 write.
+            val noise512 = voice256.copy(payload = ByteArray(260) { (it * 5).toByte() })
+            assertEquals(512, noise512.toBinaryData(padding = true)!!.size)
+            assertTrue(
+                broadcaster.sendPacketToLink(RoutedPacket(noise512), highMtuAddr, "mtu-517", null, null)
+            )
+            assertEquals(1, highFrames.size)
+            assertEquals(512, highFrames.single().size)
+        } finally {
+            broadcaster.shutdown()
+            senderFragments.shutdown()
+            receiverFragments.shutdown()
+            tracker.stop()
+        }
+    }
+
     private fun testMessagePacket(recipientID: ByteArray? = null) = BitchatPacket(
         version = 1u,
         type = MessageType.MESSAGE.value,

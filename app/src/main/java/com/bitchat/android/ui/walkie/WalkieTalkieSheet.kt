@@ -233,6 +233,13 @@ fun WalkieTalkieContent(
         }
     }
 
+    val tunedDirect = channel as? WalkieTarget.Direct
+    if (tunedDirect != null && liveVoiceEnabled) {
+        LaunchedEffect(tunedDirect.channelKey, connectedPeers) {
+            viewModel.prepareDirectLiveVoice(tunedDirect.peerID)
+        }
+    }
+
     val canStreamLive = remember(channel.channelKey, connectedPeers, sessionStates, groups) {
         viewModel.canStreamLiveVoice(channel.peerIDOrNull)
     }
@@ -244,11 +251,20 @@ fun WalkieTalkieContent(
     val talkerColor = talker?.let { colorForPeer(PeerIdentity.mesh(it.peerID), palette) }
     val talkerLabel = talker?.let { (channel as? WalkieTarget.Direct)?.displayName ?: it.nickname }
 
+    val tunedDirectMeshPeerID = tunedDirect?.let {
+        remember(it.channelKey, connectedPeers) {
+            viewModel.resolveDirectLiveVoicePeerID(it.peerID, it.meshPeerID)
+        }
+    }
+
     // Only the tuned channel plays aloud while the walkie-talkie is open.
-    LaunchedEffect(channel.channelKey) {
+    LaunchedEffect(channel.channelKey, tunedDirectMeshPeerID) {
         when (val tuned = channel) {
             WalkieTarget.PublicMesh -> liveVoice.tuneWalkie(LiveVoiceScope.PUBLIC_MESH, null)
-            is WalkieTarget.Direct -> liveVoice.tuneWalkie(LiveVoiceScope.DIRECT_MESSAGE, tuned.meshPeerID)
+            is WalkieTarget.Direct -> liveVoice.tuneWalkie(
+                LiveVoiceScope.DIRECT_MESSAGE,
+                tunedDirectMeshPeerID ?: tuned.meshPeerID
+            )
             is WalkieTarget.Group -> liveVoice.tuneWalkie(LiveVoiceScope.GROUP, tuned.conversationID)
         }
     }

@@ -323,6 +323,20 @@ class BluetoothGattServerManager(
                     status
                 )
             }
+
+            override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+                if (!isActive) {
+                    return
+                }
+                val negotiatedMtu = mtu.coerceIn(23, 517)
+                val linkID = connectionTracker.getServerLinkID(device.address)
+                if (linkID != null) {
+                    connectionTracker.updateDeviceConnectionIfCurrent(device.address, linkID) {
+                        it.copy(mtu = negotiatedMtu)
+                    }
+                    Log.d(TAG, "Server: MTU changed for ${device.address} -> $negotiatedMtu")
+                }
+            }
         }
         
         // Proper cleanup sequencing to prevent race conditions

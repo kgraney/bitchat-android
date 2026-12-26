@@ -544,7 +544,7 @@ class BluetoothGattClientManager(
                 val deviceAddress = gatt.device.address
 
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-                    val negotiatedMtu = mtu.coerceIn(23, 512)
+                    val negotiatedMtu = mtu.coerceIn(23, 517)
                     // Android can fire onMtuChanged twice on a shared BLE ACL (cached MTU + explicit
                     // requestMtu). Register the link and start service discovery only once per GATT,
                     // while still persisting any updated MTU.

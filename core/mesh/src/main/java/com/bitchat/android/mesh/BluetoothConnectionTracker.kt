@@ -66,6 +66,13 @@ class BluetoothConnectionTracker(
                 ConnectionRole.CLIENT -> gatt != null && characteristic != null
                 ConnectionRole.SERVER -> isSubscribed
             }
+
+        /**
+         * Maximum BLE ATT payload bytes for a single write-without-response or notification
+         * (`ATT_MTU - 3`, capped at Android's 512-byte GATT attribute value ceiling).
+         */
+        val maxAttPayloadBytes: Int
+            get() = (mtu - 3).coerceIn(20, 512)
     }
 
     private data class AddressLinks(

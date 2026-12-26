@@ -39,10 +39,12 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @Suppress("DEPRECATION")
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class BluetoothGattDualRoleLifecycleRobolectricTest {
     private val scheduler = TestCoroutineScheduler()
     private val scope = CoroutineScope(StandardTestDispatcher(scheduler))
@@ -388,6 +390,41 @@ class BluetoothGattDualRoleLifecycleRobolectricTest {
 
         assertTrue(connects.any { it.first == REMOTE_ADDRESS && !it.third })
         assertTrue(connects.any { it.first == REMOTE_ADDRESS && it.third })
+    }
+
+    @Test
+    fun `client and server onMtuChanged persist negotiated MTU up to 517 and track maxAttPayloadBytes`() {
+        val serverCallback = startServerAndCaptureCallback()
+        serverCallback.onConnectionStateChange(remoteDevice, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+
+        // iOS central negotiates 185-byte MTU -> server link tracks 185 (182B ATT payload).
+        serverCallback.onMtuChanged(remoteDevice, 185)
+        val serverConnLow = tracker.getDeviceConnection(REMOTE_ADDRESS, ConnectionRole.SERVER)
+        assertNotNull(serverConnLow)
+        assertEquals(185, serverConnLow!!.mtu)
+        assertEquals(182, serverConnLow.maxAttPayloadBytes)
+
+        // Upgrading to 517-byte MTU -> capped at 512B GATT attribute ceiling.
+        serverCallback.onMtuChanged(remoteDevice, 517)
+        val serverConnHigh = tracker.getDeviceConnection(REMOTE_ADDRESS, ConnectionRole.SERVER)
+        assertEquals(517, serverConnHigh!!.mtu)
+        assertEquals(512, serverConnHigh.maxAttPayloadBytes)
+
+        // Client link also preserves 517-byte MTU instead of clamping to 512.
+        val gatt = mock<BluetoothGatt> {
+            on { device } doReturn remoteDevice
+        }
+        val clientCallbackCaptor = argumentCaptor<BluetoothGattCallback>()
+        whenever(
+            remoteDevice.connectGatt(any(), eq(false), clientCallbackCaptor.capture(), eq(BluetoothDevice.TRANSPORT_LE))
+        ).thenReturn(gatt)
+        assertTrue(clientManager.connectToAddress(REMOTE_ADDRESS))
+        clientCallbackCaptor.firstValue.onMtuChanged(gatt, 517, BluetoothGatt.GATT_SUCCESS)
+
+        val clientConn = tracker.getDeviceConnection(REMOTE_ADDRESS, ConnectionRole.CLIENT)
+        assertNotNull(clientConn)
+        assertEquals(517, clientConn!!.mtu)
+        assertEquals(512, clientConn.maxAttPayloadBytes)
     }
 
     private fun startServerAndCaptureCallback(): BluetoothGattServerCallback {

@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothStatusCodes
 import android.os.Build
 import android.os.DeadObjectException
 import android.util.Log
+import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.SpecialRecipients
 import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.protocol.MessageType
@@ -185,7 +186,8 @@ class BluetoothPacketBroadcaster(
         gattServer: BluetoothGattServer?,
         characteristic: BluetoothGattCharacteristic?
     ): Boolean {
-        return fragmentingSender.send(routed, "BLE broadcast") { packet ->
+        val linkLimit = minActiveLinkPayloadBytes(routed.packet)
+        return fragmentingSender.send(routed, "BLE broadcast", maxLinkPayloadBytes = linkLimit) { packet ->
             broadcastSinglePacket(packet, gattServer, characteristic)
             true
         }
@@ -206,7 +208,8 @@ class BluetoothPacketBroadcaster(
         characteristic: BluetoothGattCharacteristic?
     ): Boolean {
         if (!hasPeerConnection(targetPeerID)) return false
-        return fragmentingSender.send(routed, "BLE peer ${targetPeerID.take(8)}") { packet ->
+        val linkLimit = minLinkPayloadBytesForPeer(targetPeerID)
+        return fragmentingSender.send(routed, "BLE peer ${targetPeerID.take(8)}", maxLinkPayloadBytes = linkLimit) { packet ->
             sendSinglePacketToPeer(packet, targetPeerID, gattServer, characteristic)
         }
     }
@@ -233,17 +236,20 @@ class BluetoothPacketBroadcaster(
         linkID: String,
         gattServer: BluetoothGattServer?,
         characteristic: BluetoothGattCharacteristic?
-    ): Boolean = fragmentingSender.send(routed, "BLE link $deviceAddress") { packet ->
-        val data = packet.packet.toBinaryData(
-            padding = BLEPacketPaddingPolicy.shouldPadForBLE(packet.packet.type)
-        ) ?: return@send false
-        val currentLink = connectionTracker.getDeviceConnection(deviceAddress, linkID)
-            ?: return@send false
-        if (currentLink.isClient) {
-            return@send writeToDeviceConn(currentLink, data)
+    ): Boolean {
+        val linkLimit = connectionTracker.getDeviceConnection(deviceAddress, linkID)?.maxAttPayloadBytes
+        return fragmentingSender.send(routed, "BLE link $deviceAddress", maxLinkPayloadBytes = linkLimit) { packet ->
+            val data = packet.packet.toBinaryData(
+                padding = BLEPacketPaddingPolicy.shouldPadForBLE(packet.packet.type)
+            ) ?: return@send false
+            val currentLink = connectionTracker.getDeviceConnection(deviceAddress, linkID)
+                ?: return@send false
+            if (currentLink.isClient) {
+                return@send writeToDeviceConn(currentLink, packet.packet, data)
+            }
+            if (!currentLink.isSubscribed) return@send false
+            notifyDeviceConn(currentLink, packet.packet, data, gattServer, characteristic)
         }
-        if (!currentLink.isSubscribed) return@send false
-        notifyDeviceConn(currentLink, data, gattServer, characteristic)
     }
 
     private fun matchesPeer(
@@ -270,6 +276,7 @@ class BluetoothPacketBroadcaster(
 
     private fun sendDirectToPeer(
         targetPeerID: String,
+        packet: BitchatPacket,
         data: ByteArray,
         gattServer: BluetoothGattServer?,
         characteristic: BluetoothGattCharacteristic?,
@@ -279,7 +286,7 @@ class BluetoothPacketBroadcaster(
         // Prefer server-side subscriptions, falling back to ready client connections,
         // never looping a relayed packet back onto its ingress link.
         val serverTarget = findServerTargetForPeer(targetPeerID, excludeAddress)
-        if (serverTarget != null && notifyDeviceConn(serverTarget, data, gattServer, characteristic)) {
+        if (serverTarget != null && notifyDeviceConn(serverTarget, packet, data, gattServer, characteristic)) {
             val addr = serverTarget.device.address
             val toPeer = serverTarget.observedPeerID ?: connectionTracker.getObservedPeerForAddress(addr)
             logPacketRelay(
@@ -291,7 +298,7 @@ class BluetoothPacketBroadcaster(
         }
 
         val clientTarget = findClientTargetForPeer(targetPeerID, excludeAddress)
-        if (clientTarget != null && writeToDeviceConn(clientTarget, data)) {
+        if (clientTarget != null && writeToDeviceConn(clientTarget, packet, data)) {
             val addr = clientTarget.device.address
             val toPeer = clientTarget.observedPeerID ?: connectionTracker.getObservedPeerForAddress(addr)
             logPacketRelay(
@@ -332,7 +339,7 @@ class BluetoothPacketBroadcaster(
             packetVersion = packet.version,
             routeInfo = routeInfo
         )
-        return sendDirectToPeer(targetPeerID, data, gattServer, characteristic, logCtx)
+        return sendDirectToPeer(targetPeerID, packet, data, gattServer, characteristic, logCtx)
     }
 
     
@@ -393,13 +400,34 @@ class BluetoothPacketBroadcaster(
         characteristic: BluetoothGattCharacteristic?
     ): Boolean {
         if (!hasPeerConnection(targetPeerID)) return false
-        return fragmentingSender.send(routed, "BLE peer ${targetPeerID.take(8)}") { packet ->
+        val linkLimit = minLinkPayloadBytesForPeer(targetPeerID)
+        return fragmentingSender.send(routed, "BLE peer ${targetPeerID.take(8)}", maxLinkPayloadBytes = linkLimit) { packet ->
             sendSinglePacketToPeer(packet, targetPeerID, gattServer, characteristic)
         }
     }
 
     private fun hasPeerConnection(targetPeerID: String): Boolean =
         findServerTargetForPeer(targetPeerID) != null || findClientTargetForPeer(targetPeerID) != null
+
+    private fun minLinkPayloadBytesForPeer(targetPeerID: String): Int? {
+        val serverLimit = findServerTargetForPeer(targetPeerID)?.maxAttPayloadBytes
+        val clientLimit = findClientTargetForPeer(targetPeerID)?.maxAttPayloadBytes
+        return listOfNotNull(serverLimit, clientLimit).minOrNull()
+    }
+
+    private fun minActiveLinkPayloadBytes(packet: BitchatPacket): Int? {
+        val route = packet.route
+        if (packet.senderID.toHexString() == myPeerID && !route.isNullOrEmpty()) {
+            minLinkPayloadBytesForPeer(route[0].toHexString())?.let { return it }
+        }
+        val recipientBytes = packet.recipientID
+        if (recipientBytes != null && !recipientBytes.contentEquals(SpecialRecipients.BROADCAST)) {
+            minLinkPayloadBytesForPeer(recipientBytes.toHexString())?.let { return it }
+        }
+        val serverMin = connectionTracker.getSubscribedServerConnections().minOfOrNull { it.maxAttPayloadBytes }
+        val clientMin = connectionTracker.getClientConnections().filter { it.isReady }.minOfOrNull { it.maxAttPayloadBytes }
+        return listOfNotNull(serverMin, clientMin).minOrNull()
+    }
 
     /**
      * Internal broadcast implementation - runs in serialized actor context
@@ -439,7 +467,7 @@ class BluetoothPacketBroadcaster(
         // If we are the sender and a source route is defined, we must send ONLY to the first hop.
         if (packetSenderHex == myPeerID && !route.isNullOrEmpty()) {
             val firstHop = route[0].toHexString()
-            if (sendDirectToPeer(firstHop, data, gattServer, characteristic, logCtx, excludeAddress = routed.relayAddress)) {
+            if (sendDirectToPeer(firstHop, packet, data, gattServer, characteristic, logCtx, excludeAddress = routed.relayAddress)) {
                 return true
             }
             Log.d(TAG, "Source Routing: First hop $firstHop not connected. Falling back to standard broadcast logic.")
@@ -448,7 +476,7 @@ class BluetoothPacketBroadcaster(
         val recipientBytes = packet.recipientID
         if (recipientBytes != null && !recipientBytes.contentEquals(SpecialRecipients.BROADCAST)) {
             val recipientID = recipientBytes.toHexString()
-            if (sendDirectToPeer(recipientID, data, gattServer, characteristic, logCtx, excludeAddress = routed.relayAddress)) {
+            if (sendDirectToPeer(recipientID, packet, data, gattServer, characteristic, logCtx, excludeAddress = routed.relayAddress)) {
                 return true
             }
         }
@@ -468,7 +496,7 @@ class BluetoothPacketBroadcaster(
             if (address == routed.relayAddress || matchesPeer(serverConn, senderID)) {
                 return@forEach
             }
-            if (notifyDeviceConn(serverConn, data, gattServer, characteristic)) {
+            if (notifyDeviceConn(serverConn, packet, data, gattServer, characteristic)) {
                 accepted = true
                 sentAddresses += address
                 val toPeer = serverConn.observedPeerID ?: connectionTracker.getObservedPeerForAddress(address)
@@ -489,7 +517,7 @@ class BluetoothPacketBroadcaster(
             if (!isAnnounce && address in sentAddresses) {
                 return@forEach
             }
-            if (writeToDeviceConn(deviceConn, data)) {
+            if (writeToDeviceConn(deviceConn, packet, data)) {
                 accepted = true
                 val toPeer = deviceConn.observedPeerID ?: connectionTracker.getObservedPeerForAddress(address)
                 logPacketRelay(typeName, senderPeerID, senderNick, incomingPeer, incomingAddr, toPeer, address, packet.ttl, packet.version, routeInfo)
@@ -499,10 +527,34 @@ class BluetoothPacketBroadcaster(
     }
 
     /**
+     * Resolve the wire frames to transmit on [deviceConn], fragmenting any non-`FRAGMENT`
+     * packet whose BLE-encoded frame (including PKCS#7 padding) exceeds [deviceConn]'s
+     * negotiated ATT payload limit.
+     */
+    private fun framesForLink(
+        deviceConn: BluetoothConnectionTracker.DeviceConnection,
+        packet: BitchatPacket,
+        data: ByteArray
+    ): List<ByteArray>? {
+        val maxPayload = deviceConn.maxAttPayloadBytes
+        if (data.size <= maxPayload) return listOf(data)
+        val manager = fragmentManager ?: return listOf(data)
+        val fragments = manager.createFragmentsForLinkPayload(packet, data, maxPayload)
+        if (fragments == null) {
+            Log.w(
+                TAG,
+                "Dropping ${data.size}-byte packet (type=${packet.type}) exceeding link ATT limit $maxPayload on ${deviceConn.device.address}"
+            )
+        }
+        return fragments
+    }
+
+    /**
      * Send data to a single subscribed server link (server->client)
      */
     private fun notifyDeviceConn(
         deviceConn: BluetoothConnectionTracker.DeviceConnection,
+        packet: BitchatPacket,
         data: ByteArray,
         gattServer: BluetoothGattServer?,
         characteristic: BluetoothGattCharacteristic?
@@ -510,25 +562,30 @@ class BluetoothPacketBroadcaster(
         val server = gattServer ?: return false
         val char = characteristic ?: return false
         if (deviceConn.isClient || !deviceConn.isSubscribed) return false
-        return enqueueSend(
-            SendKey(deviceConn.device.address, deviceConn.linkID, SendDirection.SERVER_NOTIFICATION),
-            PendingSend(data, deviceConn.device, gattServer = server, characteristic = char)
-        )
+        val frames = framesForLink(deviceConn, packet, data) ?: return false
+        val key = SendKey(deviceConn.device.address, deviceConn.linkID, SendDirection.SERVER_NOTIFICATION)
+        val requests = frames.map { frame ->
+            PendingSend(frame, deviceConn.device, gattServer = server, characteristic = char)
+        }
+        return enqueueSends(key, requests)
     }
 
     /**
      * Send data to a single device (client->server)
      */
     private fun writeToDeviceConn(
-        deviceConn: BluetoothConnectionTracker.DeviceConnection, 
+        deviceConn: BluetoothConnectionTracker.DeviceConnection,
+        packet: BitchatPacket,
         data: ByteArray
     ): Boolean {
         val gatt = deviceConn.gatt ?: return false
         val char = deviceConn.characteristic ?: return false
-        return enqueueSend(
-            SendKey(deviceConn.device.address, deviceConn.linkID, SendDirection.CLIENT_WRITE),
-            PendingSend(data, deviceConn.device, gatt = gatt, characteristic = char)
-        )
+        val frames = framesForLink(deviceConn, packet, data) ?: return false
+        val key = SendKey(deviceConn.device.address, deviceConn.linkID, SendDirection.CLIENT_WRITE)
+        val requests = frames.map { frame ->
+            PendingSend(frame, deviceConn.device, gatt = gatt, characteristic = char)
+        }
+        return enqueueSends(key, requests)
     }
 
     /**
@@ -536,18 +593,22 @@ class BluetoothPacketBroadcaster(
      * readiness-driven iOS transport and prevents later voice frames from overwriting an operation
      * that the controller has not completed yet.
      */
-    private fun enqueueSend(key: SendKey, request: PendingSend): Boolean {
+    private fun enqueueSends(key: SendKey, requests: List<PendingSend>): Boolean {
+        if (requests.isEmpty()) return false
+        val totalBytes = requests.sumOf { it.data.size }
         val startNow = synchronized(sendLock) {
             val state = sendStates.getOrPut(key, ::LinkSendState)
             if (
-                state.pending.size >= MAX_PENDING_SENDS_PER_LINK ||
-                state.pendingBytes + request.data.size > MAX_PENDING_BYTES_PER_LINK
+                state.pending.size + requests.size > MAX_PENDING_SENDS_PER_LINK ||
+                state.pendingBytes + totalBytes > MAX_PENDING_BYTES_PER_LINK
             ) {
-                Log.w(TAG, "BLE send queue full for ${key.direction}; rejecting ${request.data.size} bytes")
+                Log.w(TAG, "BLE send queue full for ${key.direction}; rejecting ${requests.size} frames ($totalBytes bytes)")
                 return false
             }
-            state.pending.addLast(request)
-            state.pendingBytes += request.data.size
+            for (request in requests) {
+                state.pending.addLast(request)
+            }
+            state.pendingBytes += totalBytes
             if (!state.inFlight && !state.retryScheduled) {
                 state.inFlight = true
                 true

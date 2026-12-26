@@ -28,10 +28,11 @@ class FragmentingPacketSender(
     fun send(
         routed: RoutedPacket,
         description: String,
+        maxLinkPayloadBytes: Int? = null,
         sendSingle: (RoutedPacket) -> Boolean
     ): Boolean {
         val transferId = transferIdFor(routed)
-        val packets = packetsForTransport(routed)
+        val packets = packetsForTransport(routed, maxLinkPayloadBytes)
         if (packets == null) {
             if (transferId != null) {
                 TransferProgressManager.fail(transferId)
@@ -118,7 +119,10 @@ class FragmentingPacketSender(
         return true
     }
 
-    private fun packetsForTransport(routed: RoutedPacket): List<BitchatPacket>? {
+    private fun packetsForTransport(
+        routed: RoutedPacket,
+        maxLinkPayloadBytes: Int?
+    ): List<BitchatPacket>? {
         routed.preparedPackets?.let { prepared ->
             if (prepared.isEmpty() ||
                 prepared.size > com.bitchat.android.util.AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS) {
@@ -135,12 +139,14 @@ class FragmentingPacketSender(
 
         val manager = fragmentManager ?: return listOf(packet)
         return try {
-            // Bound outbound fragmentation by the receiver's count and per-type frame caps
-            // so undeliverable transfers fail immediately rather than burning airtime.
+            // Bound outbound fragmentation by the receiver's count, per-type frame caps, and
+            // negotiated link ATT payload limit so undeliverable transfers fail immediately
+            // rather than burning airtime or overflowing lower-MTU BLE links.
             val fragments = manager.createFragments(
                 packet = packet,
                 maxFragments = com.bitchat.android.util.AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS,
-                maxFrameBytes = PacketPayloadLimits.maxFrameBytes(packet.type)
+                maxFrameBytes = PacketPayloadLimits.maxFrameBytes(packet.type),
+                maxLinkPayloadBytes = maxLinkPayloadBytes
             )
             if (fragments.isEmpty()) {
                 Log.e(logTag, "Fragment manager returned no packets for packet type ${packet.type}")

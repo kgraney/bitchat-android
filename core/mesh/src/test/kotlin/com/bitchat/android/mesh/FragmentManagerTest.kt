@@ -803,4 +803,37 @@ class FragmentManagerTest {
         assertNull(fragmentManager.handleFragment(f1))
         assertEquals(0L, fragmentManager.globalBufferedBytesForTesting())
     }
+
+    @Test
+    fun `createFragments honors low maxLinkPayloadBytes and reassembles cleanly`() {
+        val payload = ByteArray(900)
+        Random(42).nextBytes(payload)
+        val original = BitchatPacket(
+            version = 1u,
+            type = MessageType.MESSAGE.value,
+            senderID = hexStringToByteArray(senderID),
+            recipientID = hexStringToByteArray(recipientID),
+            timestamp = 1_700_000_000_000uL,
+            payload = payload,
+            ttl = 7u
+        )
+
+        val maxLinkPayload = 182 // ATT MTU 185
+        val fragments = fragmentManager.createFragments(
+            packet = original,
+            maxFragments = 256,
+            maxFrameBytes = 10_000,
+            maxLinkPayloadBytes = maxLinkPayload
+        )
+        assertTrue("Expected multiple fragments for 900B payload under 182B link limit", fragments.size > 4)
+
+        var reassembled: BitchatPacket? = null
+        for (fragment in fragments) {
+            val encoded = fragment.toBinaryData(padding = false)!!
+            assertTrue("Fragment size ${encoded.size} exceeded $maxLinkPayload", encoded.size <= maxLinkPayload)
+            reassembled = fragmentManager.handleFragment(fragment) ?: reassembled
+        }
+        assertNotNull(reassembled)
+        assertArrayEquals(original.payload, reassembled!!.payload)
+    }
 }

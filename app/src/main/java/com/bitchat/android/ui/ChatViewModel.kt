@@ -414,6 +414,19 @@ class ChatViewModel @Inject constructor(
     fun prepareGroupLiveVoice(conversationID: String) =
         groupChatSession.prepareLiveVoice(conversationID)
 
+    /** Opens the Noise session that live voice to a direct peer needs, if connected. */
+    fun prepareDirectLiveVoice(peerIDOrConversationID: String) {
+        prepareDirectLiveVoiceSession(peerIDOrConversationID, meshAccess.unified)
+    }
+
+    /**
+     * Resolves the current 16-hex mesh peer ID for a direct walkie-talkie target so incoming
+     * live bursts match even when the sheet opened from a `contact_<fp>` conversation ID.
+     */
+    fun resolveDirectLiveVoicePeerID(peerID: String, fallbackMeshPeerID: String): String =
+        PrivateMediaRecipientResolver.resolve(peerID, meshAccess.unified)?.meshPeerID
+            ?: fallbackMeshPeerID
+
     private fun liveVoiceTarget(toPeerIDOrNull: String?, channelOrNull: String?): LiveVoiceTarget? {
         val context = getApplication<Application>().applicationContext
         if (!LiveVoicePreferences.isEnabled(context)) return null
@@ -795,4 +808,25 @@ class ChatViewModel @Inject constructor(
     fun panicClearAllData() {
         panicClear.launch()
     }
+}
+
+/**
+ * Initiates a Noise handshake for a direct walkie-talkie target when the peer is currently
+ * connected on the mesh and does not already have an established or in-flight session.
+ */
+internal fun prepareDirectLiveVoiceSession(
+    peerIDOrConversationID: String,
+    mesh: com.bitchat.android.mesh.MeshService
+): Boolean {
+    val meshPeerID = PrivateMediaRecipientResolver.resolve(peerIDOrConversationID, mesh)?.meshPeerID
+        ?: return false
+    if (mesh.getPeerInfo(meshPeerID)?.isConnected != true) return false
+    if (mesh.hasEstablishedSession(meshPeerID)) return false
+    if (mesh.getSessionState(meshPeerID) is com.bitchat.android.noise.NoiseSession.NoiseSessionState.Handshaking) {
+        return false
+    }
+    return runCatching {
+        mesh.initiateNoiseHandshake(meshPeerID)
+        true
+    }.getOrDefault(false)
 }

@@ -831,31 +831,38 @@ class MeshCore(
     private fun dispatchVoiceFrame(request: VoiceFrameRequest) {
         try {
             val recipientPeerID = request.recipientPeerID
-            val packet = if (recipientPeerID == null) {
-                BitchatPacket(
-                    version = 1u,
-                    type = MessageType.VOICE_FRAME.value,
-                    senderID = MeshPacketUtils.hexStringToByteArray(myPeerID),
-                    recipientID = SpecialRecipients.BROADCAST,
-                    timestamp = System.currentTimeMillis().toULong(),
-                    payload = request.payload,
-                    ttl = maxTtl
+            val outgoingPacket = if (recipientPeerID == null) {
+                signPacketBeforeBroadcast(
+                    BitchatPacket(
+                        version = 1u,
+                        type = MessageType.VOICE_FRAME.value,
+                        senderID = MeshPacketUtils.hexStringToByteArray(myPeerID),
+                        recipientID = SpecialRecipients.BROADCAST,
+                        timestamp = System.currentTimeMillis().toULong(),
+                        payload = request.payload,
+                        ttl = maxTtl
+                    )
                 )
             } else {
                 if (!encryptionService.hasEstablishedSession(recipientPeerID)) return
                 val plaintext = NoisePayload(NoisePayloadType.VOICE_FRAME, request.payload).encode()
                 val ciphertext = encryptionService.encrypt(plaintext, recipientPeerID)
-                BitchatPacket(
-                    version = 1u,
-                    type = MessageType.NOISE_ENCRYPTED.value,
-                    senderID = MeshPacketUtils.hexStringToByteArray(myPeerID),
-                    recipientID = MeshPacketUtils.hexStringToByteArray(recipientPeerID),
-                    timestamp = System.currentTimeMillis().toULong(),
-                    payload = ciphertext,
-                    ttl = maxTtl
+                // NOISE_ENCRYPTED frames are already authenticated by the Noise AEAD tag;
+                // omit the redundant 64-byte outer Ed25519 signature (matching iOS) so live
+                // voice bursts stay in the 256-byte BLE padding bucket instead of 512 bytes.
+                applyRouteIfAvailable(
+                    BitchatPacket(
+                        version = 1u,
+                        type = MessageType.NOISE_ENCRYPTED.value,
+                        senderID = MeshPacketUtils.hexStringToByteArray(myPeerID),
+                        recipientID = MeshPacketUtils.hexStringToByteArray(recipientPeerID),
+                        timestamp = System.currentTimeMillis().toULong(),
+                        payload = ciphertext,
+                        ttl = maxTtl
+                    )
                 )
             }
-            dispatchGlobal(RoutedPacket(signPacketBeforeBroadcast(packet)))
+            dispatchGlobal(RoutedPacket(outgoingPacket))
         } catch (e: Exception) {
             Log.w("MeshCore", "Live voice frame send failed: ${e.message}")
         }
