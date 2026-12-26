@@ -601,13 +601,13 @@ class NostrDirectMessageHandlerTest {
         waitForMessage(state, "nostr-dm-1")
 
         handler.onGiftWrap(
-            privateMessageGiftWrap(
+            NostrProtocol.createPrivateMessage(
                 content = "plain nip17 hello",
-                sender = NostrIdentity.generate(),
-                recipient = recipient,
-                rumorCreatedAt = now - 30,
-                giftWrapCreatedAt = now - 5
-            ),
+                recipientPubkey = recipient.publicKeyHex,
+                senderIdentity = NostrIdentity.generate(),
+                format = NostrProtocol.EnvelopeFormat.NIP44_V2,
+                rumorCreatedAt = now - 30
+            ).single(),
             "",
             recipient
         )

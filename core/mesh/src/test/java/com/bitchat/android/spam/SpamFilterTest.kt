@@ -384,8 +384,12 @@ class SpamFilterTest {
         send(text, sender = "alice")
         advanceSeconds(60)
         send(text, sender = "alice")
+        // Alice counts as one distinct sender even after repeating herself, so with default
+        // crossUserAllowedRepeats = 2 both bob (1 other sender) and carol (2 other senders)
+        // pass, and only dave (3 distinct other senders) hits the cross-user cap.
         assertEquals(SpamVerdict.ALLOWED, send(text, sender = "bob"))
-        assertEquals(SpamVerdict.REPEATED_ACROSS_USERS, send(text, sender = "carol"))
+        assertEquals(SpamVerdict.ALLOWED, send(text, sender = "carol"))
+        assertEquals(SpamVerdict.REPEATED_ACROSS_USERS, send(text, sender = "dave"))
     }
 
     @Test
