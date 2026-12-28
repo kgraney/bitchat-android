@@ -3,6 +3,11 @@ package com.bitchat.android.ui.notices
 import com.bitchat.android.board.BoardPost
 import com.bitchat.android.board.BoardStore
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.BoardNoticeCandidateFfi
+import com.bitchat.core.boardNoticeId
+import com.bitchat.core.boardNoticeSummary
+import com.bitchat.core.boardOrganizeMeshNotices
+import com.bitchat.core.boardPostIsLiveOnMeshBoard
 
 /** A notice from the mesh board, ready to be shown. */
 data class Notice(
@@ -16,14 +21,10 @@ data class Notice(
     val id: String = noticeID(post)
 
     /** On one line, for where there is no room for more. */
-    val summary: String get() = post.content.replace(WHITESPACE, " ")
+    val summary: String get() = boardNoticeSummary(post.content)
 
     val createdAtSeconds: Long get() = post.createdAtMs.toLong() / 1000
     val expiresAtSeconds: Long get() = post.expiresAtMs.toLong() / 1000
-
-    private companion object {
-        val WHITESPACE = Regex("\\s+")
-    }
 }
 
 /** The notices to show: urgent ones first, then the newest. */
@@ -39,7 +40,7 @@ data class NoticesState(val notices: List<Notice> = emptyList()) {
 
 /** Includes the author: post IDs are not secret, and anyone else could use the same one. */
 internal fun noticeID(post: BoardPost): String =
-    post.postID.toHexString() + post.authorSigningKey.toHexString()
+    boardNoticeId(post.postID, post.authorSigningKey)
 
 /** What is on the mesh board at [nowMs] for this person. Leaves out what they hid or blocked. */
 internal fun organizeNotices(
@@ -49,27 +50,40 @@ internal fun organizeNotices(
     isOwn: (BoardPost) -> Boolean,
     fingerprintOf: (BoardPost) -> String?,
     isBlocked: (fingerprint: String) -> Boolean
-): NoticesState = NoticesState(
-    posts.asSequence()
-        .filter { it.isLiveOnMeshBoard(nowMs) }
-        .map { post ->
-            val id = noticeID(post)
-            val own = isOwn(post)
+): NoticesState {
+    val candidates = posts.mapIndexed { index, post ->
+        val own = isOwn(post)
+        val fp = if (own) null else fingerprintOf(post)
+        BoardNoticeCandidateFfi(
+            index = index.toUInt(),
+            postIdHex = post.postID.toHexString(),
+            authorSigningKeyHex = post.authorSigningKey.toHexString(),
+            isOnMeshBoard = post.isOnMeshBoard,
+            isUrgent = post.isUrgent,
+            createdAtMs = post.createdAtMs,
+            expiresAtMs = post.expiresAtMs,
+            isOwn = own,
+            authorFingerprint = fp,
+            isBlocked = fp != null && isBlocked(fp)
+        )
+    }
+    val organized = boardOrganizeMeshNotices(
+        candidates = candidates,
+        nowMs = nowMs.coerceAtLeast(0L).toULong(),
+        seenIds = memory.seen.keys.toList(),
+        hiddenIds = memory.hidden.keys.toList()
+    )
+    return NoticesState(
+        organized.notices.map { item ->
             Notice(
-                post = post,
-                isOwn = own,
-                isNew = !own && id !in memory.seen,
-                authorFingerprint = if (own) null else fingerprintOf(post)
+                post = posts[item.index.toInt()],
+                isOwn = item.isOwn,
+                isNew = item.isNew,
+                authorFingerprint = item.authorFingerprint
             )
         }
-        .filterNot { it.id in memory.hidden || it.authorFingerprint?.let(isBlocked) == true }
-        .sortedWith(
-            compareByDescending<Notice> { it.post.isUrgent }
-                .thenByDescending { it.post.createdAtMs }
-                .thenBy { it.id }
-        )
-        .toList()
-)
+    )
+}
 
 internal fun BoardPost.isLiveOnMeshBoard(nowMs: Long): Boolean =
-    isOnMeshBoard && expiresAtMs.toLong() > nowMs
+    boardPostIsLiveOnMeshBoard(geohash, expiresAtMs, nowMs.coerceAtLeast(0L).toULong())

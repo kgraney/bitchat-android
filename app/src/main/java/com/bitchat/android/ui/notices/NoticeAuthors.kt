@@ -4,11 +4,15 @@ import com.bitchat.android.board.BoardPost
 import com.bitchat.android.mesh.MeshService
 import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.BoardAuthorBindingFfi
+import com.bitchat.core.boardResolveNoticeAuthors
 
 /**
  * Finds out who wrote a notice. A notice carries only its author's signing key, but people are known,
  * and blocked, by the fingerprint of their Noise key. Someone's announcement links the two while they
  * are in range; [NoticeMemory] keeps that link for when they are gone.
+ *
+ * Resolution and session-proven key precedence are delegated to `bitchat-core`.
  */
 internal class NoticeAuthors(
     private val mesh: () -> MeshService,
@@ -18,29 +22,44 @@ internal class NoticeAuthors(
 ) {
     /** Fingerprints by signing key, in hex, for each author of [posts] who is known. */
     fun find(posts: List<BoardPost>, blocked: Set<String>): Map<String, String> {
-        val wanted = posts.mapTo(HashSet()) { it.authorSigningKey.toHexString() }
-        val proven = HashMap<String, String?>()
-        fun provenKey(fingerprint: String) =
-            proven.getOrPut(fingerprint) { provenSigningKey(fingerprint)?.toHexString() }
-
-        val found = LinkedHashMap<String, String>()
-        fun add(signingKey: String?, fingerprint: String) {
-            if (signingKey == null || signingKey !in wanted) return
-            // An announcement can claim someone else's Noise key. Proof beats it, so that a forged one
-            // does not get the wrong person blocked.
-            val provenKey = provenKey(fingerprint)
-            if (provenKey == null || provenKey == signingKey) found[signingKey] = fingerprint
+        val wantedKeys = posts.map { it.authorSigningKey.toHexString() }
+        val remembered = memory.contents.value.authors.map { (key, fp) ->
+            BoardAuthorBindingFfi(signingKeyHex = key, fingerprint = fp)
         }
-
-        memory.contents.value.authors.forEach { (key, fingerprint) -> add(key, fingerprint) }
-        val mesh = mesh()
-        mesh.getPeerNicknames().keys.forEach { peerID ->
-            val peer = mesh.getPeerInfo(peerID)?.takeIf { it.hasVerifiedAnnouncement } ?: return@forEach
-            // Not getPeerFingerprint, which only knows people after an encrypted session with them.
-            val noiseKey = peer.noisePublicKey ?: return@forEach
-            add(peer.signingPublicKey?.toHexString(), ContactIdentityResolver.fingerprintHex(noiseKey))
+        val meshService = mesh()
+        val verifiedPeers = buildList {
+            meshService.getPeerNicknames().keys.forEach { peerID ->
+                val peer = meshService.getPeerInfo(peerID)
+                    ?.takeIf { it.hasVerifiedAnnouncement } ?: return@forEach
+                val noiseKey = peer.noisePublicKey ?: return@forEach
+                val signingKey = peer.signingPublicKey ?: return@forEach
+                add(
+                    BoardAuthorBindingFfi(
+                        signingKeyHex = signingKey.toHexString(),
+                        fingerprint = ContactIdentityResolver.fingerprintHex(noiseKey)
+                    )
+                )
+            }
         }
-        blocked.forEach { add(provenKey(it), it) }
+        val fingerprintsToCheck = linkedSetOf<String>().apply {
+            remembered.forEach { add(it.fingerprint) }
+            verifiedPeers.forEach { add(it.fingerprint) }
+            addAll(blocked)
+        }
+        val proven = fingerprintsToCheck.mapNotNull { fp ->
+            provenSigningKey(fp)?.let { key ->
+                BoardAuthorBindingFfi(signingKeyHex = key.toHexString(), fingerprint = fp)
+            }
+        }
+        val resolved = boardResolveNoticeAuthors(
+            wantedSigningKeys = wantedKeys,
+            rememberedAuthors = remembered,
+            verifiedMeshPeers = verifiedPeers,
+            provenBindings = proven,
+            blockedFingerprints = blocked.toList()
+        )
+        val found = LinkedHashMap<String, String>(resolved.size)
+        resolved.forEach { found[it.signingKeyHex] = it.fingerprint }
         memory.rememberAuthors(found)
         return found
     }

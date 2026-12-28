@@ -1,9 +1,14 @@
 package com.bitchat.android.ui.notices
 
-import android.util.Log
 import com.bitchat.android.identity.SecureIdentityStateManager
-import com.google.gson.Gson
-import com.google.gson.JsonParseException
+import com.bitchat.core.BoardAuthorBindingFfi
+import com.bitchat.core.BoardNoticeExpiryFfi
+import com.bitchat.core.BoardNoticeMemoryContentsFfi
+import com.bitchat.core.BoardNoticeMemoryUpdateFfi
+import com.bitchat.core.boardNoticeMemoryDecodeJson
+import com.bitchat.core.boardNoticeMemoryHide
+import com.bitchat.core.boardNoticeMemoryMarkSeen
+import com.bitchat.core.boardNoticeMemoryRememberAuthors
 import dagger.hilt.android.scopes.ActivityRetainedScoped
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,6 +18,8 @@ import javax.inject.Inject
 /**
  * What this phone remembers about notices: which were seen or hidden, and who wrote them. Kept in
  * the encrypted store and erased with it by a panic wipe. Writes to disk, so not for the main thread.
+ *
+ * JSON coding, expiry pruning, author LRU capping, and no-op detection are delegated to `bitchat-core`.
  */
 @ActivityRetainedScoped
 class NoticeMemory internal constructor(
@@ -38,54 +45,57 @@ class NoticeMemory internal constructor(
     private val _contents by lazy { MutableStateFlow(read()) }
     val contents: StateFlow<Contents> get() = _contents.asStateFlow()
 
-    fun markSeen(notices: Collection<Notice>) = update { it.copy(seen = it.seen + notices.expiries()) }
-
-    fun hide(notice: Notice) = update { it.copy(hidden = it.hidden + listOf(notice).expiries()) }
-
-    fun rememberAuthors(found: Map<String, String>) = update { contents ->
-        val authors = (contents.authors - found.keys) + found
-        // The order alone is no reason to write.
-        if (authors == contents.authors) contents
-        else contents.copy(authors = authors.entries.toList().takeLast(MAX_AUTHORS).associate { it.toPair() })
+    @Synchronized
+    fun markSeen(notices: Collection<Notice>) {
+        val entries = notices.map {
+            BoardNoticeExpiryFfi(id = it.id, expiresAtMs = it.post.expiresAtMs.toLong())
+        }
+        applyUpdate(boardNoticeMemoryMarkSeen(_contents.value.toCore(), entries, clockMs()))
     }
 
     @Synchronized
-    private fun update(change: (Contents) -> Contents) {
-        val old = _contents.value
-        val changed = change(old)
-        if (changed == old) return
-        val now = clockMs()
-        val new = changed.copy(
-            seen = changed.seen.filterValues { it > now },
-            hidden = changed.hidden.filterValues { it > now }
+    fun hide(notice: Notice) {
+        val entry = BoardNoticeExpiryFfi(
+            id = notice.id,
+            expiresAtMs = notice.post.expiresAtMs.toLong()
         )
-        save(gson.toJson(new))
-        _contents.value = new
+        applyUpdate(boardNoticeMemoryHide(_contents.value.toCore(), entry, clockMs()))
     }
 
-    private fun read(): Contents = try {
-        // Gson leaves out the defaults, so a field that is missing is null whatever its type says.
-        val saved = load()?.let { gson.fromJson(it, Saved::class.java) }
-        Contents(saved?.seen.orEmpty(), saved?.hidden.orEmpty(), saved?.authors.orEmpty())
-    } catch (_: JsonParseException) {
-        Log.w(TAG, "Unreadable, starting over")
-        Contents()
+    @Synchronized
+    fun rememberAuthors(found: Map<String, String>) {
+        val bindings = found.map { (key, fp) ->
+            BoardAuthorBindingFfi(signingKeyHex = key, fingerprint = fp)
+        }
+        applyUpdate(boardNoticeMemoryRememberAuthors(_contents.value.toCore(), bindings, clockMs()))
     }
 
-    private class Saved(
-        val seen: Map<String, Long>?,
-        val hidden: Map<String, Long>?,
-        val authors: Map<String, String>?
-    )
+    private fun applyUpdate(update: BoardNoticeMemoryUpdateFfi) {
+        if (!update.changed) return
+        update.encodedJson?.let(save)
+        _contents.value = update.contents.toAndroid()
+    }
+
+    private fun read(): Contents =
+        load()?.let { boardNoticeMemoryDecodeJson(it).toAndroid() } ?: Contents()
 
     private companion object {
-        const val TAG = "NoticeMemory"
         const val KEY = "mesh_notices_v1"
-        /** More than can have a notice at the same time. */
-        const val MAX_AUTHORS = 500
-        val gson = Gson()
 
-        fun Collection<Notice>.expiries(): Map<String, Long> =
-            associate { it.id to it.post.expiresAtMs.toLong() }
+        fun Contents.toCore(): BoardNoticeMemoryContentsFfi = BoardNoticeMemoryContentsFfi(
+            seen = seen.map { (id, exp) -> BoardNoticeExpiryFfi(id = id, expiresAtMs = exp) },
+            hidden = hidden.map { (id, exp) -> BoardNoticeExpiryFfi(id = id, expiresAtMs = exp) },
+            authors = authors.map { (k, fp) ->
+                BoardAuthorBindingFfi(signingKeyHex = k, fingerprint = fp)
+            }
+        )
+
+        fun BoardNoticeMemoryContentsFfi.toAndroid(): Contents = Contents(
+            seen = seen.associateTo(LinkedHashMap(seen.size)) { it.id to it.expiresAtMs },
+            hidden = hidden.associateTo(LinkedHashMap(hidden.size)) { it.id to it.expiresAtMs },
+            authors = authors.associateTo(LinkedHashMap(authors.size)) {
+                it.signingKeyHex to it.fingerprint
+            }
+        )
     }
 }

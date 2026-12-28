@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.bitchat.android.nostr.placefeed.PostExpiry
+import com.bitchat.core.boardNoticeDraftCanSend
 
 /**
  * The notice that is being written. Survives leaving the page. In memory only, and a panic wipe
@@ -16,7 +17,7 @@ internal class NoticeDraft {
     var lifetime by mutableStateOf(DEFAULT_LIFETIME)
     var isUrgent by mutableStateOf(false)
 
-    val canSend: Boolean get() = text.isNotBlank()
+    val canSend: Boolean get() = boardNoticeDraftCanSend(text)
 
     fun clear() {
         text = ""
