@@ -74,9 +74,6 @@ object PacketPayloadLimits {
     fun maxPayloadBytes(type: UByte): Int = when (MessageType.fromValue(type)) {
         MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED ->
             androidCompatDecodeLimits().maxMediaPayloadBytes.toInt()
-        // `bitchat-core` does not yet have a `VideoFrame` (0x2D) variant in `MessageType`,
-        // so map it to `VOICE_FRAME`'s 4 KiB control cap until core adds it.
-        MessageType.VIDEO_FRAME -> maxPayloadBytesForType(MessageType.VOICE_FRAME.value).toInt()
         else -> maxPayloadBytesForType(type).toInt()
     }
 
@@ -88,8 +85,5 @@ object PacketPayloadLimits {
      * ceiling (`MAX_FRAMED_FILE_BYTES + MAX_FRAME_OVERHEAD_BYTES = 1,182,156 B`)
      * so mesh reassembly stays bounded and interoperable with iOS.
      */
-    fun maxFrameBytes(type: UByte): Int = when (MessageType.fromValue(type)) {
-        MessageType.VIDEO_FRAME -> maxFrameBytesForType(MessageType.VOICE_FRAME.value).toInt()
-        else -> maxFrameBytesForType(type).toInt()
-    }
+    fun maxFrameBytes(type: UByte): Int = maxFrameBytesForType(type).toInt()
 }

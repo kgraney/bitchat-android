@@ -18,6 +18,7 @@ import com.bitchat.core.RelayPoolKeyFfi
 import com.bitchat.core.TorFailureWaveTracker
 import com.bitchat.core.TorWaveDecisionFfi
 import com.bitchat.core.nostrClosedShouldKeepSubscription
+import com.bitchat.core.nostrDefaultDmRelays
 import com.bitchat.core.nostrEffectiveReconnectDelayMs
 import com.bitchat.core.nostrFilterAllowedRelays
 import com.bitchat.core.nostrRelayPoolPipelineKey
@@ -80,23 +81,16 @@ class NostrRelayManager internal constructor(
 
     companion object {
         /**
-         * Relays that carry private messages, the same set as iOS `builtInRelays`.
+         * Relays that carry private messages, sourced from `bitchat-core` (`BUILT_IN_DM_RELAYS`),
+         * matching iOS `builtInRelays`.
          *
          * A relay belongs here only if it returns the NIP-59 gift wraps (kind 1059) it accepts,
          * without NIP-42 AUTH, and works over Tor. An `OK` alone is not enough: relay.damus.io
          * acknowledges gift wraps and then never serves them.
          *
          * Declared before [shared], whose `init` block reads it.
-         *
-         * TODO: Once `bitchat-core`'s `BUILT_IN_DM_RELAYS` (`nostrDefaultDmRelays()`) is updated
-         * to match upstream PR #1250, re-delegate this list to `nostrDefaultDmRelays()`.
          */
-        private val DEFAULT_RELAYS = listOf(
-            "wss://relay.primal.net",
-            "wss://relay.ditto.pub",
-            "wss://nostr.bitcoiner.social",
-            "wss://nostr.data.haus"
-        )
+        private val DEFAULT_RELAYS: List<String> = nostrDefaultDmRelays()
 
         @JvmStatic
         val shared = NostrRelayManager()

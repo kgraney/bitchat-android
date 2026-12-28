@@ -1,11 +1,15 @@
 package com.bitchat.android.groups
 
-import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.WalkiePttPayloadFfi
+import com.bitchat.core.groupWalkiePttDecode
+import com.bitchat.core.groupWalkiePttEncode
+import com.bitchat.core.groupWalkiePttFromBurstIdHex
 
 /**
  * Walkie PTT v1 metadata carried in field `0x0E` inside an encrypted group message, 16 bytes on
- * the wire (`version(u8=1) || flags(u8) || burstID(8) || sequence(u16 BE) || durationMs(u32 BE)`).
+ * the wire (`version(u8=1) || flags(u8) || burstID(8) || sequence(u16 BE) || durationMs(u32 BE)`),
+ * encoded and decoded via shared Rust `bitchat-core`.
  *
  * Only the author's Walkie PTT signature (field `0x0F`) makes this metadata count.
  */
@@ -37,17 +41,14 @@ data class WalkiePttPayload(
 
     val isFinal: Boolean get() = (flags and FLAG_IS_FINAL) != 0
 
-    fun encode(): ByteArray = ByteArray(WIRE_SIZE).apply {
-        this[0] = VERSION.toByte()
-        this[1] = flags.toByte()
-        burstID.copyInto(this, destinationOffset = 2)
-        this[10] = (sequence ushr 8).toByte()
-        this[11] = sequence.toByte()
-        this[12] = (durationMs ushr 24).toByte()
-        this[13] = (durationMs ushr 16).toByte()
-        this[14] = (durationMs ushr 8).toByte()
-        this[15] = durationMs.toByte()
-    }
+    internal fun toCore(): WalkiePttPayloadFfi = WalkiePttPayloadFfi(
+        burstId = burstID,
+        flags = flags.toUByte(),
+        sequence = sequence.toUShort(),
+        durationMs = durationMs.toUInt()
+    )
+
+    fun encode(): ByteArray = requireNotNull(groupWalkiePttEncode(toCore()))
 
     override fun equals(other: Any?): Boolean =
         this === other ||
@@ -76,26 +77,16 @@ data class WalkiePttPayload(
         private const val MAX_UINT16 = 0xFFFF
         private const val MAX_UINT32 = 0xFFFF_FFFFL
 
+        internal fun fromCore(core: WalkiePttPayloadFfi): WalkiePttPayload = WalkiePttPayload(
+            burstID = core.burstId,
+            flags = core.flags.toInt(),
+            sequence = core.sequence.toInt(),
+            durationMs = core.durationMs.toLong()
+        )
+
         /** Null unless [data] is a valid 16-byte Walkie PTT v1 payload with no reserved flags. */
-        fun decode(data: ByteArray): WalkiePttPayload? {
-            if (data.size != WIRE_SIZE) return null
-            val version = data[0].toInt() and 0xFF
-            if (version != VERSION) return null
-            val flags = data[1].toInt() and 0xFF
-            if ((flags and VALID_FLAGS_MASK.inv()) != 0) return null
-            val burstID = data.copyOfRange(2, 2 + BURST_ID_LENGTH)
-            val sequence = ((data[10].toInt() and 0xFF) shl 8) or (data[11].toInt() and 0xFF)
-            val durationMs = ((data[12].toLong() and 0xFFL) shl 24) or
-                ((data[13].toLong() and 0xFFL) shl 16) or
-                ((data[14].toLong() and 0xFFL) shl 8) or
-                (data[15].toLong() and 0xFFL)
-            return WalkiePttPayload(
-                burstID = burstID,
-                flags = flags,
-                sequence = sequence,
-                durationMs = durationMs
-            )
-        }
+        fun decode(data: ByteArray): WalkiePttPayload? =
+            groupWalkiePttDecode(data)?.let(::fromCore)
 
         /** Builds a payload from a 16-hex-character burst ID, clamping [durationMs] to u32 range. */
         fun fromBurstIdHex(
@@ -104,18 +95,13 @@ data class WalkiePttPayload(
             flags: Int = FLAG_AUTOPLAY_PTT or FLAG_IS_FINAL,
             sequence: Int = 0
         ): WalkiePttPayload? {
-            if (burstIdHex.length != BURST_ID_LENGTH * 2) return null
-            if (!burstIdHex.all { it.digitToIntOrNull(16) != null }) return null
-            if ((flags and VALID_FLAGS_MASK.inv()) != 0) return null
-            if (sequence !in 0..MAX_UINT16) return null
-            val burstID = burstIdHex.dataFromHexString()?.takeIf { it.size == BURST_ID_LENGTH }
-                ?: return null
-            return WalkiePttPayload(
-                burstID = burstID,
-                flags = flags,
-                sequence = sequence,
-                durationMs = durationMs.coerceIn(0L, MAX_UINT32)
-            )
+            if (flags !in 0..0xFF || sequence !in 0..MAX_UINT16) return null
+            return groupWalkiePttFromBurstIdHex(
+                burstIdHex = burstIdHex,
+                durationMs = durationMs,
+                flags = flags.toUByte(),
+                sequence = sequence.toUShort()
+            )?.let(::fromCore)
         }
     }
 }

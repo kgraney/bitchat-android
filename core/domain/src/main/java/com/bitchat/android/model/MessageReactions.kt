@@ -34,24 +34,18 @@ data class ReactionTimeline(
 /** Converts a [BitchatMessage] into the shared Rust FFI timeline projection. */
 fun BitchatMessage.toCoreTimelineRef(): TimelineMessageRefFfi = TimelineMessageRefFfi(
     id = id,
-    // `bitchat-core` reserves exact lowercase `"system"` for app notices while comparing sender
-    // names case-insensitively in quote lookup (`canonical_nickname`). Capitalizing a real peer
-    // named `"system"` keeps app notices distinct from people who choose that nickname.
-    sender = when {
-        isAppNotice -> MessageReactionCodec.SYSTEM_SENDER
-        sender == MessageReactionCodec.SYSTEM_SENDER -> "System"
-        else -> sender
-    },
+    sender = sender,
     content = content,
     kind = when (type) {
         BitchatMessageType.Message -> InteractionMessageKindFfi.TEXT
         BitchatMessageType.Audio -> InteractionMessageKindFfi.AUDIO
         BitchatMessageType.Image -> InteractionMessageKindFfi.IMAGE
-        BitchatMessageType.File,
-        BitchatMessageType.Video -> InteractionMessageKindFfi.FILE
+        BitchatMessageType.Video -> InteractionMessageKindFfi.VIDEO
+        BitchatMessageType.File -> InteractionMessageKindFfi.FILE
     },
     timestampMs = timestamp.time.coerceAtLeast(0L).toULong(),
     isPrivate = isPrivate,
+    isAppNotice = isAppNotice,
     senderPeerId = senderPeerID,
     senderNostrPubkey = senderNostrPubkey,
     wireMessageId = wireMessageID,
@@ -94,8 +88,7 @@ object ReactionTargets {
      * and an own location-channel message that has not been published yet.
      */
     fun targetID(message: BitchatMessage): String? =
-        if (message.isAppNotice) null
-        else interactionReactionTargetId(message.toCoreTimelineRef())
+        interactionReactionTargetId(message.toCoreTimelineRef())
 
     /** Local echoes in location channels carry this instead of the per-geohash public key. */
     internal const val OWN_GEOHASH_SENDER_PREFIX = "geohash:"

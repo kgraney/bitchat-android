@@ -1,7 +1,7 @@
 package com.bitchat.android.sync
 
 import com.bitchat.android.protocol.MessageType
-import com.bitchat.core.protocolIsGossipSyncableType
+import com.bitchat.core.protocolIsSyncableFragmentOriginalType
 import com.bitchat.core.syncTypeFlagsContainsType
 import com.bitchat.core.syncTypeFlagsDecode
 import com.bitchat.core.syncTypeFlagsEncode
@@ -59,9 +59,9 @@ class SyncTypeFlags private constructor(val rawValue: Long) {
          * `BOARD_POST` are left out too: a sync of notices serves them whole.
          */
         fun isSyncableFragmentOriginalType(type: MessageType): Boolean =
-            type != MessageType.BOARD_POST && protocolIsGossipSyncableType(type.value)
+            protocolIsSyncableFragmentOriginalType(type.value)
 
         fun isSyncableFragmentOriginalType(rawType: UByte): Boolean =
-            MessageType.fromValue(rawType)?.let(::isSyncableFragmentOriginalType) ?: false
+            protocolIsSyncableFragmentOriginalType(rawType)
     }
 }

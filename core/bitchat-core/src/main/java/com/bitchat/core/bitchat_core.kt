@@ -749,6 +749,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_bitchat_core_checksum_func_cashu_extract_tokens(
     ): Int
+    external fun uniffi_bitchat_core_checksum_func_cashu_format_display_amount(
+    ): Int
     external fun uniffi_bitchat_core_checksum_func_cashu_wallet_uri(
     ): Int
     external fun uniffi_bitchat_core_checksum_func_cashu_web_redeem_uri(
@@ -952,6 +954,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_bitchat_core_checksum_func_sync_type_flags_public_messages(
     ): Int
     external fun uniffi_bitchat_core_checksum_func_unpad_pkcs7(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_func_board_post_timestamps_acceptable(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_func_board_tombstone_max_retain_ms(
     ): Int
     external fun uniffi_bitchat_core_checksum_func_board_wire_op_json(
     ): Int
@@ -1305,6 +1311,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_bitchat_core_checksum_func_group_verify_state(
     ): Int
+    external fun uniffi_bitchat_core_checksum_func_group_walkie_ptt_decode(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_func_group_walkie_ptt_encode(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_func_group_walkie_ptt_from_burst_id_hex(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_func_group_walkie_ptt_signing_content(
+    ): Int
     external fun uniffi_bitchat_core_checksum_func_identity_device_link_op_json(
     ): Int
     external fun uniffi_bitchat_core_checksum_func_identity_open_backup(
@@ -1583,6 +1597,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_bitchat_core_checksum_func_protocol_handshake_retry_backoff_ms(
     ): Int
+    external fun uniffi_bitchat_core_checksum_func_protocol_is_board_fragment(
+    ): Int
     external fun uniffi_bitchat_core_checksum_func_protocol_is_broadcast_packet(
     ): Int
     external fun uniffi_bitchat_core_checksum_func_protocol_is_file_transfer_self_echo(
@@ -1594,6 +1610,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_bitchat_core_checksum_func_protocol_is_geohash_command_context(
     ): Int
     external fun uniffi_bitchat_core_checksum_func_protocol_is_gossip_syncable_type(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_func_protocol_is_syncable_fragment_original_type(
     ): Int
     external fun uniffi_bitchat_core_checksum_func_protocol_is_timestamp_within_standard_skew(
     ): Int
@@ -2555,6 +2573,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_bitchat_core_checksum_method_gossipsyncengine_remove_public_messages_from(
     ): Int
+    external fun uniffi_bitchat_core_checksum_method_gossipsyncengine_replace_board_packets(
+    ): Int
     external fun uniffi_bitchat_core_checksum_method_gossipsyncengine_restore_archive_snapshot(
     ): Int
     external fun uniffi_bitchat_core_checksum_method_gossipsyncengine_try_consume_peer_response_quota(
@@ -2738,6 +2758,16 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_bitchat_core_checksum_method_spamfilter_set_enabled(
     ): Int
     external fun uniffi_bitchat_core_checksum_method_spamfilter_was_hidden(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_method_videostreamdedupcache_clear(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_method_videostreamdedupcache_is_duplicate(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_method_videostreamdedupcache_is_empty(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_method_videostreamdedupcache_len(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_method_videostreamdedupcache_mark_seen(
     ): Int
     external fun uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_admit_event(
     ): Int
@@ -3036,6 +3066,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_bitchat_core_checksum_constructor_spamfilter_new(
     ): Int
     external fun uniffi_bitchat_core_checksum_constructor_spamfilter_with_defaults(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_constructor_videostreamdedupcache_new(
+    ): Int
+    external fun uniffi_bitchat_core_checksum_constructor_videostreamdedupcache_with_defaults(
     ): Int
     external fun uniffi_bitchat_core_checksum_constructor_relayinboundadmissiongate_new(
     ): Int
@@ -4174,6 +4208,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_bitchat_core_fn_method_gossipsyncengine_remove_public_messages_from(`ptr`: Long,`peerId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
+    external fun uniffi_bitchat_core_fn_method_gossipsyncengine_replace_board_packets(`ptr`: Long,`packets`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_bitchat_core_fn_method_gossipsyncengine_restore_archive_snapshot(`ptr`: Long,`restoredMessages`: RustBuffer.ByValue,`restoredAnnouncements`: RustBuffer.ByValue,`seenCapacity`: Int,`monoNowMs`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_method_gossipsyncengine_try_consume_peer_response_quota(`ptr`: Long,`peerId`: RustBuffer.ByValue,`monoNowMs`: Long,uniffi_out_err: Pointer, 
@@ -4424,6 +4460,24 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_bitchat_core_fn_method_spamfilter_was_hidden(`ptr`: Long,`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
+    external fun uniffi_bitchat_core_fn_clone_videostreamdedupcache(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_bitchat_core_fn_free_videostreamdedupcache(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_bitchat_core_fn_constructor_videostreamdedupcache_new(`maxStreams`: Int,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_bitchat_core_fn_constructor_videostreamdedupcache_with_defaults(uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_bitchat_core_fn_method_videostreamdedupcache_clear(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_bitchat_core_fn_method_videostreamdedupcache_is_duplicate(`ptr`: Long,`streamKey`: RustBuffer.ByValue,`seq16`: Short,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_bitchat_core_fn_method_videostreamdedupcache_is_empty(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_bitchat_core_fn_method_videostreamdedupcache_len(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Int
+    external fun uniffi_bitchat_core_fn_method_videostreamdedupcache_mark_seen(`ptr`: Long,`streamKey`: RustBuffer.ByValue,`seq16`: Short,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_bitchat_core_fn_clone_relayinboundadmissiongate(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_bitchat_core_fn_free_relayinboundadmissiongate(`handle`: Long,uniffi_out_err: Pointer, 
@@ -4666,6 +4720,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_cashu_extract_tokens(`text`: RustBuffer.ByValue,`max`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_bitchat_core_fn_func_cashu_format_display_amount(`amount`: Long,`unit`: RustBuffer.ByValue,`minorUnits`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_cashu_wallet_uri(`token`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_cashu_web_redeem_uri(`token`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -4870,6 +4926,10 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_bitchat_core_fn_func_unpad_pkcs7(`data`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_bitchat_core_fn_func_board_post_timestamps_acceptable(`createdAtMs`: Long,`expiresAtMs`: Long,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_bitchat_core_fn_func_board_tombstone_max_retain_ms(`deletedAtMs`: Long,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): Long
     external fun uniffi_bitchat_core_fn_func_board_wire_op_json(`op`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_board_wire_urgent_flag(`data`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -5198,7 +5258,7 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_group_make_nostr_binding_with_ed25519_sig(`senderSigningKey`: RustBuffer.ByValue,`ed25519Signature`: RustBuffer.ByValue,`nostrPrivateKey`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_bitchat_core_fn_func_group_message_signing_preimages(`groupId`: RustBuffer.ByValue,`epoch`: Int,`messageId`: RustBuffer.ByValue,`senderNickname`: RustBuffer.ByValue,`timestampMs`: Long,`content`: RustBuffer.ByValue,`crew`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_bitchat_core_fn_func_group_message_signing_preimages(`groupId`: RustBuffer.ByValue,`epoch`: Int,`messageId`: RustBuffer.ByValue,`senderNickname`: RustBuffer.ByValue,`timestampMs`: Long,`content`: RustBuffer.ByValue,`crew`: RustBuffer.ByValue,`walkiePtt`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_group_nostr_binding_content(`senderSigningKey`: RustBuffer.ByValue,`nostrPubkey`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -5208,9 +5268,9 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_group_peer_id(`groupId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_bitchat_core_fn_func_group_seal_message(`content`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`senderNickname`: RustBuffer.ByValue,`ed25519Seed`: RustBuffer.ByValue,`senderNostrBinding`: RustBuffer.ByValue,`timestampMs`: Long,`groupId`: RustBuffer.ByValue,`epoch`: Int,`key`: RustBuffer.ByValue,`crew`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_bitchat_core_fn_func_group_seal_message(`content`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`senderNickname`: RustBuffer.ByValue,`ed25519Seed`: RustBuffer.ByValue,`senderNostrBinding`: RustBuffer.ByValue,`timestampMs`: Long,`groupId`: RustBuffer.ByValue,`epoch`: Int,`key`: RustBuffer.ByValue,`crew`: RustBuffer.ByValue,`walkiePtt`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_bitchat_core_fn_func_group_seal_message_with_signatures(`content`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`senderNickname`: RustBuffer.ByValue,`senderSigningKey`: RustBuffer.ByValue,`senderNostrBinding`: RustBuffer.ByValue,`timestampMs`: Long,`groupId`: RustBuffer.ByValue,`epoch`: Int,`key`: RustBuffer.ByValue,`crew`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`signatureV2`: RustBuffer.ByValue,`legacySignatureV1`: RustBuffer.ByValue,`telemetrySignature`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_bitchat_core_fn_func_group_seal_message_with_signatures(`content`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`senderNickname`: RustBuffer.ByValue,`senderSigningKey`: RustBuffer.ByValue,`senderNostrBinding`: RustBuffer.ByValue,`timestampMs`: Long,`groupId`: RustBuffer.ByValue,`epoch`: Int,`key`: RustBuffer.ByValue,`crew`: RustBuffer.ByValue,`walkiePtt`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`signatureV2`: RustBuffer.ByValue,`legacySignatureV1`: RustBuffer.ByValue,`telemetrySignature`: RustBuffer.ByValue,`walkiePttSignature`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_group_should_include_nostr_binding(`crew`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
@@ -5222,6 +5282,14 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_bitchat_core_fn_func_group_verify_state(`state`: RustBuffer.ByValue,`existing`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
+    external fun uniffi_bitchat_core_fn_func_group_walkie_ptt_decode(`data`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_bitchat_core_fn_func_group_walkie_ptt_encode(`payload`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_bitchat_core_fn_func_group_walkie_ptt_from_burst_id_hex(`burstIdHex`: RustBuffer.ByValue,`durationMs`: Long,`flags`: Byte,`sequence`: Short,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_bitchat_core_fn_func_group_walkie_ptt_signing_content(`groupId`: RustBuffer.ByValue,`epoch`: Int,`messageId`: RustBuffer.ByValue,`timestampMs`: Long,`pttBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_identity_device_link_op_json(`op`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_bitchat_core_fn_func_identity_open_backup(`encoded`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -5500,6 +5568,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_bitchat_core_fn_func_protocol_handshake_retry_backoff_ms(`attemptIndex`: Int,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_bitchat_core_fn_func_protocol_is_board_fragment(`packet`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_bitchat_core_fn_func_protocol_is_broadcast_packet(`packet`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_bitchat_core_fn_func_protocol_is_file_transfer_self_echo(`senderId`: RustBuffer.ByValue,`localPeerId`: RustBuffer.ByValue,`isRsr`: Byte,`ttl`: Byte,uniffi_out_err: Pointer, 
@@ -5511,6 +5581,8 @@ internal object UniffiLib {
     external fun uniffi_bitchat_core_fn_func_protocol_is_geohash_command_context(`isLocationChannel`: Byte,`selectedPrivatePeer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_bitchat_core_fn_func_protocol_is_gossip_syncable_type(`packetType`: Byte,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_bitchat_core_fn_func_protocol_is_syncable_fragment_original_type(`packetType`: Byte,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_bitchat_core_fn_func_protocol_is_timestamp_within_standard_skew(`packetTimestampMs`: Long,`nowMs`: Long,uniffi_out_err: Pointer, 
     ): Byte
@@ -5795,6 +5867,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_cashu_extract_tokens() and 0xFFFF) != 44567) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_func_cashu_format_display_amount() and 0xFFFF) != 36893) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_cashu_wallet_uri() and 0xFFFF) != 52) {
@@ -6103,7 +6178,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bitchat_core_checksum_func_unpad_pkcs7() and 0xFFFF) != 40345) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_bitchat_core_checksum_func_board_wire_op_json() and 0xFFFF) != 65186) {
+    if ((lib.uniffi_bitchat_core_checksum_func_board_post_timestamps_acceptable() and 0xFFFF) != 33059) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_func_board_tombstone_max_retain_ms() and 0xFFFF) != 48697) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_func_board_wire_op_json() and 0xFFFF) != 50310) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_board_wire_urgent_flag() and 0xFFFF) != 47131) {
@@ -6595,7 +6676,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bitchat_core_checksum_func_group_make_nostr_binding_with_ed25519_sig() and 0xFFFF) != 40851) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_bitchat_core_checksum_func_group_message_signing_preimages() and 0xFFFF) != 40417) {
+    if ((lib.uniffi_bitchat_core_checksum_func_group_message_signing_preimages() and 0xFFFF) != 5074) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_group_nostr_binding_content() and 0xFFFF) != 47075) {
@@ -6610,10 +6691,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bitchat_core_checksum_func_group_peer_id() and 0xFFFF) != 64915) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_bitchat_core_checksum_func_group_seal_message() and 0xFFFF) != 12735) {
+    if ((lib.uniffi_bitchat_core_checksum_func_group_seal_message() and 0xFFFF) != 36627) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_bitchat_core_checksum_func_group_seal_message_with_signatures() and 0xFFFF) != 6238) {
+    if ((lib.uniffi_bitchat_core_checksum_func_group_seal_message_with_signatures() and 0xFFFF) != 26620) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_group_should_include_nostr_binding() and 0xFFFF) != 39699) {
@@ -6629,6 +6710,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_group_verify_state() and 0xFFFF) != 9720) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_func_group_walkie_ptt_decode() and 0xFFFF) != 44679) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_func_group_walkie_ptt_encode() and 0xFFFF) != 22883) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_func_group_walkie_ptt_from_burst_id_hex() and 0xFFFF) != 3513) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_func_group_walkie_ptt_signing_content() and 0xFFFF) != 25987) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_identity_device_link_op_json() and 0xFFFF) != 42974) {
@@ -7048,6 +7141,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bitchat_core_checksum_func_protocol_handshake_retry_backoff_ms() and 0xFFFF) != 38605) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_bitchat_core_checksum_func_protocol_is_board_fragment() and 0xFFFF) != 41966) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_bitchat_core_checksum_func_protocol_is_broadcast_packet() and 0xFFFF) != 56115) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -7064,6 +7160,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_protocol_is_gossip_syncable_type() and 0xFFFF) != 27953) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_func_protocol_is_syncable_fragment_original_type() and 0xFFFF) != 41357) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_func_protocol_is_timestamp_within_standard_skew() and 0xFFFF) != 3565) {
@@ -7321,7 +7420,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bitchat_core_checksum_method_voiceburstpacketizer_next_sequence() and 0xFFFF) != 15366) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_bitchat_core_checksum_method_boardstore_command_json() and 0xFFFF) != 60678) {
+    if ((lib.uniffi_bitchat_core_checksum_method_boardstore_command_json() and 0xFFFF) != 41453) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_method_boundedidset_add() and 0xFFFF) != 57976) {
@@ -8506,6 +8605,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_bitchat_core_checksum_method_gossipsyncengine_remove_public_messages_from() and 0xFFFF) != 4998) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_bitchat_core_checksum_method_gossipsyncengine_replace_board_packets() and 0xFFFF) != 31244) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_bitchat_core_checksum_method_gossipsyncengine_restore_archive_snapshot() and 0xFFFF) != 53288) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -8780,6 +8882,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_method_spamfilter_was_hidden() and 0xFFFF) != 7110) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_method_videostreamdedupcache_clear() and 0xFFFF) != 29373) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_method_videostreamdedupcache_is_duplicate() and 0xFFFF) != 11881) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_method_videostreamdedupcache_is_empty() and 0xFFFF) != 55847) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_method_videostreamdedupcache_len() and 0xFFFF) != 12133) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_method_videostreamdedupcache_mark_seen() and 0xFFFF) != 8457) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_method_relayinboundadmissiongate_admit_event() and 0xFFFF) != 12062) {
@@ -9227,6 +9344,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_constructor_spamfilter_with_defaults() and 0xFFFF) != 26692) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_constructor_videostreamdedupcache_new() and 0xFFFF) != 34276) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_bitchat_core_checksum_constructor_videostreamdedupcache_with_defaults() and 0xFFFF) != 29334) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_bitchat_core_checksum_constructor_relayinboundadmissiongate_new() and 0xFFFF) != 35890) {
@@ -10442,7 +10565,9 @@ public object FfiConverterTypeBlossomServerPool: FfiConverter<BlossomServerPool,
 public interface BoardStoreInterface {
     
     /**
-     * Drives the Bulletin Board store (`op`: `"ingest_raw_packet"`, `"active_posts"`, `"wipe"`).
+     * Drives the Bulletin Board store (`op`: `"ingest_raw_packet"`,
+     * `"ingest_verified_raw_packet"`, `"active_posts"`, `"sync_candidates"`, `"prune"`,
+     * `"export_persisted"`, `"restore_persisted"`, `"wipe"`).
      */
     fun `commandJson`(`reqJson`: kotlin.String): kotlin.String
     
@@ -10565,7 +10690,9 @@ open class BoardStore: Disposable, AutoCloseable, BoardStoreInterface
 
     
     /**
-     * Drives the Bulletin Board store (`op`: `"ingest_raw_packet"`, `"active_posts"`, `"wipe"`).
+     * Drives the Bulletin Board store (`op`: `"ingest_raw_packet"`,
+     * `"ingest_verified_raw_packet"`, `"active_posts"`, `"sync_candidates"`, `"prune"`,
+     * `"export_persisted"`, `"restore_persisted"`, `"wipe"`).
      */override fun `commandJson`(`reqJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -18144,6 +18271,8 @@ public interface GossipSyncEngineInterface {
     
     fun `removePublicMessagesFrom`(`peerId`: kotlin.ByteArray): kotlin.Boolean
     
+    fun `replaceBoardPackets`(`packets`: List<BitchatPacket>)
+    
     fun `restoreArchiveSnapshot`(`restoredMessages`: List<BitchatPacket>, `restoredAnnouncements`: List<BitchatPacket>, `seenCapacity`: kotlin.UInt, `monoNowMs`: kotlin.ULong): GossipRestoreResult
     
     fun `tryConsumePeerResponseQuota`(`peerId`: kotlin.ByteArray, `monoNowMs`: kotlin.ULong): kotlin.Boolean
@@ -18573,6 +18702,19 @@ open class GossipSyncEngine: Disposable, AutoCloseable, GossipSyncEngineInterfac
     }
     )
     }
+    
+
+    override fun `replaceBoardPackets`(`packets`: List<BitchatPacket>)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_method_gossipsyncengine_replace_board_packets(
+        it,
+        
+        FfiConverterSequenceTypeBitchatPacket.lower(`packets`),_status)
+}
+    }
+    
     
 
     override fun `restoreArchiveSnapshot`(`restoredMessages`: List<BitchatPacket>, `restoredAnnouncements`: List<BitchatPacket>, `seenCapacity`: kotlin.UInt, `monoNowMs`: kotlin.ULong): GossipRestoreResult {
@@ -34427,6 +34569,353 @@ public object FfiConverterTypeVerifiedEventFilter: FfiConverter<VerifiedEventFil
 //
 
 
+/**
+ * Thread-safe LRU cache of 256-bit wraparound sliding sequence windows for `VIDEO_FRAME` dedup.
+ */
+public interface VideoStreamDedupCacheInterface {
+    
+    fun `clear`()
+    
+    fun `isDuplicate`(`streamKey`: kotlin.String, `seq16`: kotlin.UShort): kotlin.Boolean
+    
+    fun `isEmpty`(): kotlin.Boolean
+    
+    fun `len`(): kotlin.UInt
+    
+    fun `markSeen`(`streamKey`: kotlin.String, `seq16`: kotlin.UShort): kotlin.Boolean
+    
+    companion object
+}
+
+/**
+ * Thread-safe LRU cache of 256-bit wraparound sliding sequence windows for `VIDEO_FRAME` dedup.
+ */
+open class VideoStreamDedupCache: Disposable, AutoCloseable, VideoStreamDedupCacheInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+    constructor(`maxStreams`: kotlin.UInt) :
+        this(UniffiWithHandle, 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_constructor_videostreamdedupcache_new(
+    
+        
+        FfiConverterUInt.lower(`maxStreams`),_status)
+}
+    )
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_bitchat_core_fn_free_videostreamdedupcache(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_bitchat_core_fn_clone_videostreamdedupcache(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                UniffiReachability.fence(this)
+            }
+        }
+    }
+
+    override fun `clear`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_method_videostreamdedupcache_clear(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    override fun `isDuplicate`(`streamKey`: kotlin.String, `seq16`: kotlin.UShort): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_method_videostreamdedupcache_is_duplicate(
+        it,
+        
+        FfiConverterString.lower(`streamKey`),
+        FfiConverterUShort.lower(`seq16`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `isEmpty`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_method_videostreamdedupcache_is_empty(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `len`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_method_videostreamdedupcache_len(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `markSeen`(`streamKey`: kotlin.String, `seq16`: kotlin.UShort): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_method_videostreamdedupcache_mark_seen(
+        it,
+        
+        FfiConverterString.lower(`streamKey`),
+        FfiConverterUShort.lower(`seq16`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    companion object {
+         fun `withDefaults`(): VideoStreamDedupCache {
+            return FfiConverterTypeVideoStreamDedupCache.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_constructor_videostreamdedupcache_with_defaults(
+    
+        _status)
+}
+    )
+    }
+    
+
+        
+    }
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVideoStreamDedupCache: FfiConverter<VideoStreamDedupCache, Long> {
+    override fun lower(value: VideoStreamDedupCache): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): VideoStreamDedupCache {
+        return VideoStreamDedupCache(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): VideoStreamDedupCache {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: VideoStreamDedupCache) = 8UL
+
+    override fun write(value: VideoStreamDedupCache, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
 public interface VoiceBurstPacketizerInterface {
     
     fun `addFrame`(`frame`: kotlin.ByteArray): List<kotlin.ByteArray>
@@ -39173,6 +39662,10 @@ data class GroupMessagePlaintext (
     var `senderNostrPubkeyHex`: kotlin.String?
     , 
     var `crew`: CrewTelemetry?
+    , 
+    var `walkiePtt`: WalkiePttPayloadFfi?
+    , 
+    var `hasWalkiePttExtension`: kotlin.Boolean
     
 ){
     
@@ -39196,6 +39689,8 @@ public object FfiConverterTypeGroupMessagePlaintext: FfiConverterRustBuffer<Grou
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeCrewTelemetry.read(buf),
+            FfiConverterOptionalTypeWalkiePttPayloadFfi.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -39206,7 +39701,9 @@ public object FfiConverterTypeGroupMessagePlaintext: FfiConverterRustBuffer<Grou
             FfiConverterLong.allocationSize(value.`timestampMs`) +
             FfiConverterString.allocationSize(value.`content`) +
             FfiConverterOptionalString.allocationSize(value.`senderNostrPubkeyHex`) +
-            FfiConverterOptionalTypeCrewTelemetry.allocationSize(value.`crew`)
+            FfiConverterOptionalTypeCrewTelemetry.allocationSize(value.`crew`) +
+            FfiConverterOptionalTypeWalkiePttPayloadFfi.allocationSize(value.`walkiePtt`) +
+            FfiConverterBoolean.allocationSize(value.`hasWalkiePttExtension`)
     )
 
     override fun write(value: GroupMessagePlaintext, buf: ByteBuffer) {
@@ -39217,6 +39714,8 @@ public object FfiConverterTypeGroupMessagePlaintext: FfiConverterRustBuffer<Grou
             FfiConverterString.write(value.`content`, buf)
             FfiConverterOptionalString.write(value.`senderNostrPubkeyHex`, buf)
             FfiConverterOptionalTypeCrewTelemetry.write(value.`crew`, buf)
+            FfiConverterOptionalTypeWalkiePttPayloadFfi.write(value.`walkiePtt`, buf)
+            FfiConverterBoolean.write(value.`hasWalkiePttExtension`, buf)
     }
 }
 
@@ -39228,6 +39727,8 @@ data class GroupMessageSigningPreimages (
     var `legacyV1Preimage`: kotlin.ByteArray
     , 
     var `crewTelemetryPreimage`: kotlin.ByteArray?
+    , 
+    var `walkiePttPreimage`: kotlin.ByteArray?
     
 ){
     
@@ -39247,19 +39748,22 @@ public object FfiConverterTypeGroupMessageSigningPreimages: FfiConverterRustBuff
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterOptionalByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
         )
     }
 
     override fun allocationSize(value: GroupMessageSigningPreimages) = (
             FfiConverterByteArray.allocationSize(value.`signatureV2Preimage`) +
             FfiConverterByteArray.allocationSize(value.`legacyV1Preimage`) +
-            FfiConverterOptionalByteArray.allocationSize(value.`crewTelemetryPreimage`)
+            FfiConverterOptionalByteArray.allocationSize(value.`crewTelemetryPreimage`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`walkiePttPreimage`)
     )
 
     override fun write(value: GroupMessageSigningPreimages, buf: ByteBuffer) {
             FfiConverterByteArray.write(value.`signatureV2Preimage`, buf)
             FfiConverterByteArray.write(value.`legacyV1Preimage`, buf)
             FfiConverterOptionalByteArray.write(value.`crewTelemetryPreimage`, buf)
+            FfiConverterOptionalByteArray.write(value.`walkiePttPreimage`, buf)
     }
 }
 
@@ -43989,6 +44493,8 @@ data class ReplyPreviewLabelsFfi (
     , 
     var `voice`: kotlin.String
     , 
+    var `video`: kotlin.String
+    , 
     var `file`: kotlin.String
     
 ){
@@ -44009,18 +44515,21 @@ public object FfiConverterTypeReplyPreviewLabelsFfi: FfiConverterRustBuffer<Repl
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
     override fun allocationSize(value: ReplyPreviewLabelsFfi) = (
             FfiConverterString.allocationSize(value.`photo`) +
             FfiConverterString.allocationSize(value.`voice`) +
+            FfiConverterString.allocationSize(value.`video`) +
             FfiConverterString.allocationSize(value.`file`)
     )
 
     override fun write(value: ReplyPreviewLabelsFfi, buf: ByteBuffer) {
             FfiConverterString.write(value.`photo`, buf)
             FfiConverterString.write(value.`voice`, buf)
+            FfiConverterString.write(value.`video`, buf)
             FfiConverterString.write(value.`file`, buf)
     }
 }
@@ -44656,6 +45165,8 @@ data class TimelineMessageRefFfi (
     , 
     var `isPrivate`: kotlin.Boolean
     , 
+    var `isAppNotice`: kotlin.Boolean
+    , 
     var `senderPeerId`: kotlin.String?
     , 
     var `senderNostrPubkey`: kotlin.String?
@@ -44687,6 +45198,7 @@ public object FfiConverterTypeTimelineMessageRefFfi: FfiConverterRustBuffer<Time
             FfiConverterTypeInteractionMessageKindFfi.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
@@ -44702,6 +45214,7 @@ public object FfiConverterTypeTimelineMessageRefFfi: FfiConverterRustBuffer<Time
             FfiConverterTypeInteractionMessageKindFfi.allocationSize(value.`kind`) +
             FfiConverterULong.allocationSize(value.`timestampMs`) +
             FfiConverterBoolean.allocationSize(value.`isPrivate`) +
+            FfiConverterBoolean.allocationSize(value.`isAppNotice`) +
             FfiConverterOptionalString.allocationSize(value.`senderPeerId`) +
             FfiConverterOptionalString.allocationSize(value.`senderNostrPubkey`) +
             FfiConverterOptionalString.allocationSize(value.`wireMessageId`) +
@@ -44716,6 +45229,7 @@ public object FfiConverterTypeTimelineMessageRefFfi: FfiConverterRustBuffer<Time
             FfiConverterTypeInteractionMessageKindFfi.write(value.`kind`, buf)
             FfiConverterULong.write(value.`timestampMs`, buf)
             FfiConverterBoolean.write(value.`isPrivate`, buf)
+            FfiConverterBoolean.write(value.`isAppNotice`, buf)
             FfiConverterOptionalString.write(value.`senderPeerId`, buf)
             FfiConverterOptionalString.write(value.`senderNostrPubkey`, buf)
             FfiConverterOptionalString.write(value.`wireMessageId`, buf)
@@ -45323,6 +45837,54 @@ public object FfiConverterTypeVouchVerifiedCandidateFfi: FfiConverterRustBuffer<
             FfiConverterString.write(value.`fingerprint`, buf)
             FfiConverterByteArray.write(value.`signingKey`, buf)
             FfiConverterOptionalULong.write(value.`verifiedAtMs`, buf)
+    }
+}
+
+
+
+data class WalkiePttPayloadFfi (
+    var `burstId`: kotlin.ByteArray
+    , 
+    var `flags`: kotlin.UByte
+    , 
+    var `sequence`: kotlin.UShort
+    , 
+    var `durationMs`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWalkiePttPayloadFfi: FfiConverterRustBuffer<WalkiePttPayloadFfi> {
+    override fun read(buf: ByteBuffer): WalkiePttPayloadFfi {
+        return WalkiePttPayloadFfi(
+            FfiConverterByteArray.read(buf),
+            FfiConverterUByte.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WalkiePttPayloadFfi) = (
+            FfiConverterByteArray.allocationSize(value.`burstId`) +
+            FfiConverterUByte.allocationSize(value.`flags`) +
+            FfiConverterUShort.allocationSize(value.`sequence`) +
+            FfiConverterUInt.allocationSize(value.`durationMs`)
+    )
+
+    override fun write(value: WalkiePttPayloadFfi, buf: ByteBuffer) {
+            FfiConverterByteArray.write(value.`burstId`, buf)
+            FfiConverterUByte.write(value.`flags`, buf)
+            FfiConverterUShort.write(value.`sequence`, buf)
+            FfiConverterUInt.write(value.`durationMs`, buf)
     }
 }
 
@@ -48015,6 +48577,7 @@ enum class InteractionMessageKindFfi {
     TEXT,
     AUDIO,
     IMAGE,
+    VIDEO,
     FILE;
 
     
@@ -48966,6 +49529,7 @@ enum class NoisePayloadType {
     GROUP_INVITE,
     GROUP_KEY_UPDATE,
     VOICE_FRAME,
+    VIDEO_FRAME,
     VERIFY_CHALLENGE,
     VERIFY_RESPONSE,
     VOUCH,
@@ -56420,6 +56984,38 @@ public object FfiConverterOptionalTypeVerifyResponse: FfiConverterRustBuffer<Ver
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeWalkiePttPayloadFfi: FfiConverterRustBuffer<WalkiePttPayloadFfi?> {
+    override fun read(buf: ByteBuffer): WalkiePttPayloadFfi? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWalkiePttPayloadFfi.read(buf)
+    }
+
+    override fun allocationSize(value: WalkiePttPayloadFfi?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWalkiePttPayloadFfi.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WalkiePttPayloadFfi?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWalkiePttPayloadFfi.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeAllowedMimeType: FfiConverterRustBuffer<AllowedMimeType?> {
     override fun read(buf: ByteBuffer): AllowedMimeType? {
         if (buf.get().toInt() == 0) {
@@ -59447,6 +60043,19 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
     )
     }
     
+ fun `cashuFormatDisplayAmount`(`amount`: kotlin.Long, `unit`: kotlin.String?, `minorUnits`: kotlin.UInt?): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_cashu_format_display_amount(
+    
+        
+        FfiConverterLong.lower(`amount`),
+        FfiConverterOptionalString.lower(`unit`),
+        FfiConverterOptionalUInt.lower(`minorUnits`),_status)
+}
+    )
+    }
+    
  fun `cashuWalletUri`(`token`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     uniffiRustCall() { _status ->
@@ -60637,8 +61246,42 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
     
 
         /**
-         * Bulletin-board wire signing & verification dispatcher (`op`: `"sign_post"`, `"sign_tombstone"`,
-         * `"decode_verify"`). Binary fields are lowercase hex strings in JSON.
+         * Checks receive-time freshness and clock-skew sanity (`±1h` skew, `<= 7d` lifetime) for a board
+         * post.
+         */ fun `boardPostTimestampsAcceptable`(`createdAtMs`: kotlin.ULong, `expiresAtMs`: kotlin.ULong, `nowMs`: kotlin.ULong): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_board_post_timestamps_acceptable(
+    
+        
+        FfiConverterULong.lower(`createdAtMs`),
+        FfiConverterULong.lower(`expiresAtMs`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Bounds tombstone retention by both claimed `deleted_at_ms + 7d` and `now_ms + 7d + 1h`.
+         */ fun `boardTombstoneMaxRetainMs`(`deletedAtMs`: kotlin.ULong, `nowMs`: kotlin.ULong): kotlin.ULong {
+            return FfiConverterULong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_board_tombstone_max_retain_ms(
+    
+        
+        FfiConverterULong.lower(`deletedAtMs`),
+        FfiConverterULong.lower(`nowMs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Bulletin-board wire codec, signing preimage & verification dispatcher (`op`: `"sign_post"`,
+         * `"sign_tombstone"`, `"decode"`, `"decode_verify"`, `"post_signing_bytes"`,
+         * `"tombstone_signing_bytes"`, `"encode_post"`, `"encode_tombstone"`). Binary fields are lowercase
+         * hex strings in JSON.
          */
     @Throws(WireException::class) fun `boardWireOpJson`(`op`: kotlin.String, `inputJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
@@ -62688,7 +63331,7 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
     }
     
 
-    @Throws(GroupCryptoException::class) fun `groupMessageSigningPreimages`(`groupId`: kotlin.ByteArray, `epoch`: kotlin.UInt, `messageId`: kotlin.String, `senderNickname`: kotlin.String, `timestampMs`: kotlin.Long, `content`: kotlin.String, `crew`: CrewTelemetry?): GroupMessageSigningPreimages {
+    @Throws(GroupCryptoException::class) fun `groupMessageSigningPreimages`(`groupId`: kotlin.ByteArray, `epoch`: kotlin.UInt, `messageId`: kotlin.String, `senderNickname`: kotlin.String, `timestampMs`: kotlin.Long, `content`: kotlin.String, `crew`: CrewTelemetry?, `walkiePtt`: WalkiePttPayloadFfi?): GroupMessageSigningPreimages {
             return FfiConverterTypeGroupMessageSigningPreimages.lift(
     uniffiRustCallWithError(GroupCryptoException) { _status ->
     UniffiLib.uniffi_bitchat_core_fn_func_group_message_signing_preimages(
@@ -62700,7 +63343,8 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
         FfiConverterString.lower(`senderNickname`),
         FfiConverterLong.lower(`timestampMs`),
         FfiConverterString.lower(`content`),
-        FfiConverterOptionalTypeCrewTelemetry.lower(`crew`),_status)
+        FfiConverterOptionalTypeCrewTelemetry.lower(`crew`),
+        FfiConverterOptionalTypeWalkiePttPayloadFfi.lower(`walkiePtt`),_status)
 }
     )
     }
@@ -62753,7 +63397,7 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
     }
     
 
-    @Throws(GroupCryptoException::class) fun `groupSealMessage`(`content`: kotlin.String, `messageId`: kotlin.String, `senderNickname`: kotlin.String, `ed25519Seed`: kotlin.ByteArray, `senderNostrBinding`: SignedNostrBinding?, `timestampMs`: kotlin.Long, `groupId`: kotlin.ByteArray, `epoch`: kotlin.UInt, `key`: kotlin.ByteArray, `crew`: CrewTelemetry?, `nonce`: kotlin.ByteArray?): kotlin.ByteArray {
+    @Throws(GroupCryptoException::class) fun `groupSealMessage`(`content`: kotlin.String, `messageId`: kotlin.String, `senderNickname`: kotlin.String, `ed25519Seed`: kotlin.ByteArray, `senderNostrBinding`: SignedNostrBinding?, `timestampMs`: kotlin.Long, `groupId`: kotlin.ByteArray, `epoch`: kotlin.UInt, `key`: kotlin.ByteArray, `crew`: CrewTelemetry?, `walkiePtt`: WalkiePttPayloadFfi?, `nonce`: kotlin.ByteArray?): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(GroupCryptoException) { _status ->
     UniffiLib.uniffi_bitchat_core_fn_func_group_seal_message(
@@ -62769,13 +63413,14 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
         FfiConverterUInt.lower(`epoch`),
         FfiConverterByteArray.lower(`key`),
         FfiConverterOptionalTypeCrewTelemetry.lower(`crew`),
+        FfiConverterOptionalTypeWalkiePttPayloadFfi.lower(`walkiePtt`),
         FfiConverterOptionalByteArray.lower(`nonce`),_status)
 }
     )
     }
     
 
-    @Throws(GroupCryptoException::class) fun `groupSealMessageWithSignatures`(`content`: kotlin.String, `messageId`: kotlin.String, `senderNickname`: kotlin.String, `senderSigningKey`: kotlin.ByteArray, `senderNostrBinding`: SignedNostrBinding?, `timestampMs`: kotlin.Long, `groupId`: kotlin.ByteArray, `epoch`: kotlin.UInt, `key`: kotlin.ByteArray, `crew`: CrewTelemetry?, `nonce`: kotlin.ByteArray?, `signatureV2`: kotlin.ByteArray, `legacySignatureV1`: kotlin.ByteArray, `telemetrySignature`: kotlin.ByteArray?): kotlin.ByteArray {
+    @Throws(GroupCryptoException::class) fun `groupSealMessageWithSignatures`(`content`: kotlin.String, `messageId`: kotlin.String, `senderNickname`: kotlin.String, `senderSigningKey`: kotlin.ByteArray, `senderNostrBinding`: SignedNostrBinding?, `timestampMs`: kotlin.Long, `groupId`: kotlin.ByteArray, `epoch`: kotlin.UInt, `key`: kotlin.ByteArray, `crew`: CrewTelemetry?, `walkiePtt`: WalkiePttPayloadFfi?, `nonce`: kotlin.ByteArray?, `signatureV2`: kotlin.ByteArray, `legacySignatureV1`: kotlin.ByteArray, `telemetrySignature`: kotlin.ByteArray?, `walkiePttSignature`: kotlin.ByteArray?): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(GroupCryptoException) { _status ->
     UniffiLib.uniffi_bitchat_core_fn_func_group_seal_message_with_signatures(
@@ -62791,10 +63436,12 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
         FfiConverterUInt.lower(`epoch`),
         FfiConverterByteArray.lower(`key`),
         FfiConverterOptionalTypeCrewTelemetry.lower(`crew`),
+        FfiConverterOptionalTypeWalkiePttPayloadFfi.lower(`walkiePtt`),
         FfiConverterOptionalByteArray.lower(`nonce`),
         FfiConverterByteArray.lower(`signatureV2`),
         FfiConverterByteArray.lower(`legacySignatureV1`),
-        FfiConverterOptionalByteArray.lower(`telemetrySignature`),_status)
+        FfiConverterOptionalByteArray.lower(`telemetrySignature`),
+        FfiConverterOptionalByteArray.lower(`walkiePttSignature`),_status)
 }
     )
     }
@@ -62855,6 +63502,57 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
         
         FfiConverterTypeGroupStatePayload.lower(`state`),
         FfiConverterOptionalTypeBitchatGroup.lower(`existing`),_status)
+}
+    )
+    }
+    
+ fun `groupWalkiePttDecode`(`data`: kotlin.ByteArray): WalkiePttPayloadFfi? {
+            return FfiConverterOptionalTypeWalkiePttPayloadFfi.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_group_walkie_ptt_decode(
+    
+        
+        FfiConverterByteArray.lower(`data`),_status)
+}
+    )
+    }
+    
+ fun `groupWalkiePttEncode`(`payload`: WalkiePttPayloadFfi): kotlin.ByteArray? {
+            return FfiConverterOptionalByteArray.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_group_walkie_ptt_encode(
+    
+        
+        FfiConverterTypeWalkiePttPayloadFfi.lower(`payload`),_status)
+}
+    )
+    }
+    
+ fun `groupWalkiePttFromBurstIdHex`(`burstIdHex`: kotlin.String, `durationMs`: kotlin.Long, `flags`: kotlin.UByte, `sequence`: kotlin.UShort): WalkiePttPayloadFfi? {
+            return FfiConverterOptionalTypeWalkiePttPayloadFfi.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_group_walkie_ptt_from_burst_id_hex(
+    
+        
+        FfiConverterString.lower(`burstIdHex`),
+        FfiConverterLong.lower(`durationMs`),
+        FfiConverterUByte.lower(`flags`),
+        FfiConverterUShort.lower(`sequence`),_status)
+}
+    )
+    }
+    
+ fun `groupWalkiePttSigningContent`(`groupId`: kotlin.ByteArray, `epoch`: kotlin.UInt, `messageId`: kotlin.String, `timestampMs`: kotlin.Long, `pttBytes`: kotlin.ByteArray): kotlin.ByteArray? {
+            return FfiConverterOptionalByteArray.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_group_walkie_ptt_signing_content(
+    
+        
+        FfiConverterByteArray.lower(`groupId`),
+        FfiConverterUInt.lower(`epoch`),
+        FfiConverterString.lower(`messageId`),
+        FfiConverterLong.lower(`timestampMs`),
+        FfiConverterByteArray.lower(`pttBytes`),_status)
 }
     )
     }
@@ -64663,6 +65361,17 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
     )
     }
     
+ fun `protocolIsBoardFragment`(`packet`: BitchatPacket): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_protocol_is_board_fragment(
+    
+        
+        FfiConverterTypeBitchatPacket.lower(`packet`),_status)
+}
+    )
+    }
+    
  fun `protocolIsBroadcastPacket`(`packet`: BitchatPacket): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
@@ -64729,6 +65438,17 @@ public object FfiConverterMapStringSequenceTypePlaceFeedPostFfi: FfiConverterRus
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_bitchat_core_fn_func_protocol_is_gossip_syncable_type(
+    
+        
+        FfiConverterUByte.lower(`packetType`),_status)
+}
+    )
+    }
+    
+ fun `protocolIsSyncableFragmentOriginalType`(`packetType`: kotlin.UByte): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_bitchat_core_fn_func_protocol_is_syncable_fragment_original_type(
     
         
         FfiConverterUByte.lower(`packetType`),_status)

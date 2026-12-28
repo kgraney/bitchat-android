@@ -35,14 +35,14 @@ enum class NoisePayloadType(val value: UByte) {
     /** Cross-key signed Nostr route exchange inside an authenticated Noise session. */
     NOSTR_ROUTE_EXCHANGE(0x22u);
 
-    internal fun toCore(): CoreNoisePayloadType? = when (this) {
+    internal fun toCore(): CoreNoisePayloadType = when (this) {
         PRIVATE_MESSAGE -> CoreNoisePayloadType.PRIVATE_MESSAGE
         READ_RECEIPT -> CoreNoisePayloadType.READ_RECEIPT
         DELIVERED -> CoreNoisePayloadType.DELIVERED
         GROUP_INVITE -> CoreNoisePayloadType.GROUP_INVITE
         GROUP_KEY_UPDATE -> CoreNoisePayloadType.GROUP_KEY_UPDATE
         VOICE_FRAME -> CoreNoisePayloadType.VOICE_FRAME
-        VIDEO_FRAME -> null
+        VIDEO_FRAME -> CoreNoisePayloadType.VIDEO_FRAME
         VERIFY_CHALLENGE -> CoreNoisePayloadType.VERIFY_CHALLENGE
         VERIFY_RESPONSE -> CoreNoisePayloadType.VERIFY_RESPONSE
         FILE_TRANSFER -> CoreNoisePayloadType.PRIVATE_FILE
@@ -71,6 +71,7 @@ enum class NoisePayloadType(val value: UByte) {
             CoreNoisePayloadType.GROUP_INVITE -> GROUP_INVITE
             CoreNoisePayloadType.GROUP_KEY_UPDATE -> GROUP_KEY_UPDATE
             CoreNoisePayloadType.VOICE_FRAME -> VOICE_FRAME
+            CoreNoisePayloadType.VIDEO_FRAME -> VIDEO_FRAME
             CoreNoisePayloadType.VERIFY_CHALLENGE -> VERIFY_CHALLENGE
             CoreNoisePayloadType.VERIFY_RESPONSE -> VERIFY_RESPONSE
             CoreNoisePayloadType.PRIVATE_FILE -> FILE_TRANSFER
@@ -95,16 +96,7 @@ data class NoisePayload(
      * Encode payload with type prefix via `bitchat-core`.
      * Format: [type_byte][payload_data]
      */
-    fun encode(): ByteArray {
-        val coreType = type.toCore()
-        if (coreType != null) {
-            return encodeNoisePayload(CoreNoisePayload(coreType, data))
-        }
-        val out = ByteArray(1 + data.size)
-        out[0] = type.value.toByte()
-        System.arraycopy(data, 0, out, 1, data.size)
-        return out
-    }
+    fun encode(): ByteArray = encodeNoisePayload(CoreNoisePayload(type.toCore(), data))
 
     companion object {
         /**
@@ -112,9 +104,6 @@ data class NoisePayload(
          * Expects: [type_byte][payload_data]
          */
         fun decode(data: ByteArray): NoisePayload? {
-            if (data.isNotEmpty() && data[0].toUByte() == NoisePayloadType.VIDEO_FRAME.value) {
-                return NoisePayload(NoisePayloadType.VIDEO_FRAME, data.copyOfRange(1, data.size))
-            }
             return try {
                 val decoded = decodeNoisePayload(data)
                 val mappedType = NoisePayloadType.fromCore(decoded.payloadType) ?: return null

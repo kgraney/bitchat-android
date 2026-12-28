@@ -3,7 +3,13 @@ package com.bitchat.android.board
 import android.content.Context
 import android.util.Log
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessageType
+import com.bitchat.android.util.dataFromHexString
+import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.BoardStore as CoreBoardStore
+import com.bitchat.core.boardPostTimestampsAcceptable
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +25,7 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.math.BigInteger
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -33,7 +40,8 @@ enum class BoardIngestResult {
 }
 
 /**
- * The notices this phone carries for the mesh, and the deletions it knows of.
+ * The notices this phone carries for the mesh, and the deletions it knows of, backed by shared
+ * Rust `bitchat-core`'s [CoreBoardStore] state machine.
  *
  * Notices live for up to seven days, much longer than chat messages, so they are kept on disk and
  * offered to others through gossip sync until they expire. A deletion is kept until the notice it
@@ -51,23 +59,12 @@ class BoardStore internal constructor(
     private val clockMs: () -> Long = System::currentTimeMillis,
     ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
-    private class StoredPost(val post: BoardPost, val packet: BitchatPacket)
-
-    private class StoredTombstone(
-        val tombstone: BoardTombstone,
-        val packet: BitchatPacket,
-        val retainUntilMs: Long,
-        /** We never had the notice it deletes. Anyone can make these up, so they are limited. */
-        val isOrphan: Boolean
-    )
-
     /** One packet as it is in the file. */
     private class SavedEntry(val packetBytes: ByteArray, val retainUntilMs: Long, val isOrphan: Boolean)
 
     private val lock = Any()
     private var isLoaded = false
-    private val storedPosts = ArrayList<StoredPost>()
-    private val storedTombstones = ArrayList<StoredTombstone>()
+    private val coreStore = CoreBoardStore()
 
     /** Held while the file is read or written. Always taken before [lock]. */
     private val fileLock = Any()
@@ -89,24 +86,55 @@ class BoardStore internal constructor(
      * Offers a packet received from the mesh or made here. [wire] must be its decoded payload, with
      * a signature that has been checked.
      */
-    fun ingest(wire: BoardWire, packet: BitchatPacket): BoardIngestResult {
+    fun ingest(@Suppress("UNUSED_PARAMETER") wire: BoardWire, packet: BitchatPacket): BoardIngestResult {
         synchronized(lock) {
-            val result = ingestLocked(wire, packet, clockMs())
-            if (result == BoardIngestResult.ACCEPTED) changedLocked()
+            val rawPacket = packet.toBinaryData(padding = false) ?: return BoardIngestResult.REJECTED
+            val req = JsonObject().apply {
+                addProperty("op", "ingest_verified_raw_packet")
+                addProperty("now_ms", clockMs().coerceAtLeast(0L))
+                addProperty("raw_packet_hex", rawPacket.hexEncodedString())
+            }
+            val resp = command(req)
+            if (!resp.get("ok").asBoolean) return BoardIngestResult.REJECTED
+            val result = when (resp.get("result").asString) {
+                "accepted" -> BoardIngestResult.ACCEPTED
+                "duplicate" -> BoardIngestResult.DUPLICATE
+                else -> BoardIngestResult.REJECTED
+            }
+            if (result == BoardIngestResult.ACCEPTED) {
+                changedLocked(parsePosts(resp.getAsJsonArray("posts")))
+            }
             return result
         }
     }
 
     /** Signed packets of all live notices and deletions, for gossip sync. */
     fun syncCandidates(): List<BitchatPacket> = synchronized(lock) {
-        if (pruneLocked(clockMs())) changedLocked()
-        storedPosts.map { it.packet } + storedTombstones.map { it.packet }
+        val req = JsonObject().apply {
+            addProperty("op", "sync_candidates")
+            addProperty("now_ms", clockMs().coerceAtLeast(0L))
+        }
+        val resp = command(req)
+        if (!resp.get("ok").asBoolean) return emptyList()
+        if (resp.get("pruned").asBoolean) {
+            changedLocked(parsePosts(resp.getAsJsonArray("posts")))
+        }
+        resp.getAsJsonArray("packets_hex").mapNotNull { elem ->
+            elem.asString.dataFromHexString()?.let(BitchatPacket::fromBinaryData)
+        }
     }
 
     /** Drops what has expired. */
     fun prune() {
         synchronized(lock) {
-            if (pruneLocked(clockMs())) changedLocked()
+            val req = JsonObject().apply {
+                addProperty("op", "prune")
+                addProperty("now_ms", clockMs().coerceAtLeast(0L))
+            }
+            val resp = command(req)
+            if (resp.get("ok").asBoolean && resp.get("pruned").asBoolean) {
+                changedLocked(parsePosts(resp.getAsJsonArray("posts")))
+            }
         }
     }
 
@@ -114,101 +142,25 @@ class BoardStore internal constructor(
     fun wipe() {
         synchronized(lock) {
             isLoaded = true
-            storedPosts.clear()
-            storedTombstones.clear()
-            changedLocked()
+            val req = JsonObject().apply { addProperty("op", "wipe") }
+            command(req)
+            changedLocked(emptyList())
         }
     }
 
-    private fun changedLocked() {
-        _posts.value = storedPosts.map { it.post }
+    private fun command(req: JsonObject): JsonObject =
+        JsonParser.parseString(coreStore.commandJson(req.toString())).asJsonObject
+
+    private fun changedLocked(currentPosts: List<BoardPost>) {
+        _posts.value = currentPosts
         saveRequests.trySend(Unit)
     }
 
-    private fun ingestLocked(
-        wire: BoardWire,
-        packet: BitchatPacket,
-        nowMs: Long,
-        saved: SavedEntry? = null
-    ): BoardIngestResult {
-        pruneLocked(nowMs)
-        return when (wire) {
-            is BoardPost -> ingestPostLocked(wire, packet, nowMs)
-            is BoardTombstone -> ingestTombstoneLocked(wire, packet, nowMs, saved)
+    private fun parsePosts(array: JsonArray?): List<BoardPost> {
+        if (array == null) return emptyList()
+        return array.mapNotNull { elem ->
+            BoardWire.parseBoardPostJson(elem.asJsonObject)
         }
-    }
-
-    private fun ingestPostLocked(post: BoardPost, packet: BitchatPacket, nowMs: Long): BoardIngestResult {
-        if (!isCredible(post, nowMs)) return BoardIngestResult.REJECTED
-        if (storedTombstones.any { it.tombstone.deletes(post) }) return BoardIngestResult.REJECTED
-        if (storedPosts.any { it.post.postID.contentEquals(post.postID) }) return BoardIngestResult.DUPLICATE
-
-        storedPosts.add(StoredPost(post, packet))
-        evictOldestPostsLocked(MAX_POSTS_PER_AUTHOR) { it.isBy(post.authorSigningKey) }
-        evictOldestPostsLocked(MAX_POSTS) { true }
-        return BoardIngestResult.ACCEPTED
-    }
-
-    private fun evictOldestPostsLocked(limit: Int, counts: (BoardPost) -> Boolean) {
-        val candidates = storedPosts.filter { counts(it.post) }
-        if (candidates.size <= limit) return
-        val victims = candidates.sortedBy { it.post.createdAtMs }.take(candidates.size - limit).toSet()
-        storedPosts.removeAll { it in victims }
-    }
-
-    private fun ingestTombstoneLocked(
-        tombstone: BoardTombstone,
-        packet: BitchatPacket,
-        nowMs: Long,
-        saved: SavedEntry?
-    ): BoardIngestResult {
-        // Compared by author as well: a forged deletion of someone else's notice must not keep
-        // out the real one.
-        if (storedTombstones.any {
-                it.tombstone.postID.contentEquals(tombstone.postID) &&
-                    it.tombstone.isBy(tombstone.authorSigningKey)
-            }
-        ) return BoardIngestResult.DUPLICATE
-
-        // The sender chooses the time of deletion, so our own clock limits it too.
-        val latestDeletion = (nowMs + CLOCK_SKEW_MS).toULong()
-        val longestRetentionMs =
-            minOf(tombstone.deletedAtMs, latestDeletion).toLong() + BoardWire.MAX_LIFETIME_MS
-        val target = storedPosts.firstOrNull { it.post.postID.contentEquals(tombstone.postID) }
-        val retainUntilMs = when {
-            target != null -> {
-                if (!tombstone.deletes(target.post)) return BoardIngestResult.REJECTED
-                target.post.expiresAtMs.toLong()
-            }
-            saved != null -> minOf(saved.retainUntilMs, longestRetentionMs)
-            else -> longestRetentionMs
-        }
-        if (retainUntilMs <= nowMs) return BoardIngestResult.REJECTED
-
-        if (target != null) {
-            storedPosts.remove(target)
-            storedTombstones.removeAll { it.tombstone.postID.contentEquals(tombstone.postID) }
-        }
-        val isOrphan = target == null && saved?.isOrphan != false
-        storedTombstones.add(StoredTombstone(tombstone, packet, retainUntilMs, isOrphan))
-        if (isOrphan) {
-            evictOldestOrphansLocked(MAX_ORPHAN_TOMBSTONES_PER_AUTHOR) { it.isBy(tombstone.authorSigningKey) }
-            evictOldestOrphansLocked(MAX_ORPHAN_TOMBSTONES) { true }
-        }
-        return BoardIngestResult.ACCEPTED
-    }
-
-    private fun evictOldestOrphansLocked(limit: Int, counts: (BoardTombstone) -> Boolean) {
-        val candidates = storedTombstones.filter { it.isOrphan && counts(it.tombstone) }
-        // Listed in the order received.
-        val victims = candidates.take(maxOf(0, candidates.size - limit)).toSet()
-        storedTombstones.removeAll { it in victims }
-    }
-
-    private fun pruneLocked(nowMs: Long): Boolean {
-        val now = nowMs.toULong()
-        val postsChanged = storedPosts.removeAll { it.post.expiresAtMs <= now }
-        return storedTombstones.removeAll { it.retainUntilMs <= nowMs } || postsChanged
     }
 
     /** Merges the file into what has arrived since the process started. */
@@ -218,19 +170,35 @@ class BoardStore internal constructor(
         } catch (e: IOException) {
             Log.w(TAG, "Could not read saved notices: ${e.javaClass.simpleName}")
             emptyList()
-        }.mapNotNull { entry ->
-            val packet = BitchatPacket.fromBinaryData(entry.packetBytes)
-                ?.takeIf { it.type == MessageType.BOARD_POST.value } ?: return@mapNotNull null
-            val wire = BoardWire.decode(packet.payload)?.takeIf { it.hasValidSignature() }
-                ?: return@mapNotNull null
-            Triple(wire, packet, entry)
+        }
+        val entriesJson = JsonArray().apply {
+            for (entry in saved) {
+                add(
+                    JsonObject().apply {
+                        addProperty("raw_packet_hex", entry.packetBytes.hexEncodedString())
+                        if (entry.retainUntilMs >= 0L) {
+                            addProperty("retain_until_ms", entry.retainUntilMs)
+                        }
+                        addProperty("is_orphan", entry.isOrphan)
+                    }
+                )
+            }
         }
         synchronized(lock) {
             if (isLoaded) return
             isLoaded = true
-            val nowMs = clockMs()
-            for ((wire, packet, entry) in saved) ingestLocked(wire, packet, nowMs, entry)
-            changedLocked()
+            val req = JsonObject().apply {
+                addProperty("op", "restore_persisted")
+                addProperty("now_ms", clockMs().coerceAtLeast(0L))
+                add("entries", entriesJson)
+            }
+            val resp = command(req)
+            val currentPosts = if (resp.get("ok").asBoolean) {
+                parsePosts(resp.getAsJsonArray("posts"))
+            } else {
+                emptyList()
+            }
+            changedLocked(currentPosts)
         }
     }
 
@@ -253,8 +221,21 @@ class BoardStore internal constructor(
 
     private fun save() = synchronized(fileLock) {
         val entries = synchronized(lock) {
-            storedPosts.map { Triple(it.packet, it.post.expiresAtMs.toLong(), false) } +
-                storedTombstones.map { Triple(it.packet, it.retainUntilMs, it.isOrphan) }
+            val req = JsonObject().apply { addProperty("op", "export_persisted") }
+            val resp = command(req)
+            if (!resp.get("ok").asBoolean) {
+                emptyList()
+            } else {
+                resp.getAsJsonArray("entries").mapNotNull { elem ->
+                    val obj = elem.asJsonObject
+                    val raw = obj.get("raw_packet_hex").asString.dataFromHexString() ?: return@mapNotNull null
+                    val retainUntilMs = obj.get("retain_until_ms").asBigInteger
+                        .min(BigInteger.valueOf(Long.MAX_VALUE))
+                        .toLong()
+                    val isOrphan = obj.get("is_orphan").asBoolean
+                    SavedEntry(raw, retainUntilMs, isOrphan)
+                }
+            }
         }
         val temporary = File("${file.path}.tmp")
         try {
@@ -267,12 +248,11 @@ class BoardStore internal constructor(
             DataOutputStream(bytes).use { output ->
                 output.writeInt(MAGIC)
                 output.writeByte(VERSION.toInt())
-                for ((packet, retainUntilMs, isOrphan) in entries) {
-                    val encoded = packet.toBinaryData(padding = false) ?: continue
-                    output.writeLong(retainUntilMs)
-                    output.writeBoolean(isOrphan)
-                    output.writeInt(encoded.size)
-                    output.write(encoded)
+                for (entry in entries) {
+                    output.writeLong(entry.retainUntilMs)
+                    output.writeBoolean(entry.isOrphan)
+                    output.writeInt(entry.packetBytes.size)
+                    output.write(entry.packetBytes)
                 }
             }
             file.parentFile?.mkdirs()
@@ -307,15 +287,12 @@ class BoardStore internal constructor(
         fun open(context: Context): BoardStore =
             BoardStore(File(File(context.noBackupFilesDir, "board"), "notices.bin"))
 
-        /** Whether [post] has not expired and its times are possible. */
-        internal fun isCredible(post: BoardPost, nowMs: Long): Boolean {
-            val latestCreation = nowMs + CLOCK_SKEW_MS
-            return post.expiresAtMs > nowMs.toULong() &&
-                post.createdAtMs <= latestCreation.toULong() &&
-                post.expiresAtMs <= (latestCreation + BoardWire.MAX_LIFETIME_MS).toULong()
-        }
+        /** Whether [post] has not expired and its times are possible, verified by `bitchat-core`. */
+        internal fun isCredible(post: BoardPost, nowMs: Long): Boolean =
+            boardPostTimestampsAcceptable(
+                createdAtMs = post.createdAtMs,
+                expiresAtMs = post.expiresAtMs,
+                nowMs = nowMs.coerceAtLeast(0L).toULong()
+            )
     }
 }
-
-private fun BoardTombstone.deletes(post: BoardPost): Boolean =
-    postID.contentEquals(post.postID) && isBy(post.authorSigningKey)

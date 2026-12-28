@@ -13,6 +13,7 @@ import com.bitchat.android.util.toHexString
 import com.bitchat.core.AnnounceTrustDecision
 import com.bitchat.core.NoiseRateLimiter as CoreNoiseRateLimiter
 import com.bitchat.core.PacketDeduplicator as CorePacketDeduplicator
+import com.bitchat.core.VideoStreamDedupCache as CoreVideoStreamDedupCache
 import com.bitchat.core.protocolEvaluateAnnounceTrust
 import com.bitchat.core.protocolIsFreshDirectAnnounceDuplicateAllowed
 import com.bitchat.core.protocolPacketRequiresSignature
@@ -37,72 +38,8 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         private const val MAX_VIDEO_DEDUP_STREAMS = 32
     }
 
-    /** Compact 256-packet sliding sequence bitmap for high-rate VIDEO_FRAME deduplication. */
-    private class VideoStreamDedupWindow {
-        var highest: Long = -1L
-        val bits = LongArray(4) // 256 bits
-
-        private fun expand(seq16: Int): Long {
-            if (highest < 0L) return seq16.toLong()
-            val base = highest - (highest and 0xFFFFL)
-            var candidate = base + seq16
-            if (candidate - highest > 0x8000L) candidate -= 0x10000L
-            if (highest - candidate > 0x8000L) candidate += 0x10000L
-            return candidate
-        }
-
-        fun isDuplicate(seq16: Int): Boolean {
-            if (highest < 0L) return false
-            val seq = expand(seq16)
-            if (seq > highest) return false
-            val age = (highest - seq).toInt()
-            if (age >= 256) return true
-            return ((bits[age ushr 6] ushr (age and 63)) and 1L) != 0L
-        }
-
-        fun markSeen(seq16: Int): Boolean {
-            val seq = expand(seq16)
-            if (highest < 0L) {
-                highest = seq
-                bits[0] = 1L
-                return true
-            }
-            if (seq > highest) {
-                val shift = (seq - highest).toInt()
-                if (shift >= 256) {
-                    bits.fill(0L)
-                } else {
-                    shiftUp(shift)
-                }
-                highest = seq
-                bits[0] = bits[0] or 1L
-                return true
-            }
-            val age = (highest - seq).toInt()
-            if (age >= 256) return false
-            val word = age ushr 6
-            val mask = 1L shl (age and 63)
-            if ((bits[word] and mask) != 0L) return false
-            bits[word] = bits[word] or mask
-            return true
-        }
-
-        private fun shiftUp(shift: Int) {
-            val wordShift = shift ushr 6
-            val bitShift = shift and 63
-            for (i in 3 downTo 0) {
-                val src = i - wordShift
-                var v = if (src >= 0) bits[src] shl bitShift else 0L
-                if (bitShift != 0 && src - 1 >= 0) {
-                    v = v or (bits[src - 1] ushr (64 - bitShift))
-                }
-                bits[i] = v
-            }
-        }
-    }
-    
-    // Security tracking backed by thread-safe Rust bitchat-core PacketDeduplicator
-    // (bounded FIFO + TTL expiry + 128-bit SHA-256 key hashing).
+    // Security tracking backed by thread-safe Rust bitchat-core deduplicators
+    // (bounded FIFO + TTL expiry + 128-bit SHA-256 key hashing, plus LRU 256-bit video windows).
     private val processedMessages = CorePacketDeduplicator(
         capacity = MAX_PROCESSED_MESSAGES.toUInt(),
         ttlMs = MESSAGE_TIMEOUT.toULong()
@@ -111,11 +48,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         capacity = MAX_PROCESSED_KEY_EXCHANGES.toUInt(),
         ttlMs = KEY_EXCHANGE_DEDUP_TIMEOUT.toULong()
     )
-    private val videoDedupLock = Any()
-    private val videoDedupWindows = object : LinkedHashMap<String, VideoStreamDedupWindow>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VideoStreamDedupWindow>?): Boolean =
-            size > MAX_VIDEO_DEDUP_STREAMS
-    }
+    private val videoDedupCache = CoreVideoStreamDedupCache(MAX_VIDEO_DEDUP_STREAMS.toUInt())
     
     // Delegate for callbacks
     var delegate: SecurityManagerDelegate? = null
@@ -159,19 +92,17 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             return false
         }
 
-        // Fast O(1) sliding-window dedup for high-rate live VIDEO_FRAME streams:
+        // Fast O(1) sliding-window dedup for high-rate live VIDEO_FRAME streams in bitchat-core:
         // avoids SHA-256 hashing and flooding the 5-minute processedMessages cache.
         if (messageType == MessageType.VIDEO_FRAME && packet.payload.size >= 10) {
             val streamKey = videoStreamDedupKey(peerID, packet.payload)
-            val seq16 = ((packet.payload[8].toInt() and 0xFF) shl 8) or (packet.payload[9].toInt() and 0xFF)
-            val alreadySeen = synchronized(videoDedupLock) {
-                videoDedupWindows[streamKey]?.isDuplicate(seq16) == true
-            }
-            if (alreadySeen) return false
+            val seq16 = (
+                ((packet.payload[8].toInt() and 0xFF) shl 8) or
+                    (packet.payload[9].toInt() and 0xFF)
+                ).toUShort()
+            if (videoDedupCache.isDuplicate(streamKey, seq16)) return false
             if (!verifyPacketSignature(packet, peerID)) return false
-            return synchronized(videoDedupLock) {
-                videoDedupWindows.getOrPut(streamKey, ::VideoStreamDedupWindow).markSeen(seq16)
-            }
+            return videoDedupCache.markSeen(streamKey, seq16)
         }
 
         // Duplicate detection (SHA-256 128-bit peer-scoped packet key in bitchat-core)
@@ -371,10 +302,9 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         try {
             val msgType = MessageType.fromValue(packet.type)
             // Public packets that mutate identity, presence, or user-visible state must prove the
-            // signing key learned from a verified announcement. LEAVE is included so an attacker
-            // cannot evict a claimed peer or amplify a forged departure through relay.
-            // VIDEO_FRAME (0x2D) is not yet in bitchat-core's packet_requires_signature table.
-            if (!protocolPacketRequiresSignature(packet.type) && msgType != MessageType.VIDEO_FRAME) {
+            // signing key learned from a verified announcement. LEAVE and VIDEO_FRAME are included
+            // via bitchat-core's packet_requires_signature policy.
+            if (!protocolPacketRequiresSignature(packet.type)) {
                 return true
             }
 
@@ -533,9 +463,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         processedMessages.clear()
         processedKeyExchanges.clear()
         noiseRateLimiter?.resetAll()
-        synchronized(videoDedupLock) {
-            videoDedupWindows.clear()
-        }
+        videoDedupCache.clear()
     }
     
     /**

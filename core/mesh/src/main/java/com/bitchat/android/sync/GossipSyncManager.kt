@@ -9,10 +9,8 @@ import com.bitchat.android.model.RequestSyncPacket
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
-import com.bitchat.android.protocol.SpecialRecipients
 import com.bitchat.android.util.AppConstants
 import com.bitchat.android.util.toHexString
-import com.bitchat.core.BitchatPacket as CoreBitchatPacket
 import com.bitchat.core.GossipSnapshotPayload
 import com.bitchat.core.GossipSyncEngine
 import com.bitchat.core.RequestSyncPacket as CoreRequestSyncPacket
@@ -432,13 +430,9 @@ class GossipSyncManager(
     }
 
     fun onPublicPacketSeen(packet: BitchatPacket) {
-        // Notices live in BoardStore (via boardPacketsProvider), and notice fragments are never
-        // gossip-synced because board sync serves notices whole.
+        // Notices live in BoardStore (via boardPacketsProvider); notice fragments are excluded
+        // inside bitchat-core's GossipSyncEngine::on_public_packet_seen_at.
         if (packet.type == MessageType.BOARD_POST.value) return
-        if (packet.type == MessageType.FRAGMENT.value) {
-            val fragmentPayload = FragmentPayload.decode(packet.payload) ?: return
-            if (!SyncTypeFlags.isSyncableFragmentOriginalType(fragmentPayload.originalType)) return
-        }
         val wallNow = wallClockMs().coerceAtLeast(0L).toULong()
         val monoNow = monotonicClockMs().coerceAtLeast(0L).toULong()
         val cap = configProvider.seenCapacity().coerceAtLeast(1).toUInt()
@@ -657,47 +651,17 @@ class GossipSyncManager(
                 fragmentIdFilter = next.request.fragmentIdFilter
             )
 
-            val packetsToSend: List<BitchatPacket>
-            if (next.requestedTypes.contains(MessageType.BOARD_POST) && boardPacketsProvider != null) {
-                val nonBoardRaw = next.requestedTypes.rawValue and SyncTypeFlags.BOARD.rawValue.inv()
-                val nonBoardPackets = if (nonBoardRaw != 0L) {
-                    val plan = synchronized(stateLock) {
-                        val planned = engine.planSyncResponse(
-                            fromPeerId = peerBytes,
-                            request = coreReq.copy(typesRaw = nonBoardRaw.toULong()),
-                            wallNowMs = wallNow,
-                            enforceRateLimit = false,
-                            monoNowMs = monoNow
-                        )
-                        if (planned.messagesPruned && archive != null) {
-                            archiveRevision++
-                        }
-                        planned
-                    }
-                    if (plan.messagesPruned || plan.otherPruned) {
-                        invalidateSnapshotCache()
-                    }
-                    plan.packets.map(BinaryProtocol::fromCorePacket)
-                } else {
-                    emptyList()
-                }
-                val boardPackets = planBoardSyncResponse(peerBytes, coreReq, wallNow, monoNow)
-                if (nonBoardPackets.isEmpty()) {
-                    packetsToSend = boardPackets
-                } else if (boardPackets.isEmpty()) {
-                    packetsToSend = nonBoardPackets
-                } else {
-                    val (announces, nonAnnounces) = nonBoardPackets.partition {
-                        it.type == MessageType.ANNOUNCE.value
-                    }
-                    val mergedNonAnnounces = (nonAnnounces + boardPackets).sortedWith(
-                        compareBy<BitchatPacket> { it.timestamp }
-                            .thenBy { PacketIdUtil.computeIdBytes(it).toHexString() }
-                    )
-                    packetsToSend = announces + mergedNonAnnounces
-                }
+            val hasBoard = next.requestedTypes.contains(MessageType.BOARD_POST) && boardPacketsProvider != null
+            val boardPackets = if (hasBoard) {
+                boardPacketsProvider.invoke().map(BinaryProtocol::toCorePacket)
             } else {
-                val plan = synchronized(stateLock) {
+                emptyList()
+            }
+            val plan = synchronized(stateLock) {
+                if (hasBoard) {
+                    engine.replaceBoardPackets(boardPackets)
+                }
+                try {
                     val planned = engine.planSyncResponse(
                         fromPeerId = peerBytes,
                         request = coreReq,
@@ -709,12 +673,16 @@ class GossipSyncManager(
                         archiveRevision++
                     }
                     planned
+                } finally {
+                    if (hasBoard) {
+                        engine.replaceBoardPackets(emptyList())
+                    }
                 }
-                if (plan.messagesPruned || plan.otherPruned) {
-                    invalidateSnapshotCache()
-                }
-                packetsToSend = plan.packets.map(BinaryProtocol::fromCorePacket)
             }
+            if (plan.messagesPruned || plan.otherPruned) {
+                invalidateSnapshotCache()
+            }
+            val packetsToSend = plan.packets.map(BinaryProtocol::fromCorePacket)
 
             packetsToSend.forEachIndexed { index, packet ->
                 if (index > 0) delay(20L)
@@ -728,33 +696,6 @@ class GossipSyncManager(
                     )
                 )
             }
-        }
-    }
-
-    private fun planBoardSyncResponse(
-        peerBytes: ByteArray,
-        coreReq: CoreRequestSyncPacket,
-        wallNow: ULong,
-        monoNow: ULong
-    ): List<BitchatPacket> {
-        val notices = boardPacketsProvider?.invoke().orEmpty()
-        if (notices.isEmpty()) return emptyList()
-        return GossipSyncEngine.withDefaults(myPeerIDBytes).use { boardEngine ->
-            notices.forEach { notice ->
-                boardEngine.onPublicPacketSeenAt(
-                    packet = BinaryProtocol.toCorePacket(notice),
-                    wallNowMs = wallNow,
-                    monoNowMs = monoNow,
-                    seenCapacityOverride = null
-                )
-            }
-            boardEngine.planSyncResponse(
-                fromPeerId = peerBytes,
-                request = coreReq.copy(typesRaw = SyncTypeFlags.BOARD.rawValue.toULong()),
-                wallNowMs = wallNow,
-                enforceRateLimit = false,
-                monoNowMs = monoNow
-            ).packets.map(BinaryProtocol::fromCorePacket)
         }
     }
 
@@ -782,7 +723,6 @@ class GossipSyncManager(
         }
         val now = wallClockMs()
         val wallNow = now.coerceAtLeast(0L).toULong()
-        val monoNow = monotonicClockMs().coerceAtLeast(0L).toULong()
         val version = stateVersion.get()
 
         // Notices change without [stateVersion] changing, so rounds with them are never cached.
@@ -806,46 +746,18 @@ class GossipSyncManager(
             }
         }
 
-        val boardPackets = if (types.contains(MessageType.BOARD_POST)) {
-            boardPacketsProvider?.invoke().orEmpty()
+        val hasBoard = types.contains(MessageType.BOARD_POST) && boardPacketsProvider != null
+        val boardPackets = if (hasBoard) {
+            boardPacketsProvider.invoke().map(BinaryProtocol::toCorePacket)
         } else {
             emptyList()
         }
 
-        val built = if (types.contains(MessageType.BOARD_POST) && boardPackets.isNotEmpty()) {
-            val nonBoardRaw = types.rawValue and SyncTypeFlags.BOARD.rawValue.inv()
-            val carriedNonBoard = if (nonBoardRaw != 0L) {
-                collectFreshNonBoardCorePackets(nonBoardRaw, wallNow, monoNow)
-            } else {
-                emptyList()
+        val built = synchronized(stateLock) {
+            if (hasBoard) {
+                engine.replaceBoardPackets(boardPackets)
             }
-            GossipSyncEngine.withDefaults(myPeerIDBytes).use { combined ->
-                carriedNonBoard.forEach { pkt ->
-                    combined.onPublicPacketSeenAt(
-                        packet = pkt,
-                        wallNowMs = wallNow,
-                        monoNowMs = monoNow,
-                        seenCapacityOverride = configuredCap.toUInt()
-                    )
-                }
-                boardPackets.forEach { notice ->
-                    combined.onPublicPacketSeenAt(
-                        packet = BinaryProtocol.toCorePacket(notice),
-                        wallNowMs = wallNow,
-                        monoNowMs = monoNow,
-                        seenCapacityOverride = configuredCap.toUInt()
-                    )
-                }
-                combined.buildGcsRequestPayload(
-                    typesRaw = types.rawValue.toULong(),
-                    seenCapacity = configuredCap.toUInt(),
-                    gcsMaxBytes = maxBytes.coerceAtLeast(0).toUInt(),
-                    gcsTargetFpr = fpr,
-                    wallNowMs = wallNow
-                )
-            }
-        } else {
-            synchronized(stateLock) {
+            try {
                 val snap = engine.buildGcsRequestPayload(
                     typesRaw = types.rawValue.toULong(),
                     seenCapacity = configuredCap.toUInt(),
@@ -857,6 +769,10 @@ class GossipSyncManager(
                     archiveRevision++
                 }
                 snap
+            } finally {
+                if (hasBoard) {
+                    engine.replaceBoardPackets(emptyList())
+                }
             }
         }
 
@@ -875,63 +791,6 @@ class GossipSyncManager(
             }
         }
         return built
-    }
-
-    /**
-     * Snapshots current servable non-board packets from [engine] without mutating rate-limit or
-     * unannounced-message retry state, so combined `PRIMARY | BOARD` GCS rounds include dynamic
-     * notices from [boardPacketsProvider] via `bitchat-core`'s [GossipSyncEngine].
-     */
-    private fun collectFreshNonBoardCorePackets(
-        nonBoardRaw: Long,
-        wallNow: ULong,
-        monoNow: ULong
-    ): List<CoreBitchatPacket> {
-        val announceBit = SyncTypeFlags.ANNOUNCE.rawValue
-        val hasAnnounce = (nonBoardRaw and announceBit) != 0L
-        val nonAnnounceRaw = nonBoardRaw and announceBit.inv()
-        val emptyFilter = CoreRequestSyncPacket(
-            p = 5u,
-            m = 1u,
-            data = ByteArray(0),
-            typesRaw = 0uL,
-            sinceTimestamp = null,
-            fragmentIdFilter = null
-        )
-        val out = ArrayList<CoreBitchatPacket>()
-        var invalidated = false
-        synchronized(stateLock) {
-            if (hasAnnounce) {
-                val plan = engine.planSyncResponse(
-                    fromPeerId = SpecialRecipients.BROADCAST,
-                    request = emptyFilter.copy(typesRaw = announceBit.toULong()),
-                    wallNowMs = wallNow,
-                    enforceRateLimit = false,
-                    monoNowMs = monoNow
-                )
-                out.addAll(plan.packets)
-            }
-            if (nonAnnounceRaw != 0L) {
-                val plan = engine.planSyncResponse(
-                    fromPeerId = SpecialRecipients.BROADCAST,
-                    request = emptyFilter.copy(typesRaw = nonAnnounceRaw.toULong()),
-                    wallNowMs = wallNow,
-                    enforceRateLimit = false,
-                    monoNowMs = monoNow
-                )
-                if (plan.messagesPruned && archive != null) {
-                    archiveRevision++
-                }
-                if (plan.messagesPruned || plan.otherPruned) {
-                    invalidated = true
-                }
-                out.addAll(plan.packets)
-            }
-        }
-        if (invalidated) {
-            invalidateSnapshotCache()
-        }
-        return out
     }
 
     private fun launchArchiveRestoreIfNeeded() {
