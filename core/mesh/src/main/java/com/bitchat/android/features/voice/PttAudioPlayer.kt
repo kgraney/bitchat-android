@@ -190,22 +190,7 @@ class PttAudioPlayer(
     }
 }
 
-/** Loudness of 16-bit little-endian mono PCM, mapped to 0..1 for display. */
+/** Loudness of 16-bit little-endian mono PCM, mapped to 0..1 for display via `bitchat-core`. */
 object PcmLevel {
-    /** RMS that reads as a full-scale level; ordinary speech sits well under 16-bit full scale. */
-    private const val FULL_SCALE_RMS = 9_000.0
-
-    fun of(pcm: ByteArray): Float {
-        val samples = pcm.size / 2
-        if (samples == 0) return 0f
-        var sumSquares = 0.0
-        for (i in 0 until samples) {
-            val lo = pcm[2 * i].toInt() and 0xFF
-            val hi = pcm[2 * i + 1].toInt()
-            val sample = (hi shl 8) or lo
-            sumSquares += sample.toDouble() * sample
-        }
-        val rms = kotlin.math.sqrt(sumSquares / samples)
-        return (rms / FULL_SCALE_RMS).coerceIn(0.0, 1.0).toFloat()
-    }
+    fun of(pcm: ByteArray): Float = com.bitchat.core.walkiePcmLevel(pcm)
 }

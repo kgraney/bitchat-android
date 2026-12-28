@@ -10,6 +10,9 @@ import com.bitchat.android.model.BitchatMessageType
 import com.bitchat.android.model.mediaFileName
 import com.bitchat.android.model.remoteMedia
 import com.bitchat.android.services.AppStateStore
+import com.bitchat.core.InternetBurstSubmitActionFfi
+import com.bitchat.core.InternetVoiceClipFfi
+import com.bitchat.core.InternetVoicePlaybackCoordinatorFfi
 import com.bitchat.core.LiveVoiceActionFfi
 import com.bitchat.core.LiveVoiceFinishedSummaryFfi
 import com.bitchat.core.LiveVoiceKeyFfi
@@ -97,19 +100,14 @@ sealed interface LiveVoiceEvent {
 
 /**
  * Shared phone/Wear receiver: platform audio/file I/O and UI state shell backed by the
- * sans-I/O [LiveVoiceReassembler] state machine in `bitchat-core`.
+ * sans-I/O [LiveVoiceReassembler] and [InternetVoicePlaybackCoordinatorFfi] state machines in
+ * `bitchat-core`.
  */
 class LiveVoiceManager private constructor(private val context: Context) {
     companion object {
         private const val TAG = "LiveVoiceManager"
         private const val FINISHED_TTL_MS = 10 * 60 * 1_000L
         private const val FINISHED_FILE_CAP = 32
-        private const val PLAYED_CAP = 64
-        private const val SILENCED_CAP = 64
-        private const val MAX_QUEUED_INTERNET_PLAYBACKS = 4
-        private const val QUEUED_INTERNET_TTL_MS = 45_000L
-        /** How long a fresh clip may take to download and still play aloud by itself. */
-        private const val INTERNET_CLAIM_TTL_MS = 60_000L
 
         // The manager constructor immediately narrows this to context.applicationContext.
         @SuppressLint("StaticFieldLeak")
@@ -150,35 +148,15 @@ class LiveVoiceManager private constructor(private val context: Context) {
 
     private data class FinishedFileEntry(
         val file: File,
-        val isComplete: Boolean,
-        val expiresAtMs: Long
-    )
-
-    private data class InternetPlayback(
-        val key: LiveVoiceKeyFfi,
-        val nickname: String,
-        val file: File,
-        val player: WalkiePlaybackHandle
-    )
-
-    private class QueuedInternetPlayback(
-        val key: LiveVoiceKeyFfi,
-        val nickname: String,
-        val file: File,
         val expiresAtMs: Long
     )
 
     private val reassembler = LiveVoiceReassembler()
+    private val internetCoordinator = InternetVoicePlaybackCoordinatorFfi()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val activeStreams = linkedMapOf<LiveVoiceKeyFfi, StreamHandle>()
     private val finishedFiles = linkedMapOf<LiveVoiceKeyFfi, FinishedFileEntry>()
-    private val playedBursts = linkedMapOf<LiveVoiceKeyFfi, Long>()
-    /** Bursts whose internet copy is being downloaded to play aloud, and when that stops being timely. */
-    private val claimedInternetBursts = linkedMapOf<LiveVoiceKeyFfi, Long>()
-    /** Bursts that were cut off when the headphones went. They only play again if asked to. */
-    private val silencedBursts = linkedSetOf<LiveVoiceKeyFfi>()
-    private val activeInternetPlaybacks = linkedMapOf<LiveVoiceKeyFfi, InternetPlayback>()
-    private val queuedInternetPlaybacks = ArrayDeque<QueuedInternetPlayback>()
+    private val activeInternetPlayers = linkedMapOf<LiveVoiceKeyFfi, WalkiePlaybackHandle>()
     private var deadlineJob: Job? = null
     private val _liveMessageIDs = MutableStateFlow<Set<String>>(emptySet())
     val liveMessageIDs: StateFlow<Set<String>> = _liveMessageIDs.asStateFlow()
@@ -193,14 +171,9 @@ class LiveVoiceManager private constructor(private val context: Context) {
     private val _events = MutableSharedFlow<LiveVoiceEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<LiveVoiceEvent> = _events.asSharedFlow()
 
-    @Volatile private var appForeground = false
-    @Volatile private var visibleScope: LiveVoiceScope? = null
-    @Volatile private var visiblePeerID: String? = null
     /** The live player that holds the speaker, until it has played out its buffered audio. */
     @Volatile private var activePlayer: LivePlaybackHandle? = null
     @Volatile private var activeFilePlayer: WalkiePlaybackHandle? = null
-    @Volatile private var tunedScope: LiveVoiceScope? = null
-    @Volatile private var tunedPeerID: String? = null
 
     @VisibleForTesting
     var filePlayerFactoryForTest:
@@ -213,6 +186,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
     var clockForTest: (() -> Long)? = null
 
     private fun nowMs(): Long = clockForTest?.invoke() ?: System.currentTimeMillis()
+    private fun nowUlong(): ULong = nowMs().coerceAtLeast(0L).toULong()
 
     init {
         liveDirectory().listFiles()
@@ -221,9 +195,15 @@ class LiveVoiceManager private constructor(private val context: Context) {
         onHeadphonesRemoved(context, ::silenceCurrentVoices)
     }
 
+    @Synchronized
     fun setAppForeground(foreground: Boolean) {
-        appForeground = foreground
-        if (!foreground) synchronized(this) { stopPlayingLocked() }
+        val toStop = internetCoordinator.setAppForeground(foreground)
+        if (!foreground) {
+            stopActiveBlePlayersLocked()
+            stopInternetPlayersLocked(toStop)
+            _playbackLevel.value = 0f
+            publishLiveState()
+        }
     }
 
     /**
@@ -234,45 +214,47 @@ class LiveVoiceManager private constructor(private val context: Context) {
      */
     @Synchronized
     private fun silenceCurrentVoices() {
-        silencedBursts += activeStreams.keys + activeInternetPlaybacks.keys +
-            claimedInternetBursts.keys + queuedInternetPlaybacks.map { it.key }
-        while (silencedBursts.size > SILENCED_CAP) silencedBursts.remove(silencedBursts.first())
-        stopPlayingLocked()
+        val toStop = internetCoordinator.silenceCurrentVoices(activeStreams.keys.toList())
+        stopActiveBlePlayersLocked()
+        stopInternetPlayersLocked(toStop)
+        _playbackLevel.value = 0f
+        publishLiveState()
     }
 
-    private fun stopPlayingLocked() {
+    private fun stopActiveBlePlayersLocked() {
         activePlayer?.stop()
         activePlayer = null
         activeStreams.values.forEach { handle ->
             handle.player?.stop()
             handle.player = null
         }
-        stopInternetPlaybacksLocked()
-        claimedInternetBursts.clear()
-        queuedInternetPlaybacks.clear()
-        _playbackLevel.value = 0f
-        publishLiveState()
     }
 
     @Synchronized
     fun showPublicMesh() {
-        visibleScope = LiveVoiceScope.PUBLIC_MESH
-        visiblePeerID = null
-        stopInaudibleInternetPlaybacksLocked()
+        stopInternetPlayersLocked(
+            internetCoordinator.setVisibleConversation(LiveVoiceScopeFfi.PublicMesh, null)
+        )
+        publishLiveState()
     }
 
     @Synchronized
     fun showDirectMessage(peerID: String) {
-        visibleScope = LiveVoiceScope.DIRECT_MESSAGE
-        visiblePeerID = peerID
-        stopInaudibleInternetPlaybacksLocked()
+        stopInternetPlayersLocked(
+            internetCoordinator.setVisibleConversation(LiveVoiceScopeFfi.DirectMessage, peerID)
+        )
+        publishLiveState()
     }
 
     @Synchronized
     fun showGroup(conversationID: String) {
-        visibleScope = LiveVoiceScope.GROUP
-        visiblePeerID = conversationID
-        stopInaudibleInternetPlaybacksLocked()
+        stopInternetPlayersLocked(
+            internetCoordinator.setVisibleConversation(
+                LiveVoiceScopeFfi.Group(conversationID),
+                conversationID
+            )
+        )
+        publishLiveState()
     }
 
     /**
@@ -282,39 +264,31 @@ class LiveVoiceManager private constructor(private val context: Context) {
      */
     @Synchronized
     fun tuneWalkie(scope: LiveVoiceScope, peerID: String?) {
-        tunedPeerID = peerID
-        tunedScope = scope
-        stopInaudibleInternetPlaybacksLocked()
+        stopInternetPlayersLocked(
+            internetCoordinator.setWalkieTuning(scope.toCoreScope(peerID), peerID)
+        )
+        publishLiveState()
     }
 
     /** The walkie-talkie closed: autoplay follows the visible conversation again. */
     @Synchronized
     fun clearWalkieTuning() {
-        tunedScope = null
-        tunedPeerID = null
-        stopInaudibleInternetPlaybacksLocked()
+        stopInternetPlayersLocked(internetCoordinator.setWalkieTuning(null, null))
+        publishLiveState()
     }
 
     @Synchronized
     fun clearVisibleConversation() {
-        visibleScope = null
-        visiblePeerID = null
-        stopInaudibleInternetPlaybacksLocked()
-    }
-
-    private fun stopInaudibleInternetPlaybacksLocked() {
-        stopInternetPlaybacksLocked { key -> !isAudible(key.scope.toAndroidScope(), key.privateConversationID()) }
-        claimedInternetBursts.keys.removeAll { key -> !isAudible(key.scope.toAndroidScope(), key.privateConversationID()) }
-        queuedInternetPlaybacks.removeAll { !isAudible(it.key.scope.toAndroidScope(), it.key.privateConversationID()) }
+        stopInternetPlayersLocked(internetCoordinator.setVisibleConversation(null, null))
         publishLiveState()
     }
 
     @Synchronized
     fun isWalkieTunedToGroup(conversationID: String): Boolean =
-        LiveVoicePreferences.isEnabled(context) &&
-            appForeground &&
-            tunedScope == LiveVoiceScope.GROUP &&
-            tunedPeerID.equals(conversationID, ignoreCase = true)
+        internetCoordinator.isWalkieTunedToGroup(
+            LiveVoicePreferences.isEnabled(context),
+            conversationID
+        )
 
     @Synchronized
     fun canAutoplayInternetGroupBurst(
@@ -322,19 +296,15 @@ class LiveVoiceManager private constructor(private val context: Context) {
         conversationID: String,
         burstID: String
     ): Boolean {
-        if (!LiveVoicePreferences.isEnabled(context) || !appForeground) return false
-        if (!isAudible(LiveVoiceScope.GROUP, conversationID)) return false
-        pruneFinished()
-        prunePlayed()
         val key = internetGroupKey(peerID, conversationID, burstID)
-        if (key in activeStreams) return false
-        if (finishedFiles[key]?.isComplete == true) return false
-        if (key in playedBursts) return false
-        if (key in silencedBursts) return false
-        if ((claimedInternetBursts[key] ?: 0L) > nowMs()) return false
-        if (key in activeInternetPlaybacks) return false
-        if (queuedInternetPlaybacks.any { it.key == key }) return false
-        return true
+        return internetCoordinator.canAutoplayInternetGroupBurst(
+            enabled = LiveVoicePreferences.isEnabled(context),
+            peerId = peerID,
+            conversationId = conversationID,
+            burstId = burstID,
+            bleStreamActive = key in activeStreams,
+            nowMs = nowUlong()
+        )
     }
 
     @Synchronized
@@ -343,10 +313,15 @@ class LiveVoiceManager private constructor(private val context: Context) {
         conversationID: String,
         burstID: String
     ): Boolean {
-        if (!canAutoplayInternetGroupBurst(peerID, conversationID, burstID)) return false
-        claimedInternetBursts[internetGroupKey(peerID, conversationID, burstID)] =
-            nowMs() + INTERNET_CLAIM_TTL_MS
-        return true
+        val key = internetGroupKey(peerID, conversationID, burstID)
+        return internetCoordinator.claimInternetGroupBurst(
+            enabled = LiveVoicePreferences.isEnabled(context),
+            peerId = peerID,
+            conversationId = conversationID,
+            burstId = burstID,
+            bleStreamActive = key in activeStreams,
+            nowMs = nowUlong()
+        )
     }
 
     @Synchronized
@@ -355,7 +330,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
         conversationID: String,
         burstID: String
     ) {
-        claimedInternetBursts.remove(internetGroupKey(peerID, conversationID, burstID))
+        internetCoordinator.releaseInternetGroupBurst(peerID, conversationID, burstID)
     }
 
     /**
@@ -376,88 +351,66 @@ class LiveVoiceManager private constructor(private val context: Context) {
         requireClaim: Boolean = false
     ): Boolean {
         val key = internetGroupKey(peerID, conversationID, burstID)
-        val claimedUntilMs = claimedInternetBursts.remove(key)
-        if (requireClaim && (claimedUntilMs == null || claimedUntilMs <= nowMs())) return false
-        pruneFinished()
-        prunePlayed()
-        activeStreams[key]?.let { handle ->
-            if (file.isFile) handle.downloadedNote = file
-            return false
+        val action = internetCoordinator.submitInternetGroupBurst(
+            enabled = LiveVoicePreferences.isEnabled(context),
+            peerId = peerID,
+            nickname = nickname,
+            conversationId = conversationID,
+            burstId = burstID,
+            filePath = file.absolutePath,
+            fileExists = file.isFile,
+            requireClaim = requireClaim,
+            bleStreamActive = key in activeStreams,
+            bleAudibleActive = hasActiveAudibleBleLocked(),
+            nowMs = nowUlong()
+        )
+        return when (action) {
+            InternetBurstSubmitActionFfi.Rejected -> false
+            InternetBurstSubmitActionFfi.AttachToActiveBle -> {
+                if (file.isFile) activeStreams[key]?.downloadedNote = file
+                false
+            }
+            InternetBurstSubmitActionFfi.Queued -> true
+            is InternetBurstSubmitActionFfi.StartNow ->
+                startInternetPlayerLocked(action.clip, action.stopActiveKeys)
         }
-        if (
-            !file.isFile ||
-            finishedFiles[key]?.isComplete == true ||
-            key in playedBursts ||
-            key in activeInternetPlaybacks ||
-            !canAutoplay(key)
-        ) {
-            return false
-        }
-        // Never cut off a voice that is already playing; delayed clips wait for their turn.
-        if (hasActiveAudibleBleLocked() || activeInternetPlaybacks.isNotEmpty()) {
-            enqueueInternetPlaybackLocked(key, nickname, file)
-            return true
-        }
-        return startInternetGroupPlaybackLocked(key, nickname, file)
     }
 
     /** A live burst is playing aloud, or its last buffered words are. */
     private fun hasActiveAudibleBleLocked(): Boolean =
         activePlayer != null || activeStreams.values.any {
-            it.player != null && isAudible(it.key.scope.toAndroidScope(), it.key.privateConversationID())
+            it.player != null &&
+                internetCoordinator.isAudible(it.key.scope, it.key.privateConversationID())
         }
-
-    private fun enqueueInternetPlaybackLocked(key: LiveVoiceKeyFfi, nickname: String, file: File) {
-        val now = nowMs()
-        queuedInternetPlaybacks.removeAll { it.expiresAtMs <= now }
-        if (queuedInternetPlaybacks.any { it.key == key }) return
-        while (queuedInternetPlaybacks.size >= MAX_QUEUED_INTERNET_PLAYBACKS) {
-            queuedInternetPlaybacks.removeFirst()
-        }
-        queuedInternetPlaybacks.addLast(
-            QueuedInternetPlayback(
-                key = key,
-                nickname = nickname,
-                file = file,
-                expiresAtMs = now + QUEUED_INTERNET_TTL_MS
-            )
-        )
-    }
 
     private fun drainQueuedInternetPlaybackLocked() {
-        if (hasActiveAudibleBleLocked() || activeInternetPlaybacks.isNotEmpty()) return
-        val now = nowMs()
-        pruneFinished()
-        prunePlayed()
-        while (queuedInternetPlaybacks.isNotEmpty()) {
-            val next = queuedInternetPlaybacks.removeFirst()
-            if (next.expiresAtMs <= now) continue
-            if (
-                !next.file.isFile ||
-                next.key in activeStreams ||
-                finishedFiles[next.key]?.isComplete == true ||
-                next.key in playedBursts ||
-                next.key in activeInternetPlaybacks ||
-                !canAutoplay(next.key)
-            ) {
-                continue
-            }
-            if (startInternetGroupPlaybackLocked(next.key, next.nickname, next.file)) {
-                return
-            }
+        val enabled = LiveVoicePreferences.isEnabled(context)
+        val bleKeys = activeStreams.keys.toList()
+        val bleAudible = hasActiveAudibleBleLocked()
+        val now = nowUlong()
+        while (true) {
+            val candidate = internetCoordinator.popNextQueuedCandidate(
+                enabled = enabled,
+                activeBleKeys = bleKeys,
+                bleAudibleActive = bleAudible,
+                nowMs = now
+            ) ?: return
+            if (!File(candidate.filePath).isFile) continue
+            val stopActive = internetCoordinator.beginInternetPlayback(candidate, now)
+            if (startInternetPlayerLocked(candidate, stopActive)) return
         }
     }
 
-    private fun startInternetGroupPlaybackLocked(
-        key: LiveVoiceKeyFfi,
-        nickname: String,
-        file: File
+    private fun startInternetPlayerLocked(
+        clip: InternetVoiceClipFfi,
+        stopActiveKeys: List<LiveVoiceKeyFfi>
     ): Boolean {
+        val key = clip.key
         val conversationID = key.groupConversationID() ?: return false
         val peerID = key.peerId
         val normalizedBurstID = key.burstId
-        recordPlayed(key)
-        stopInternetPlaybacksLocked()
+        val file = File(clip.filePath)
+        stopInternetPlayersLocked(stopActiveKeys)
         _playbackLevel.value = 0f
 
         val createdRef = AtomicReference<WalkiePlaybackHandle?>(null)
@@ -478,8 +431,9 @@ class LiveVoiceManager private constructor(private val context: Context) {
                     return@synchronized
                 }
                 // Whoever stops a player takes it off the list first, so this one ended by itself.
-                val endedByItself = activeInternetPlaybacks[key]?.player === current
-                if (endedByItself) activeInternetPlaybacks.remove(key)
+                val endedByItself = activeInternetPlayers[key] === current &&
+                    internetCoordinator.onInternetPlaybackFinished(key)
+                if (endedByItself) activeInternetPlayers.remove(key)
                 if (activeFilePlayer === current) {
                     activeFilePlayer = null
                     _playbackLevel.value = 0f
@@ -506,6 +460,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
         createdRef.set(player)
         _events.tryEmit(LiveVoiceEvent.Started(peerID, normalizedBurstID, LiveVoiceScope.GROUP))
         if (finishedBeforeInit) {
+            internetCoordinator.onInternetPlaybackFinished(key)
             val (completedNormally, durationMs) = earlyFinish!!
             publishLiveState()
             if (completedNormally) {
@@ -523,7 +478,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
             drainQueuedInternetPlaybackLocked()
         } else {
             activeFilePlayer = player
-            activeInternetPlaybacks[key] = InternetPlayback(key, nickname, file, player)
+            activeInternetPlayers[key] = player
             publishLiveState()
         }
         return true
@@ -557,8 +512,9 @@ class LiveVoiceManager private constructor(private val context: Context) {
             }
             val burstID = VoiceBurstPacket.burstIDHex(packet.burstID)
             val key = LiveVoiceKeyFfi(peerId = peerID, scope = scopeFfi, burstId = burstID)
-            prunePlayed()
-            if (key in playedBursts || key in activeInternetPlaybacks) return@synchronized IngestResult(true)
+            if (internetCoordinator.isPlayedOrActiveInternet(key, nowUlong())) {
+                return@synchronized IngestResult(true)
+            }
             if (key !in activeStreams &&
                 scope == LiveVoiceScope.PUBLIC_MESH &&
                 AppStateStore.refusesPublicStream(peerID, BitchatMessageType.Audio, burstID)
@@ -596,8 +552,9 @@ class LiveVoiceManager private constructor(private val context: Context) {
                 scope = LiveVoiceScopeFfi.Group(route.conversationID),
                 burstId = burstID
             )
-            prunePlayed()
-            if (key in playedBursts || key in activeInternetPlaybacks) return@synchronized IngestResult(true)
+            if (internetCoordinator.isPlayedOrActiveInternet(key, nowUlong())) {
+                return@synchronized IngestResult(true)
+            }
             val existingNote = if (key !in activeStreams) {
                 val note = groupNote(key)
                 // The whole note was already fetched or recorded before this frame arrived.
@@ -678,6 +635,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
                 handle.file.delete()
                 publishLiveState()
             }
+            internetCoordinator.removeFinishedBle(absorption.key)
             val finishedEntry = finishedFiles.remove(absorption.key)
             // A private note that both ends know by the same ID takes that ID, as on iOS, so
             // reactions and receipts can find it. The live bubble it replaces goes.
@@ -697,7 +655,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
                     peerID = peerID,
                     oldID = absorption.finishedMessageId,
                     replacement = replacement,
-                    forceRead = shouldMarkPrivateRead(messageScope, peerID)
+                    forceRead = shouldMarkPrivateRead(scopeFfi, peerID)
                 )
             } else {
                 val isShown = AppStateStore.absorbPublicRecording(
@@ -760,7 +718,8 @@ class LiveVoiceManager private constructor(private val context: Context) {
                 }
 
                 is LiveVoiceNoteAbsorptionFfi.AbsorbedFinished -> {
-                    pruneFinished()
+                    pruneFinishedFiles()
+                    internetCoordinator.removeFinishedBle(absorption.key)
                     val finishedEntry = finishedFiles.remove(absorption.key)
                     val path = finishedEntry?.file?.absolutePath.orEmpty()
                     val row = message.copy(timestamp = Date(absorption.timestampMs.toLong()))
@@ -787,35 +746,27 @@ class LiveVoiceManager private constructor(private val context: Context) {
     /** We are no longer in this group: stop its voices and forget them. */
     @Synchronized
     fun discardGroup(conversationID: String) {
-        queuedInternetPlaybacks.removeAll { it.key.groupConversationID().equals(conversationID, ignoreCase = true) }
         val actions = reassembler.discardGroup(conversationID)
         applyActionsLocked(actions, recipientNickname = "", pendingGroupNote = null)
         finishedFiles.keys.removeAll { it.groupConversationID().equals(conversationID, ignoreCase = true) }
-        playedBursts.keys.removeAll { it.groupConversationID().equals(conversationID, ignoreCase = true) }
-        silencedBursts.removeAll { it.groupConversationID().equals(conversationID, ignoreCase = true) }
-        claimedInternetBursts.keys.removeAll { it.groupConversationID().equals(conversationID, ignoreCase = true) }
-        stopInternetPlaybacksLocked { it.groupConversationID().equals(conversationID, ignoreCase = true) }
+        stopInternetPlayersLocked(internetCoordinator.discardGroup(conversationID))
         rescheduleDeadlineLocked(reassembler.nextDeadlineMs())
         publishLiveState()
     }
 
     @Synchronized
     fun reset() {
-        queuedInternetPlaybacks.clear()
         val actions = reassembler.reset()
         applyActionsLocked(actions, recipientNickname = "", pendingGroupNote = null)
         deadlineJob?.cancel()
         deadlineJob = null
         activePlayer?.stop()
         activePlayer = null
-        stopInternetPlaybacksLocked()
+        stopInternetPlayersLocked(internetCoordinator.reset())
         activeFilePlayer?.stop()
         activeFilePlayer = null
         _playbackLevel.value = 0f
         finishedFiles.clear()
-        playedBursts.clear()
-        silencedBursts.clear()
-        claimedInternetBursts.clear()
         publishLiveState()
     }
 
@@ -872,14 +823,14 @@ class LiveVoiceManager private constructor(private val context: Context) {
             senderPeerID = key.peerId
         )
         if (conversationID != null) {
-            val isRead = shouldMarkPrivateRead(key.scope.toAndroidScope(), conversationID)
+            val isRead = shouldMarkPrivateRead(key.scope, conversationID)
             if (note != null) AppStateStore.upsertPrivateMessage(conversationID, message, isRead)
             else AppStateStore.addPrivateMessage(conversationID, message, isRead)
         } else {
             AppStateStore.addPublicMessage(message, isLive = true)
         }
-        val player = if (canAutoplay(key)) {
-            stopInternetPlaybacksLocked()
+        val player = if (internetCoordinator.canAutoplayKey(LiveVoicePreferences.isEnabled(context), key)) {
+            stopInternetPlayersLocked(internetCoordinator.stopAllInternetPlaybacks())
             activePlayer?.stop()
             lateinit var created: LivePlaybackHandle
             // Only the newest player may drive the level; a superseded one finishing late
@@ -926,7 +877,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
             finalizedFileName(summary.key)
         )
         fallback.delete()
-        if (summary.isComplete) recordPlayed(summary.key)
+        internetCoordinator.recordBleFinished(summary.key, summary.isComplete, note != null, nowUlong())
         val keepsRecording = note == null || (summary.isComplete && showsRecording(handle))
         val restoredNote = if (note != null && !keepsRecording) showNote(handle, note) else null
         if (handle.file.renameTo(fallback)) handle.file = fallback
@@ -939,7 +890,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
                 AppStateStore.upsertPrivateMessage(
                     conversationID,
                     finalizedMessage,
-                    shouldMarkPrivateRead(androidScope, conversationID)
+                    shouldMarkPrivateRead(summary.key.scope, conversationID)
                 )
             }
         } else {
@@ -947,12 +898,11 @@ class LiveVoiceManager private constructor(private val context: Context) {
             if (!isShown) handle.file.delete()
         }
 
-        pruneFinished()
+        pruneFinishedFiles()
         if (note == null) {
             finishedFiles[summary.key] = FinishedFileEntry(
                 file = handle.file,
-                isComplete = summary.isComplete,
-                expiresAtMs = System.currentTimeMillis() + FINISHED_TTL_MS
+                expiresAtMs = nowMs() + FINISHED_TTL_MS
             )
             while (finishedFiles.size > FINISHED_FILE_CAP) {
                 val oldest = finishedFiles.minByOrNull { it.value.expiresAtMs }?.key ?: break
@@ -1030,7 +980,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
     /** The stream lost parts of the burst, but its whole recording is already here. */
     private fun queueDownloadedNoteLocked(handle: StreamHandle) {
         val file = handle.downloadedNote ?: return
-        enqueueInternetPlaybackLocked(handle.key, handle.nickname, file)
+        internetCoordinator.enqueueFallbackClip(handle.key, handle.nickname, file.absolutePath, nowUlong())
     }
 
     private fun rescheduleDeadlineLocked(nextDeadlineMs: ULong?) {
@@ -1055,7 +1005,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
             peerID = conversationID,
             oldID = liveID,
             replacement = row,
-            forceRead = shouldMarkPrivateRead(LiveVoiceScope.GROUP, conversationID)
+            forceRead = shouldMarkPrivateRead(LiveVoiceScopeFfi.Group(conversationID), conversationID)
         )
 
     private fun groupNoteBurstID(message: BitchatMessage): String? {
@@ -1087,7 +1037,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
         AppStateStore.upsertPrivateMessage(
             conversationID,
             restored,
-            shouldMarkPrivateRead(LiveVoiceScope.GROUP, conversationID)
+            shouldMarkPrivateRead(LiveVoiceScopeFfi.Group(conversationID), conversationID)
         )
         return restored
     }
@@ -1119,7 +1069,7 @@ class LiveVoiceManager private constructor(private val context: Context) {
                 transport = LiveVoiceTransport.MESH
             )
         }
-        val internetTalkers = activeInternetPlaybacks.values.map {
+        val internetTalkers = internetCoordinator.activeInternetClips().map {
             LiveTalker(
                 peerID = it.key.peerId,
                 nickname = it.nickname,
@@ -1144,39 +1094,20 @@ class LiveVoiceManager private constructor(private val context: Context) {
         burstId = burstID.lowercase()
     )
 
-    private fun stopInternetPlaybacksLocked(predicate: (LiveVoiceKeyFfi) -> Boolean = { true }) {
-        val toStop = activeInternetPlaybacks.entries.filter { predicate(it.key) }
-        if (toStop.isEmpty()) return
-        toStop.forEach { (key, playback) ->
-            activeInternetPlaybacks.remove(key)
-            if (activeFilePlayer === playback.player) {
+    private fun stopInternetPlayersLocked(keys: List<LiveVoiceKeyFfi>) {
+        if (keys.isEmpty()) return
+        keys.forEach { key ->
+            val player = activeInternetPlayers.remove(key) ?: return@forEach
+            if (activeFilePlayer === player) {
                 activeFilePlayer = null
                 _playbackLevel.value = 0f
             }
-            playback.player.stop()
+            player.stop()
         }
     }
 
-    private fun prunePlayed() {
-        val now = System.currentTimeMillis()
-        playedBursts.entries.removeAll { it.value <= now }
-        while (playedBursts.size > PLAYED_CAP) {
-            val oldest = playedBursts.minByOrNull { it.value }?.key ?: break
-            playedBursts.remove(oldest)
-        }
-    }
-
-    private fun recordPlayed(key: LiveVoiceKeyFfi) {
-        prunePlayed()
-        while (playedBursts.size >= PLAYED_CAP) {
-            val oldest = playedBursts.minByOrNull { it.value }?.key ?: break
-            playedBursts.remove(oldest)
-        }
-        playedBursts[key] = System.currentTimeMillis() + FINISHED_TTL_MS
-    }
-
-    private fun pruneFinished() {
-        val now = System.currentTimeMillis()
+    private fun pruneFinishedFiles() {
+        val now = nowMs()
         finishedFiles.entries.removeAll { it.value.expiresAtMs <= now }
         while (finishedFiles.size > FINISHED_FILE_CAP) {
             val oldest = finishedFiles.minByOrNull { it.value.expiresAtMs }?.key ?: break
@@ -1184,30 +1115,24 @@ class LiveVoiceManager private constructor(private val context: Context) {
         }
     }
 
-    private fun canAutoplay(key: LiveVoiceKeyFfi): Boolean =
-        LiveVoicePreferences.isEnabled(context) && appForeground && key !in silencedBursts &&
-            isAudible(key.scope.toAndroidScope(), key.privateConversationID())
-
-    private fun isAudible(scope: LiveVoiceScope, conversationID: String?): Boolean {
-        val tuned = tunedScope ?: return isVisible(scope, conversationID)
-        return tuned == scope && (scope == LiveVoiceScope.PUBLIC_MESH ||
-            tunedPeerID.equals(conversationID, ignoreCase = true))
-    }
-
-    private fun isVisible(scope: LiveVoiceScope, conversationID: String?): Boolean =
-        appForeground &&
-            visibleScope == scope &&
-            (scope == LiveVoiceScope.PUBLIC_MESH || visiblePeerID == conversationID)
-
     /**
-     * Separate from [isVisible]/[isAudible]: audio may keep playing on Info/Shared Media pages,
+     * Separate from [isAudible]: audio may keep playing on Info/Shared Media pages,
      * while private messages are only marked read when the thread or tuned walkie is active.
      */
-    private fun shouldMarkPrivateRead(scope: LiveVoiceScope, conversationID: String): Boolean =
-        AppStateStore.isViewingPrivateConversation(conversationID) ||
-            (appForeground && tunedScope == scope && tunedPeerID.equals(conversationID, ignoreCase = true))
+    private fun shouldMarkPrivateRead(scope: LiveVoiceScopeFfi, conversationID: String): Boolean =
+        internetCoordinator.shouldMarkPrivateRead(
+            isViewingPrivate = AppStateStore.isViewingPrivateConversation(conversationID),
+            scope = scope,
+            conversationId = conversationID
+        )
 
     private fun liveDirectory(): File = File(context.cacheDir, "files/incoming").apply { mkdirs() }
+
+    private fun LiveVoiceScope.toCoreScope(peerID: String?): LiveVoiceScopeFfi = when (this) {
+        LiveVoiceScope.DIRECT_MESSAGE -> LiveVoiceScopeFfi.DirectMessage
+        LiveVoiceScope.PUBLIC_MESH -> LiveVoiceScopeFfi.PublicMesh
+        LiveVoiceScope.GROUP -> LiveVoiceScopeFfi.Group(peerID.orEmpty())
+    }
 
     private fun LiveVoiceScopeFfi.toAndroidScope(): LiveVoiceScope = when (this) {
         LiveVoiceScopeFfi.DirectMessage -> LiveVoiceScope.DIRECT_MESSAGE

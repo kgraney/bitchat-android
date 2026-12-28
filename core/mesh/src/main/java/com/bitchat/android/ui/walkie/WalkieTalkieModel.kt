@@ -2,8 +2,25 @@ package com.bitchat.android.ui.walkie
 
 import com.bitchat.android.features.voice.LiveTalker
 import com.bitchat.android.features.voice.LiveVoiceScope
-import kotlin.math.log10
-import kotlin.math.roundToInt
+import com.bitchat.android.features.voice.LiveVoiceTransport
+import com.bitchat.core.LiveVoiceScopeFfi
+import com.bitchat.core.WalkieGroupChannelFfi
+import com.bitchat.core.WalkiePeerNicknameFfi
+import com.bitchat.core.WalkieReadinessFfi
+import com.bitchat.core.WalkieTalkerFfi
+import com.bitchat.core.WalkieTargetFfi
+import com.bitchat.core.WalkieVoiceTransportFfi
+import com.bitchat.core.walkieChannels
+import com.bitchat.core.walkieClockLabel
+import com.bitchat.core.walkieIsCancelGesture
+import com.bitchat.core.walkieIsCancelGestureOffKey
+import com.bitchat.core.walkieIsNearLimit
+import com.bitchat.core.walkieMicLevel
+import com.bitchat.core.walkieNearestStation
+import com.bitchat.core.walkieProgress
+import com.bitchat.core.walkieReadiness
+import com.bitchat.core.walkieTalkerFor
+import com.bitchat.core.walkieTargetChannelKey
 
 /** The conversation a walkie-talkie session talks into. It never changes while the screen is open. */
 sealed interface WalkieTarget {
@@ -30,16 +47,38 @@ sealed interface WalkieTarget {
     }
 }
 
+private fun WalkieTarget.toCore(): WalkieTargetFfi = when (this) {
+    WalkieTarget.PublicMesh -> WalkieTargetFfi.PublicMesh
+    is WalkieTarget.Direct -> WalkieTargetFfi.Direct(
+        peerId = peerID,
+        meshPeerId = meshPeerID,
+        displayName = displayName
+    )
+    is WalkieTarget.Group -> WalkieTargetFfi.Group(
+        conversationId = conversationID,
+        name = name
+    )
+}
+
+private fun WalkieTargetFfi.toAndroid(): WalkieTarget = when (this) {
+    WalkieTargetFfi.PublicMesh -> WalkieTarget.PublicMesh
+    is WalkieTargetFfi.Direct -> WalkieTarget.Direct(
+        peerID = peerId,
+        meshPeerID = meshPeerId,
+        displayName = displayName
+    )
+    is WalkieTargetFfi.Group -> WalkieTarget.Group(
+        conversationID = conversationId,
+        name = name
+    )
+}
+
 /**
  * A stable identity for a channel, so the phone's tuner can stay on it while the list around it
  * changes (people arrive and leave, nicknames change).
  */
 val WalkieTarget.channelKey: String
-    get() = when (this) {
-        WalkieTarget.PublicMesh -> "#mesh"
-        is WalkieTarget.Direct -> "dm:" + meshPeerID.lowercase()
-        is WalkieTarget.Group -> "group:" + conversationID.lowercase()
-    }
+    get() = walkieTargetChannelKey(toCore())
 
 /** What a hold on the pad will do right now, before anyone presses it. */
 enum class WalkieReadiness {
@@ -56,7 +95,7 @@ enum class WalkieReadiness {
     LIVE_OFF
 }
 
-/** Pure rules behind the walkie-talkie screen, kept apart from Compose so they can be tested. */
+/** Pure rules behind the walkie-talkie screen, delegated to `bitchat-core`. */
 object WalkieTalkieRules {
     /** Longest single transmission. Matches a radio's "keep it short" etiquette, well under iOS's cap. */
     const val MAX_TRANSMISSION_MS = 60_000L
@@ -75,68 +114,84 @@ object WalkieTalkieRules {
         liveVoiceEnabled: Boolean,
         canStreamLive: Boolean,
         canReachInternet: Boolean = false
-    ): WalkieReadiness = when {
-        !liveVoiceEnabled -> WalkieReadiness.LIVE_OFF
-        canStreamLive -> WalkieReadiness.LIVE
-        canReachInternet -> WalkieReadiness.INTERNET
-        else -> WalkieReadiness.VOICE_NOTE
+    ): WalkieReadiness = when (walkieReadiness(liveVoiceEnabled, canStreamLive, canReachInternet)) {
+        WalkieReadinessFfi.LIVE -> WalkieReadiness.LIVE
+        WalkieReadinessFfi.INTERNET -> WalkieReadiness.INTERNET
+        WalkieReadinessFfi.VOICE_NOTE -> WalkieReadiness.VOICE_NOTE
+        WalkieReadinessFfi.LIVE_OFF -> WalkieReadiness.LIVE_OFF
     }
 
     /** The person currently talking into [target], if any. The newest talker wins. */
-    fun talkerFor(target: WalkieTarget, talkers: List<LiveTalker>): LiveTalker? = when (target) {
-        WalkieTarget.PublicMesh -> talkers.lastOrNull { it.scope == LiveVoiceScope.PUBLIC_MESH }
-        is WalkieTarget.Direct -> talkers.lastOrNull {
-            it.scope == LiveVoiceScope.DIRECT_MESSAGE &&
-                (it.peerID.equals(target.meshPeerID, ignoreCase = true) ||
-                    it.peerID.equals(target.peerID, ignoreCase = true))
+    fun talkerFor(target: WalkieTarget, talkers: List<LiveTalker>): LiveTalker? =
+        walkieTalkerFor(
+            target = target.toCore(),
+            talkers = talkers.map { t ->
+                WalkieTalkerFfi(
+                    peerId = t.peerID,
+                    nickname = t.nickname,
+                    scope = when (t.scope) {
+                        LiveVoiceScope.DIRECT_MESSAGE -> LiveVoiceScopeFfi.DirectMessage
+                        LiveVoiceScope.PUBLIC_MESH -> LiveVoiceScopeFfi.PublicMesh
+                        LiveVoiceScope.GROUP -> LiveVoiceScopeFfi.Group(
+                            conversationId = t.groupConversationID.orEmpty()
+                        )
+                    },
+                    transport = when (t.transport) {
+                        LiveVoiceTransport.MESH -> WalkieVoiceTransportFfi.MESH
+                        LiveVoiceTransport.INTERNET -> WalkieVoiceTransportFfi.INTERNET
+                    }
+                )
+            }
+        )?.let { matched ->
+            LiveTalker(
+                peerID = matched.peerId,
+                nickname = matched.nickname,
+                scope = when (matched.scope) {
+                    LiveVoiceScopeFfi.DirectMessage -> LiveVoiceScope.DIRECT_MESSAGE
+                    LiveVoiceScopeFfi.PublicMesh -> LiveVoiceScope.PUBLIC_MESH
+                    is LiveVoiceScopeFfi.Group -> LiveVoiceScope.GROUP
+                },
+                groupConversationID = (matched.scope as? LiveVoiceScopeFfi.Group)?.conversationId,
+                transport = when (matched.transport) {
+                    WalkieVoiceTransportFfi.MESH -> LiveVoiceTransport.MESH
+                    WalkieVoiceTransportFfi.INTERNET -> LiveVoiceTransport.INTERNET
+                }
+            )
         }
-        is WalkieTarget.Group -> talkers.lastOrNull {
-            it.scope == LiveVoiceScope.GROUP &&
-                it.groupConversationID.equals(target.conversationID, ignoreCase = true)
-        }
-    }
 
     /**
      * Maps a raw 16-bit peak amplitude to 0..1 on a log scale, so quiet speech still moves the
      * meter while shouting does not pin it.
      */
-    fun micLevel(peakAmplitude: Int): Float {
-        if (peakAmplitude <= 0) return 0f
-        val db = log10(peakAmplitude.toDouble())
-        // ~200 (room noise) reads as silence, ~20 000 (loud speech) as full scale.
-        return ((db - 2.3) / 2.0).coerceIn(0.0, 1.0).toFloat()
-    }
+    fun micLevel(peakAmplitude: Int): Float = walkieMicLevel(peakAmplitude)
 
     /** True once the finger has travelled far enough from the pad's centre to mean "cancel". */
     fun isCancelGesture(distanceFromCenterPx: Float, padRadiusPx: Float): Boolean =
-        distanceFromCenterPx > padRadiusPx * CANCEL_DISTANCE_FACTOR
+        walkieIsCancelGesture(distanceFromCenterPx, padRadiusPx)
 
     /** Fraction of the transmission budget used, for the progress ring. */
-    fun progress(elapsedMs: Long): Float =
-        (elapsedMs.toFloat() / MAX_TRANSMISSION_MS).coerceIn(0f, 1f)
+    fun progress(elapsedMs: Long): Float = walkieProgress(elapsedMs)
 
-    fun isNearLimit(elapsedMs: Long): Boolean =
-        elapsedMs >= MAX_TRANSMISSION_MS - WARNING_WINDOW_MS
+    fun isNearLimit(elapsedMs: Long): Boolean = walkieIsNearLimit(elapsedMs)
 
     /** `m:ss`, the way a radio's display would show it. */
-    fun clockLabel(elapsedMs: Long): String {
-        val totalSeconds = (elapsedMs.coerceAtLeast(0L) / 1_000L)
-        return String.format(java.util.Locale.ROOT, "%d:%02d", totalSeconds / 60, totalSeconds % 60)
-    }
+    fun clockLabel(elapsedMs: Long): String = walkieClockLabel(elapsedMs)
 
     /**
      * True once the finger has left a rectangular talk key by more than [slopPx] on any side.
-     * The phone's key spans the bottom of the screen, so in practice this means sliding up off
-     * it, into the tape above.
      */
-    fun isCancelGestureOffKey(x: Float, y: Float, width: Float, height: Float, slopPx: Float): Boolean =
-        x < -slopPx || y < -slopPx || x > width + slopPx || y > height + slopPx
+    fun isCancelGestureOffKey(
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float,
+        slopPx: Float
+    ): Boolean = walkieIsCancelGestureOffKey(x, y, width, height, slopPx)
 
     /**
      * Every channel the tuner offers, in a fixed order so stations never jump under the needle:
      * `#mesh` first, then the private [groups], then one DM per connected mesh peer, each
-     * alphabetically. The [selected] channel is always kept, even after its peer drops off or we
-     * leave the group, so the target never silently becomes another one mid-conversation.
+     * alphabetically. The [selected] channel is always kept.
      */
     fun channels(
         selected: WalkieTarget,
@@ -144,41 +199,19 @@ object WalkieTalkieRules {
         myPeerID: String,
         nicknames: Map<String, String>,
         groups: List<WalkieTarget.Group> = emptyList()
-    ): List<WalkieTarget> {
-        val direct = linkedMapOf<String, WalkieTarget.Direct>()
-        connectedPeerIDs
-            .filter { it.isNotBlank() && !it.equals(myPeerID, ignoreCase = true) }
-            .forEach { peerID ->
-                val name = nicknames[peerID]?.takeIf { it.isNotBlank() } ?: peerID.take(8)
-                val channel = WalkieTarget.Direct(peerID = peerID, meshPeerID = peerID, displayName = name)
-                direct[channel.channelKey] = channel
-            }
-        // The opened DM keeps its own conversation ID, which may differ from the mesh peer ID.
-        if (selected is WalkieTarget.Direct) {
-            direct[selected.channelKey] = direct[selected.channelKey]
-                ?.let { selected.copy(displayName = it.displayName) }
-                ?: selected
+    ): List<WalkieTarget> = walkieChannels(
+        selected = selected.toCore(),
+        connectedPeerIds = connectedPeerIDs,
+        myPeerId = myPeerID,
+        nicknames = nicknames.map { (peerId, nickname) ->
+            WalkiePeerNicknameFfi(peerId = peerId, nickname = nickname)
+        },
+        groups = groups.map { g ->
+            WalkieGroupChannelFfi(conversationId = g.conversationID, name = g.name)
         }
-        val sorted = direct.values.sortedWith(
-            compareBy<WalkieTarget.Direct, String>(String.CASE_INSENSITIVE_ORDER) { it.displayName }
-                .thenBy { it.meshPeerID.lowercase() }
-        )
-        val joined = if (
-            selected is WalkieTarget.Group && groups.none { it.channelKey == selected.channelKey }
-        ) groups + selected else groups
-        val sortedGroups = joined.sortedWith(
-            compareBy<WalkieTarget.Group, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
-                .thenBy { it.conversationID }
-        )
-        return listOf(WalkieTarget.PublicMesh) + sortedGroups + sorted
-    }
+    ).map { it.toAndroid() }
 
     /** The station nearest a tuner scroll offset, where station `i` sits at `i * spacingPx`. */
-    fun nearestStation(offsetPx: Float, spacingPx: Float, count: Int): Int {
-        if (count <= 0 || spacingPx <= 0f) return 0
-        return (offsetPx / spacingPx).roundToInt().coerceIn(0, count - 1)
-    }
-
-    /** Slide this many pad radii from the centre to arm cancel. */
-    private const val CANCEL_DISTANCE_FACTOR = 1.6f
+    fun nearestStation(offsetPx: Float, spacingPx: Float, count: Int): Int =
+        walkieNearestStation(offsetPx, spacingPx, count)
 }

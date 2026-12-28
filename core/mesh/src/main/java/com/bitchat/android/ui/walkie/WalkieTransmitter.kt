@@ -1,6 +1,9 @@
 package com.bitchat.android.ui.walkie
 
 import com.bitchat.android.features.voice.VoiceRecorder
+import com.bitchat.core.WalkieTransmitOutcomeFfi
+import com.bitchat.core.WalkieTransmitPhaseFfi
+import com.bitchat.core.WalkieTransmitterFsmFfi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -75,8 +78,8 @@ enum class WalkieOutcome {
  * One press-and-hold transmission at a time: opens the recorder on press, meters it while held,
  * and on release either seals and sends the note or throws it away.
  *
- * Every path that opens the microphone closes it, including the hosting scope being cancelled
- * mid-hold, so leaving the screen can never leave the microphone running.
+ * State transitions, minimum-hold gating, tail policy, and outcome classification are delegated
+ * to `bitchat-core`'s [WalkieTransmitterFsmFfi].
  */
 class WalkieTransmitter(
     private val scope: CoroutineScope,
@@ -87,6 +90,8 @@ class WalkieTransmitter(
     private val meterIntervalMs: Long = 50L,
     private val onSendClip: ((WalkieRecordedClip) -> Unit)? = null
 ) {
+    private val fsm = WalkieTransmitterFsmFfi()
+
     private val _state = MutableStateFlow<WalkieTransmitState>(WalkieTransmitState.Idle)
     val state: StateFlow<WalkieTransmitState> = _state.asStateFlow()
 
@@ -102,10 +107,10 @@ class WalkieTransmitter(
 
     /** Starts a transmission. Returns false when one is already in progress. */
     fun press(): Boolean {
-        if (_state.value != WalkieTransmitState.Idle) return false
+        if (!fsm.press()) return false
         val signal = CompletableDeferred<Boolean>()
         release = signal
-        _state.value = WalkieTransmitState.Starting
+        _state.value = fsm.phase().toAndroid()
         scope.launch { transmit(signal) }
         return true
     }
@@ -118,7 +123,7 @@ class WalkieTransmitter(
     private suspend fun transmit(signal: CompletableDeferred<Boolean>) {
         val recorder = runCatching(recorderFactory).getOrNull()
         if (recorder == null) {
-            finish(WalkieOutcome.FAILED)
+            finish(fsm.onStartFailed().toAndroid())
             return
         }
         var stopped = false
@@ -127,27 +132,27 @@ class WalkieTransmitter(
             if (file == null) {
                 stopped = true
                 withContext(NonCancellable + ioDispatcher) { runCatching { recorder.stop(canceled = true) } }
-                finish(WalkieOutcome.FAILED)
+                finish(fsm.onStartFailed().toAndroid())
                 return
             }
-            val startedAt = clock()
-            val isLive = recorder.isLive
-            _state.value = WalkieTransmitState.OnAir(startedAt, isLive)
+            val startedAt = clock().coerceAtLeast(0L)
+            fsm.onStarted(startedAt.toULong(), recorder.isLive)
+            _state.value = fsm.phase().toAndroid()
 
             val meter = scope.launch {
                 while (isActive) {
-                    _micLevel.value = WalkieTalkieRules.micLevel(runCatching { recorder.pollAmplitude() }.getOrDefault(0))
+                    _micLevel.value = WalkieTalkieRules.micLevel(
+                        runCatching { recorder.pollAmplitude() }.getOrDefault(0)
+                    )
                     delay(meterIntervalMs)
                 }
             }
             // null: the hold ran into the cap and is sent as it stands.
             val cancel = withTimeoutOrNull(WalkieTalkieRules.MAX_TRANSMISSION_MS) { signal.await() }
-            // Judge the hold itself, before the tail: the tail must not lift a tap over the minimum.
-            val tooShort = cancel == false && clock() - startedAt < WalkieTalkieRules.MIN_TRANSMISSION_MS
-            val discard = cancel == true || tooShort
-            if (!discard) {
-                _state.value = WalkieTransmitState.Sending(isLive)
-                delay(WalkieTalkieRules.RELEASE_TAIL_MS)
+            val plan = fsm.evaluateRelease(cancel, clock().coerceAtLeast(0L).toULong())
+            if (!plan.discard) {
+                _state.value = fsm.phase().toAndroid()
+                delay(plan.captureTailMs.toLong())
             }
             meter.cancel()
             _micLevel.value = 0f
@@ -155,31 +160,31 @@ class WalkieTransmitter(
             stopped = true
             // Discarded holds stop as canceled, so live listeners get the cancel and no note follows.
             val result = withContext(NonCancellable + ioDispatcher) {
-                runCatching { recorder.stop(canceled = discard) }.getOrNull()
+                runCatching { recorder.stop(canceled = plan.discard) }.getOrNull()
             }
-            val outcome = when {
-                cancel == true -> WalkieOutcome.CANCELED
-                tooShort || result == null -> WalkieOutcome.TOO_SHORT
-                cancel == null -> WalkieOutcome.SENT_AT_LIMIT
-                else -> WalkieOutcome.SENT
-            }
-            if (outcome == WalkieOutcome.SENT || outcome == WalkieOutcome.SENT_AT_LIMIT) {
-                val durationMs = recorder.lastDurationMs.takeIf { it > 0L }
-                    ?: (clock() - startedAt).coerceAtLeast(0L)
+            val decision = fsm.finishStop(
+                cancel = cancel,
+                tooShort = plan.tooShort,
+                hasFile = result != null,
+                recorderDurationMs = recorder.lastDurationMs.coerceAtLeast(0L).toULong(),
+                nowMs = clock().coerceAtLeast(0L).toULong()
+            )
+            if (decision.shouldSend) {
                 val clip = WalkieRecordedClip(
                     filePath = result!!.absolutePath,
                     burstIDHex = recorder.burstIDHex,
-                    durationMs = durationMs,
+                    durationMs = decision.effectiveDurationMs.toLong(),
                     streamedLiveOverMesh = recorder.streamedLiveOverMesh
                 )
                 onSendClip?.invoke(clip) ?: onSend(clip.filePath)
             } else {
                 result?.let { runCatching { it.delete() } }
             }
-            finish(outcome)
+            finish(decision.outcome.toAndroid())
         } finally {
             if (!stopped) {
                 // The hosting scope went away mid-hold: close the microphone and drop the audio.
+                fsm.abort()
                 _micLevel.value = 0f
                 _state.value = WalkieTransmitState.Idle
                 release = null
@@ -192,7 +197,25 @@ class WalkieTransmitter(
 
     private fun finish(outcome: WalkieOutcome) {
         release = null
-        _state.value = WalkieTransmitState.Idle
+        _state.value = fsm.phase().toAndroid()
         _outcomes.tryEmit(outcome)
+    }
+
+    private fun WalkieTransmitPhaseFfi.toAndroid(): WalkieTransmitState = when (this) {
+        WalkieTransmitPhaseFfi.Idle -> WalkieTransmitState.Idle
+        WalkieTransmitPhaseFfi.Starting -> WalkieTransmitState.Starting
+        is WalkieTransmitPhaseFfi.OnAir -> WalkieTransmitState.OnAir(
+            startedAtMs = startedAtMs.toLong(),
+            isLive = isLive
+        )
+        is WalkieTransmitPhaseFfi.Sending -> WalkieTransmitState.Sending(isLive = isLive)
+    }
+
+    private fun WalkieTransmitOutcomeFfi.toAndroid(): WalkieOutcome = when (this) {
+        WalkieTransmitOutcomeFfi.SENT -> WalkieOutcome.SENT
+        WalkieTransmitOutcomeFfi.SENT_AT_LIMIT -> WalkieOutcome.SENT_AT_LIMIT
+        WalkieTransmitOutcomeFfi.CANCELED -> WalkieOutcome.CANCELED
+        WalkieTransmitOutcomeFfi.TOO_SHORT -> WalkieOutcome.TOO_SHORT
+        WalkieTransmitOutcomeFfi.FAILED -> WalkieOutcome.FAILED
     }
 }
