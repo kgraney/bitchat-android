@@ -237,10 +237,14 @@ class ConversationRepository constructor(
         false
     }
 
-    fun updateDeliveryStatus(messageID: String, status: DeliveryStatus) {
+    fun updateDeliveryStatus(
+        messageID: String,
+        status: DeliveryStatus,
+        receiptScopes: Set<String>? = null
+    ) {
         scope.launch {
             try {
-                database.updateDeliveryStatus(messageID, status)
+                database.updateDeliveryStatus(messageID, status, receiptScopes)
             } catch (error: Exception) {
                 Log.e(TAG, "Unable to persist delivery status: ${error.message}")
             }
@@ -292,6 +296,17 @@ class ConversationRepository constructor(
                 publishUnread()
             } catch (error: Exception) {
                 Log.e(TAG, "Unable to merge conversation aliases: ${error.message}")
+            }
+        }
+    }
+
+    /** Moves the messages stored under [oldConversationID]. Does nothing if there are none. */
+    fun moveConversation(oldConversationID: String, newConversationID: String) {
+        scope.launch {
+            try {
+                database.moveConversation(oldConversationID, newConversationID)
+            } catch (error: Exception) {
+                Log.e(TAG, "Unable to move conversation: ${error.message}")
             }
         }
     }
@@ -1184,7 +1199,12 @@ internal class ConversationDatabase(
         )
     }
 
-    fun updateDeliveryStatus(messageID: String, status: DeliveryStatus) {
+    /** With [receiptScopes], only updates a message in a chat known by one of those IDs. */
+    fun updateDeliveryStatus(
+        messageID: String,
+        status: DeliveryStatus,
+        receiptScopes: Set<String>? = null
+    ) {
         val db = writableDatabase
         var found = false
         val existing = db.rawQuery(
@@ -1204,6 +1224,7 @@ internal class ConversationDatabase(
 
         if (!found) return
         if (!existing.canBecome(status)) return
+        if (receiptScopes != null && !isMessageInScopes(db, messageID, receiptScopes)) return
         db.inTransaction {
             val current = rawQuery(
                 "SELECT ${MESSAGE_COLUMNS.joinToString(",")} " +
@@ -1295,6 +1316,24 @@ internal class ConversationDatabase(
                 db = this,
                 targetConversationID = targetConversationID,
                 aliases = aliases + targetConversationID,
+                displayName = null,
+                now = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun moveConversation(oldConversationID: String, newConversationID: String) {
+        if (oldConversationID.isBlank() || newConversationID.isBlank()) return
+        writableDatabase.inTransaction {
+            val messageCount = longForQuery(
+                "SELECT COUNT(*) FROM private_messages WHERE conversation_id = ? COLLATE NOCASE",
+                arrayOf(oldConversationID)
+            )
+            if (messageCount == 0L) return@inTransaction
+            mergeAliasesLocked(
+                db = this,
+                targetConversationID = newConversationID,
+                aliases = setOf(oldConversationID, newConversationID),
                 displayName = null,
                 now = System.currentTimeMillis()
             )
@@ -1796,6 +1835,17 @@ internal class ConversationDatabase(
             "conversation_id = ? COLLATE NOCASE",
             arrayOf(conversationID)
         )
+    }
+
+    private fun isMessageInScopes(db: SQLiteDatabase, messageID: String, scopes: Set<String>): Boolean {
+        val conversationID = db.rawQuery(
+            "SELECT conversation_id FROM private_messages WHERE message_id = ?",
+            arrayOf(messageID)
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else return false }
+        return scopes.any { scope ->
+            scope.equals(conversationID, ignoreCase = true) ||
+                resolveStoredConversationLocked(db, scope).equals(conversationID, ignoreCase = true)
+        }
     }
 
     private fun resolveStoredConversationLocked(db: SQLiteDatabase, value: String): String {

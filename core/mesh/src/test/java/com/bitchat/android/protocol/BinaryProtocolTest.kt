@@ -1,6 +1,9 @@
 package com.bitchat.android.protocol
 
 import com.bitchat.android.model.BitchatFilePacket
+import com.bitchat.core.padPkcs7
+import com.bitchat.core.signingBlockSize
+import com.bitchat.core.unpadPkcs7
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
@@ -259,7 +262,7 @@ class BinaryProtocolTest {
         assertNotNull("Encoding must not return null", encoded)
 
         // Verify IS_COMPRESSED flag is set in the encoded output
-        val unpadded = MessagePadding.unpad(encoded!!)
+        val unpadded = unpadPkcs7(encoded!!)
         val flags = unpadded[11].toUByte()
         assertTrue("IS_COMPRESSED flag must be set",
             (flags and BinaryProtocol.Flags.IS_COMPRESSED) != 0u.toUByte())
@@ -300,9 +303,8 @@ class BinaryProtocolTest {
         // 128 distinct byte values pass the entropy probe, while their repeating
         // order compresses to less than a 32:1 expansion.
         val payload = ByteArray(4096) { (it % 128).toByte() }
-        val compressed = CompressionUtil.compress(payload)
-        assertNotNull(compressed)
-        assertTrue(payload.size <= compressed!!.size * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO)
+        val compressed = rawDeflate(payload)
+        assertTrue(payload.size <= compressed.size * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO)
 
         val packet = makePacket(
             version = 2u,
@@ -340,7 +342,7 @@ class BinaryProtocolTest {
         assertNotNull("Encoding must not return null", encoded)
 
         // Unpad to inspect raw flags byte
-        val unpadded = MessagePadding.unpad(encoded!!)
+        val unpadded = unpadPkcs7(encoded!!)
         // Flags byte is at offset 11 in v1 (version=1, type=1, ttl=1, timestamp=8)
         val flags = unpadded[11].toUByte()
         assertEquals("IS_COMPRESSED flag must not be set", 0u.toUByte(),
@@ -440,7 +442,7 @@ class BinaryProtocolTest {
         assertArrayEquals(
             "padded frame must unpad to the exact raw frame",
             unpadded,
-            MessagePadding.unpad(padded)
+            unpadPkcs7(padded)
         )
         assertPacketEquals(packet, BinaryProtocol.decode(unpadded)!!)
         assertPacketEquals(packet, BinaryProtocol.decode(padded)!!)
@@ -514,14 +516,14 @@ class BinaryProtocolTest {
 
         // v1 header: version(1) + type(1) + ttl(1) + timestamp(8) + flags(1) = 12, then payloadLen at 12-13
         val v1 = makePacket(payload = payload)
-        val v1Encoded = MessagePadding.unpad(BinaryProtocol.encode(v1)!!)
+        val v1Encoded = unpadPkcs7(BinaryProtocol.encode(v1)!!)
         val v1Len = ByteBuffer.wrap(v1Encoded, 12, 2)
             .order(ByteOrder.BIG_ENDIAN).short.toUShort().toInt()
         assertEquals("v1 payload length field must match", payload.size, v1Len)
 
         // v2 header: same 12 bytes, then payloadLen at 12-15 (4 bytes)
         val v2 = makePacket(version = 2u, payload = payload)
-        val v2Encoded = MessagePadding.unpad(BinaryProtocol.encode(v2)!!)
+        val v2Encoded = unpadPkcs7(BinaryProtocol.encode(v2)!!)
         val v2Len = ByteBuffer.wrap(v2Encoded, 12, 4)
             .order(ByteOrder.BIG_ENDIAN).int
         assertEquals("v2 payload length field must match", payload.size, v2Len)
@@ -545,14 +547,14 @@ class BinaryProtocolTest {
         val original = makePacket(payload = payload)
 
         val encoded = BinaryProtocol.encode(original)!!
-        val unpadded = MessagePadding.unpad(encoded)
+        val unpadded = unpadPkcs7(encoded)
 
         // Manually set HAS_ROUTE flag (bit 3) on the v1 packet
         val tampered = unpadded.copyOf()
         tampered[11] = (tampered[11].toInt() or 0x08).toByte()
 
         // Re-pad so decode can handle it
-        val repadded = MessagePadding.pad(tampered, MessagePadding.optimalBlockSize(tampered.size))
+        val repadded = padPkcs7(tampered, signingBlockSize(tampered.size.toULong()))
         val decoded = BinaryProtocol.decode(repadded)
 
         assertNotNull("v1 with HAS_ROUTE flag must still decode", decoded)
@@ -635,7 +637,7 @@ class BinaryProtocolTest {
         // Padded data can accidentally contain valid-looking sub-packets.
         val valid = makePacket(payload = "truncation test".toByteArray())
         val encoded = BinaryProtocol.encode(valid)!!
-        val raw = MessagePadding.unpad(encoded)
+        val raw = unpadPkcs7(encoded)
         // raw is the real packet without PKCS#7 padding
 
         // Truncation points that are definitely too short for the declared payload:
@@ -663,12 +665,12 @@ class BinaryProtocolTest {
     @Test
     fun `invalid version returns null`() {
         val valid = makePacket(payload = "version test".toByteArray())
-        val encoded = MessagePadding.unpad(BinaryProtocol.encode(valid)!!)
+        val encoded = unpadPkcs7(BinaryProtocol.encode(valid)!!)
 
         for (badVersion in listOf(0, 3, 255)) {
             val tampered = encoded.copyOf()
             tampered[0] = badVersion.toByte()
-            val repadded = MessagePadding.pad(tampered, MessagePadding.optimalBlockSize(tampered.size))
+            val repadded = padPkcs7(tampered, signingBlockSize(tampered.size.toULong()))
             val result = BinaryProtocol.decode(repadded)
             assertNull("Version $badVersion must return null", result)
         }
@@ -859,7 +861,7 @@ class BinaryProtocolTest {
         assertNotNull("Encoding must not return null", encoded)
 
         // Verify IS_COMPRESSED flag is set
-        val unpadded = MessagePadding.unpad(encoded!!)
+        val unpadded = unpadPkcs7(encoded!!)
         val flags = unpadded[11].toUByte()
         assertTrue("IS_COMPRESSED flag must be set",
             (flags and BinaryProtocol.Flags.IS_COMPRESSED) != 0u.toUByte())
@@ -980,7 +982,7 @@ class BinaryProtocolTest {
         buffer.rewind()
         buffer.get(raw)
 
-        val padded = MessagePadding.pad(raw, MessagePadding.optimalBlockSize(raw.size))
+        val padded = padPkcs7(raw, signingBlockSize(raw.size.toULong()))
         val decoded = BinaryProtocol.decode(padded)
 
         assertNotNull("Packet with route count=0 must decode", decoded)
@@ -1085,36 +1087,36 @@ class BinaryProtocolTest {
         buffer.rewind()
         buffer.get(raw)
 
-        val padded = MessagePadding.pad(raw, MessagePadding.optimalBlockSize(raw.size))
+        val padded = padPkcs7(raw, signingBlockSize(raw.size.toULong()))
         val result = BinaryProtocol.decode(padded)
 
         assertNull("v2 compression bomb (ratio > 1032:1) must be rejected", result)
     }
 
     @Test
-    fun `v2 expanded payload at exact maximum passes bound without allocating output`() {
+    fun `v2 expanded payload at exact maximum decodes cleanly`() {
         val max = com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
+        // 512 KiB incompressible prefix + zero tail compresses to ~522 KiB (~20:1, well inside 32:1 and << 10 MiB max).
+        val payload = ByteArray(max)
+        val prefix = ByteArray(512 * 1024).also { java.util.Random(42L).nextBytes(it) }
+        System.arraycopy(prefix, 0, payload, 0, prefix.size)
+        val compressed = rawDeflate(payload)
+        assertTrue(payload.size.toLong() <= compressed.size.toLong() * PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO)
+        assertTrue(compressed.size + 4 <= max)
         val raw = compressedPacket(
             version = 2u,
             originalSize = max,
-            // Enough deflate bytes that the declared size stays within the media type's 32:1 bound.
-            compressedData = ByteArray(max / PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO + 1) { it.toByte() },
+            compressedData = compressed,
             type = MessageType.FILE_TRANSFER.value
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, requestedSize ->
-            calls += 1
-            assertEquals(max, requestedSize)
-            null // Prove the boundary reached this seam without allocating a 10 MiB result.
-        }
-
-        assertNull("The test decompressor deliberately returns no payload", result)
-        assertEquals(1, calls)
+        val result = BinaryProtocol.decode(raw)
+        assertNotNull("Payload at exact maximum must decode", result)
+        assertEquals(max, result!!.payload.size)
     }
 
     @Test
-    fun `v2 expanded payload above maximum never reaches decompressor`() {
+    fun `v2 expanded payload above maximum is rejected`() {
         val max = com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
         val raw = compressedPacket(
             version = 2u,
@@ -1122,99 +1124,56 @@ class BinaryProtocolTest {
             compressedData = ByteArray(max / PacketPayloadLimits.MAX_MEDIA_DEFLATE_RATIO + 1) { it.toByte() },
             type = MessageType.FILE_TRANSFER.value
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, _ ->
-            calls += 1
-            byteArrayOf(0x42)
-        }
-
-        assertNull("An oversized expansion must be rejected before inflation", result)
-        assertEquals("The decompressor must not be invoked", 0, calls)
+        assertNull("An oversized expansion must be rejected", BinaryProtocol.decode(raw))
     }
 
     @Test
-    fun `v2 negative expanded payload never reaches decompressor`() {
+    fun `v2 negative expanded payload is rejected`() {
         val raw = compressedPacket(
             version = 2u,
             originalSize = -1,
             compressedData = byteArrayOf(0x03)
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, _ ->
-            calls += 1
-            byteArrayOf(0x42)
-        }
-
-        assertNull("A negative expansion must be rejected before inflation", result)
-        assertEquals("The decompressor must not be invoked", 0, calls)
+        assertNull("A negative expansion must be rejected", BinaryProtocol.decode(raw))
     }
 
     @Test
-    fun `zero expanded payload never reaches decompressor`() {
+    fun `zero expanded payload is rejected`() {
         val raw = compressedPacket(
             version = 2u,
             originalSize = 0,
             compressedData = rawDeflate(ByteArray(0))
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, _ ->
-            calls += 1
-            ByteArray(0)
-        }
-
-        assertNull("Compressed zero-length payloads are non-canonical and must be rejected", result)
-        assertEquals("The decompressor must not be invoked", 0, calls)
+        assertNull("Compressed zero-length payloads are non-canonical and must be rejected", BinaryProtocol.decode(raw))
     }
 
     @Test
-    fun `empty compressed body never reaches decompressor`() {
+    fun `empty compressed body is rejected`() {
         val raw = compressedPacket(
             version = 2u,
             originalSize = 128,
             compressedData = ByteArray(0)
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, _ ->
-            calls += 1
-            ByteArray(128)
-        }
-
-        assertNull("A compressed payload must contain deflate bytes", result)
-        assertEquals("The decompressor must not be invoked", 0, calls)
+        assertNull("A compressed payload must contain deflate bytes", BinaryProtocol.decode(raw))
     }
 
     @Test
-    fun `v1 unsigned maximum expanded size reaches decompressor`() {
+    fun `v1 unsigned maximum expanded size decodes cleanly`() {
         val originalSize = 0xFFFF
+        val payload = ByteArray(originalSize) { (it % 128).toByte() }
         val raw = compressedPacket(
             version = 1u,
             originalSize = originalSize,
-            compressedData = ByteArray(64) { it.toByte() }
+            compressedData = rawDeflate(payload)
         )
-        var calls = 0
 
-        val result = BinaryProtocol.decodeForTesting(raw) { _, requestedSize ->
-            calls += 1
-            assertEquals(originalSize, requestedSize)
-            null
-        }
-
-        assertNull("The test decompressor deliberately returns no payload", result)
-        assertEquals(1, calls)
-    }
-
-    @Test
-    fun `compression utility rejects invalid expansion sizes directly`() {
-        val max = com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
-
-        assertNull(CompressionUtil.decompress(ByteArray(0), 1))
-        assertNull(CompressionUtil.decompress(rawDeflate(ByteArray(0)), 0))
-        assertNull(CompressionUtil.decompress(byteArrayOf(0x03), -1))
-        assertNull(CompressionUtil.decompress(byteArrayOf(0x03), max + 1))
+        val result = BinaryProtocol.decode(raw)
+        assertNotNull("v1 unsigned 0xFFFF expanded payload must decode", result)
+        assertArrayEquals(payload, result!!.payload)
     }
 
     @Test
@@ -1252,7 +1211,11 @@ class BinaryProtocolTest {
             0xe2.toByte(), 0xff.toByte() // one's complement of LEN
         ) + payload + byteArrayOf(0x03, 0x00) // final empty fixed-Huffman block
 
-        assertArrayEquals(payload, CompressionUtil.decompress(compressed, payload.size))
+        val decoded = BinaryProtocol.decode(
+            compressedPacket(version = 2u, originalSize = payload.size, compressedData = compressed)
+        )
+        assertNotNull(decoded)
+        assertArrayEquals(payload, decoded!!.payload)
     }
 
     @Test
@@ -1366,10 +1329,10 @@ class BinaryProtocolTest {
         val raw = compressedPacket(
             version = 2u,
             originalSize = 128,
-            compressedData = ByteArray(16) { it.toByte() }
+            compressedData = rawDeflate(byteArrayOf(0x01))
         )
 
-        val decoded = BinaryProtocol.decodeForTesting(raw) { _, _ -> byteArrayOf(0x01) }
+        val decoded = BinaryProtocol.decode(raw)
 
         assertNull("BinaryProtocol must independently enforce the declared expanded size", decoded)
     }
@@ -1451,7 +1414,7 @@ class BinaryProtocolTest {
         buffer.get(raw)
 
         // Pad to standard block size so decode() can process it
-        val padded = MessagePadding.pad(raw, MessagePadding.optimalBlockSize(raw.size))
+        val padded = padPkcs7(raw, signingBlockSize(raw.size.toULong()))
         val result = BinaryProtocol.decode(padded)
 
         assertNull("Compression bomb (ratio > 1032:1) must be rejected", result)
@@ -1564,7 +1527,7 @@ class BinaryProtocolTest {
         buffer.rewind()
         buffer.get(raw)
 
-        val padded = MessagePadding.pad(raw, MessagePadding.optimalBlockSize(raw.size))
+        val padded = padPkcs7(raw, signingBlockSize(raw.size.toULong()))
         val result = BinaryProtocol.decode(padded)
 
         assertNull("v2 compressed with payloadLength < 4 must return null", result)

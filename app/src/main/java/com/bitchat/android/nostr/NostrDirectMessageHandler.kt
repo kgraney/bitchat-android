@@ -12,19 +12,24 @@ import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.BitchatMessageType
 import com.bitchat.android.model.MessageAuthor
 import com.bitchat.android.model.DeliveryStatus
-import com.bitchat.android.model.NoisePayload
 import com.bitchat.android.model.NoisePayloadType
-import com.bitchat.android.model.PrivateMessagePacket
 import com.bitchat.android.model.RemoteMediaReference
-import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.service.MeshServiceHolder
 import com.bitchat.android.service.notifications.NotificationFocusState
 import com.bitchat.android.services.ContactDirectory
-import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.services.SeenMessageStore
 import com.bitchat.android.ui.ChatState
 import com.bitchat.android.ui.PrivateChatManager
 import com.bitchat.android.ui.PrivateMessageOrigin
+import com.bitchat.core.NoisePayloadType as CoreNoisePayloadType
+import com.bitchat.core.NostrDmDropReasonFfi
+import com.bitchat.core.NostrDmInboundActionFfi
+import com.bitchat.core.NostrDmInboundContextFfi
+import com.bitchat.core.NostrDmPreflightResultFfi
+import com.bitchat.core.NostrEventDeduplicator as CoreNostrEventDeduplicator
+import com.bitchat.core.nostrDmClassifyDecrypted
+import com.bitchat.core.nostrDmIsRecentForNotification
+import com.bitchat.core.nostrDmPreflightAndDecrypt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,14 +37,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 import java.util.Date
 
 class NostrDirectMessageHandler(
     private val application: Application,
     private val state: ChatState,
     private val privateChatManager: PrivateChatManager,
-    private val updateDeliveryStatus: (String, DeliveryStatus) -> Unit,
+    private val updateDeliveryStatus: (messageID: String, status: DeliveryStatus, senderID: String) -> Unit,
     private val scope: CoroutineScope,
     private val repo: GeohashRepository,
     private val dataManager: com.bitchat.android.services.DataManager,
@@ -76,47 +80,29 @@ class NostrDirectMessageHandler(
         senderNickname: String,
         isMutual: Boolean
     ) -> Unit = { _, _, _ -> },
-    private val decryptionDispatcher: CoroutineDispatcher? = null
+    private val decryptionDispatcher: CoroutineDispatcher? = null,
+    private val localContactIdentity: (noisePublicKey: ByteArray) -> LocalContactIdentity = {
+        LocalContactIdentity.lookup(application, it)
+    },
+    private val forgetRelayEvent: (eventId: String) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "NostrDirectMessageHandler"
+        private const val DM_LOOKBACK_SECONDS = 2L * 24L * 60L * 60L
         private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
-        private const val NOTIFICATION_WINDOW_SECONDS = 24L * 60L * 60L
-    }
-
-    private fun isRecentForNotification(timestamp: Date): Boolean {
-        val ageSeconds = clockSeconds() - (timestamp.time / 1000L)
-        return ageSeconds <= NOTIFICATION_WINDOW_SECONDS
     }
 
     private val seenStore by lazy(seenStoreProvider)
     private val processingOrderMutex = Mutex()
 
-    // Simple event deduplication matching NostrEventDeduplicator capacity.
-    private val processedIds = ArrayDeque<String>()
-    private val seen = HashSet<String>()
-    private val max = com.bitchat.android.util.AppConstants.Nostr.DEFAULT_DEDUP_CAPACITY
-
-    private fun dedupe(id: String): Boolean {
-        if (seen.contains(id)) return true
-        seen.add(id)
-        processedIds.addLast(id)
-        if (processedIds.size > max) {
-            val old = processedIds.removeFirst()
-            seen.remove(old)
-        }
-        return false
-    }
+    // Thread-safe LRU event deduplication backed directly by bitchat-core.
+    private val eventDeduplicator = CoreNostrEventDeduplicator(
+        com.bitchat.android.util.AppConstants.Nostr.DEFAULT_DEDUP_CAPACITY.toUInt()
+    )
 
     fun onGiftWrap(giftWrap: NostrEvent, geohash: String, identity: NostrIdentity) {
         scope.launch {
             try {
-                // Do not consume dedupe budget for gift wraps not addressed to this identity.
-                if (!NostrProtocol.isGiftWrapAddressed(giftWrap, identity.publicKeyHex)) {
-                    return@launch
-                }
-                if (dedupe(giftWrap.id)) return@launch
-
                 if (decryptionDispatcher != null) {
                     processingOrderMutex.withLock {
                         processGiftWrap(giftWrap, geohash, identity)
@@ -130,386 +116,234 @@ class NostrDirectMessageHandler(
         }
     }
 
-    private suspend fun processGiftWrap(giftWrap: NostrEvent, geohash: String, identity: NostrIdentity) {
-        val nowSec = clockSeconds()
-        if (!NostrTimestampPolicy.isAcceptableGiftWrapTimestamp(giftWrap.createdAt, nowSec)) {
-            Log.v(TAG, "Ignoring gift wrap with implausible created_at")
-            return
-        }
-
-        val decrypted = if (decryptionDispatcher != null) {
-            withContext(decryptionDispatcher) {
-                NostrProtocol.decryptPrivateMessageDetailed(giftWrap, identity)
-            }
-        } else {
-            NostrProtocol.decryptPrivateMessageDetailed(giftWrap, identity)
-        }
-        if (decrypted == null) {
-            Log.w(TAG, "Failed to decrypt Nostr message")
-            return
-        }
-
-        if (!NostrTimestampPolicy.isPlausibleRumorTimestamp(decrypted.timestamp, nowSec)) {
-            Log.w(TAG, "Dropping Nostr DM with implausible rumor timestamp")
-            return
-        }
-
-        val content = decrypted.content
-        val senderPubkey = decrypted.senderPubkey.lowercase()
-        val rumorTimestamp = decrypted.timestamp
-
-        // If sender is blocked for geohash contexts, drop any events from this pubkey.
-        // Applies to both geohash DMs (geohash != "") and account DMs (geohash == "").
-        if (dataManager.isGeohashUserBlocked(senderPubkey)) return
-
-        val messageTimestamp = Date(rumorTimestamp * 1000L)
-
-        // NIP-17 senders also wrap a copy to themselves. A copy from another client on
-        // this account is our own outgoing message, never a DM from a peer.
-        if (senderPubkey == identity.publicKeyHex.lowercase()) {
-            if (geohash.isEmpty()) {
-                handleAccountSelfCopy(decrypted, content, senderPubkey, messageTimestamp)
-            }
-            return
-        }
-
-        val convKey = "nostr_${senderPubkey.take(16)}"
-
-        if (geohash.isEmpty()) {
-            handleAccountDm(
-                decrypted = decrypted,
-                content = content,
-                senderPubkey = senderPubkey,
-                convKey = convKey,
-                messageTimestamp = messageTimestamp,
-                recipientIdentity = identity
-            )
-        } else {
-            handleGeohashDm(
-                content = content,
-                senderPubkey = senderPubkey,
-                convKey = convKey,
-                geohash = geohash,
-                messageTimestamp = messageTimestamp,
-                recipientIdentity = identity
-            )
-        }
-    }
-
-    /**
-     * Records a plain NIP-17 message that this account sent from another client as outgoing
-     * history in the conversation with its actual recipient. BitChat-framed self-copies carry
-     * control packets rather than history and are dropped.
-     */
-    private suspend fun handleAccountSelfCopy(
-        decrypted: NostrProtocol.DecryptedPrivateMessage,
-        content: String,
-        localPubkey: String,
-        messageTimestamp: Date
-    ) {
-        if (!isAcceptablePlainNip17Content(content)) return
-        // Our own copy of a message sent from this device is already in the conversation.
-        if (peerInteropStore.isOwnOutgoingRumor(decrypted.rumorId)) return
-        val peerPubkey = decrypted.firstPeerRecipientPubkey(localPubkey) ?: return
-        if (dataManager.isGeohashUserBlocked(peerPubkey)) return
-
-        val peerConvKey = "nostr_${peerPubkey.take(16)}"
-        // Location-channel DMs use per-geohash identities and must never mix with the account.
-        if (GeohashConversationRegistry.get(peerConvKey) != null) return
-        peerInteropStore.recordAccountDmAlias(peerConvKey, peerPubkey)
-        // Our other client reached this peer with plain NIP-17, so a reply from here should too,
-        // unless they are already known to speak BitChat framing.
-        if (peerInteropStore.mode(peerPubkey) == null &&
-            runCatching { FavoritesPersistenceService.shared.findNoiseKey(peerPubkey) }.getOrNull() == null
-        ) {
-            peerInteropStore.recordMode(NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT, peerPubkey)
-        }
-
-        val conversationID = ContactDirectory.canonicalConversationId(peerConvKey)
-        val messageId = deriveStandardNip17MessageId(decrypted, localPubkey, content)
-        val existingMessages = state.getPrivateChatsValue()[conversationID] ?: emptyList()
-        if (existingMessages.any { it.id == messageId }) return
-
-        val message = BitchatMessage(
-            id = messageId,
-            sender = state.getNicknameValue(),
-            content = content,
-            type = BitchatMessageType.Message,
-            timestamp = messageTimestamp,
-            isRelay = false,
-            isPrivate = true,
-            recipientNickname = senderDisplayName(conversationID, peerPubkey, geohash = ""),
-            // Set to this device's peer ID when stored, like messages sent from here.
-            senderPeerID = null,
-            senderNostrPubkey = localPubkey,
-            // Plain NIP-17 clients never acknowledge, so "sent" is the most that is known.
-            deliveryStatus = DeliveryStatus.Sent,
-            author = MessageAuthor.Me
-        )
-        withContext(Dispatchers.Main) {
-            privateChatManager.recordOutgoingCopyDurably(conversationID, message)
-        }
-    }
-
-    private fun isAcceptablePlainNip17Content(content: String): Boolean =
-        !content.startsWith("bitchat1:") &&
-            !content.startsWith("verify:") &&
-            content.isNotBlank() &&
-            NostrProtocol.fitsStandardNip17Plaintext(content)
-
-    private suspend fun handleAccountDm(
-        decrypted: NostrProtocol.DecryptedPrivateMessage,
-        content: String,
-        senderPubkey: String,
-        convKey: String,
-        messageTimestamp: Date,
-        recipientIdentity: NostrIdentity
-    ) {
-        if (!content.startsWith("bitchat1:")) {
-            // Standard NIP-17 / NIP-44 v2 plaintext DM from an external Nostr client
-            // (Damus, Amethyst, Primal, 0xchat, etc.).
-            if (!isAcceptablePlainNip17Content(content)) return
-
-            peerInteropStore.recordMode(NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT, senderPubkey)
-            peerInteropStore.recordAccountDmAlias(convKey, senderPubkey)
-
-            val conversationID = ContactDirectory.canonicalConversationId(convKey)
-            val messageId = deriveStandardNip17MessageId(decrypted, senderPubkey, content)
-            val existingMessages = state.getPrivateChatsValue()[conversationID] ?: emptyList()
-            if (existingMessages.any { it.id == messageId }) return
-
-            val senderNickname = senderDisplayName(conversationID, senderPubkey, geohash = "")
-            val message = BitchatMessage(
-                id = messageId,
-                sender = senderNickname,
-                content = content,
-                type = BitchatMessageType.Message,
-                timestamp = messageTimestamp,
-                isRelay = false,
-                isPrivate = true,
-                recipientNickname = state.getNicknameValue(),
-                senderPeerID = conversationID,
-                senderNostrPubkey = senderPubkey,
-                deliveryStatus = DeliveryStatus.Delivered(
-                    to = state.getNicknameValue().ifBlank { "Unknown" },
-                    at = Date()
-                )
-            )
-            val suppressUnread = seenStore.hasBeenReadLocally(messageId)
-            val admitted = withContext(Dispatchers.Main) {
-                privateChatManager.handleIncomingPrivateMessageDurably(
-                    message = message,
-                    suppressUnread = suppressUnread,
-                    origin = PrivateMessageOrigin.NOSTR
-                )
-            }
-            if (admitted &&
-                !suppressUnread &&
-                isRecentForNotification(messageTimestamp) &&
-                com.bitchat.android.services.ReactionNotificationPolicy.shouldNotify(
-                    message,
-                    myPeerIDProvider()
-                )
-            ) {
-                onNotifyPrivateMessage(conversationID, senderNickname, message)
-            }
-            // Standard NIP-17 clients do NOT speak BitChat DELIVERED / READ_RECEIPT packets.
-            return
-        }
-
-        val packet = decodeEmbeddedBitChatPacket(content) ?: return
-        val detectedMode = if (decrypted.format == NostrProtocol.EnvelopeFormat.NIP44_V2) {
-            NostrPeerWireMode.BITCHAT_NIP44_V2
-        } else {
-            NostrPeerWireMode.BITCHAT_LEGACY_V2
-        }
-
-        if (packet.type == com.bitchat.android.protocol.MessageType.GROUP_MESSAGE.value) {
-            peerInteropStore.recordMode(detectedMode, senderPubkey)
-            onGroupMessage(packet.payload)
-            return
-        }
-        if (packet.type != com.bitchat.android.protocol.MessageType.NOISE_ENCRYPTED.value) return
-
-        val noisePayload = NoisePayload.decode(packet.payload) ?: return
-        peerInteropStore.recordMode(detectedMode, senderPubkey)
-
-        if (noisePayload.type == NoisePayloadType.GROUP_INVITE ||
-            noisePayload.type == NoisePayloadType.GROUP_KEY_UPDATE
-        ) {
-            onGroupState(noisePayload.type, noisePayload.data, senderPubkey)
-            return
-        }
-
-        // Account mailbox DM: record alias in NostrPeerInteropStore (never GeohashConversationRegistry).
-        peerInteropStore.recordAccountDmAlias(convKey, senderPubkey)
-        repo.putNostrKeyMapping(convKey, senderPubkey)
-
-        val conversationID = ContactDirectory.canonicalConversationId(convKey)
-        val senderNickname = senderDisplayName(conversationID, senderPubkey, geohash = "")
-
-        processNoisePayload(
-            payload = noisePayload,
-            conversationID = conversationID,
-            senderNickname = senderNickname,
-            timestamp = messageTimestamp,
-            senderPubkey = senderPubkey,
-            recipientIdentity = recipientIdentity,
-            isGeohashDm = false
-        )
-    }
-
-    private suspend fun handleGeohashDm(
-        content: String,
-        senderPubkey: String,
-        convKey: String,
+    private suspend fun processGiftWrap(
+        giftWrap: NostrEvent,
         geohash: String,
-        messageTimestamp: Date,
-        recipientIdentity: NostrIdentity
+        identity: NostrIdentity
     ) {
-        // Geohash DMs accept both LEGACY_V2 and NIP44_V2 outer wraps for bitchat1: payloads,
-        // never process account plaintext DMs, and never contaminate account NostrPeerInteropStore.
-        if (!content.startsWith("bitchat1:")) return
-        val packet = decodeEmbeddedBitChatPacket(content) ?: return
-
-        // Groups belong strictly to the account identity.
-        if (packet.type == com.bitchat.android.protocol.MessageType.GROUP_MESSAGE.value) return
-        if (packet.type != com.bitchat.android.protocol.MessageType.NOISE_ENCRYPTED.value) return
-
-        val noisePayload = NoisePayload.decode(packet.payload) ?: return
-        if (noisePayload.type == NoisePayloadType.GROUP_INVITE ||
-            noisePayload.type == NoisePayloadType.GROUP_KEY_UPDATE
-        ) {
-            return
+        val nowSec = clockSeconds()
+        val preflight = if (decryptionDispatcher != null) {
+            withContext(decryptionDispatcher) {
+                nostrDmPreflightAndDecrypt(
+                    giftWrap = giftWrap.toCoreEvent(),
+                    recipientPrivateKeyHex = identity.privateKeyHex,
+                    recipientPubkeyHex = identity.publicKeyHex,
+                    dedup = eventDeduplicator,
+                    nowSecs = nowSec,
+                    rumorLookbackSecs = DM_LOOKBACK_SECONDS
+                )
+            }
+        } else {
+            nostrDmPreflightAndDecrypt(
+                giftWrap = giftWrap.toCoreEvent(),
+                recipientPrivateKeyHex = identity.privateKeyHex,
+                recipientPubkeyHex = identity.publicKeyHex,
+                dedup = eventDeduplicator,
+                nowSecs = nowSec,
+                rumorLookbackSecs = DM_LOOKBACK_SECONDS
+            )
         }
 
-        repo.putNostrKeyMapping(convKey, senderPubkey)
-        GeohashAliasRegistry.put(convKey, senderPubkey)
-        repo.setConversationGeohash(convKey, geohash)
-        GeohashConversationRegistry.set(convKey, geohash)
-
-        // Ensure sender appears in geohash people list even if they haven't posted publicly yet
-        val cached = repo.getCachedNickname(senderPubkey)
-        if (cached == null) {
-            val base = repo.displayNameForNostrPubkeyUI(senderPubkey).substringBefore("#")
-            repo.cacheNickname(senderPubkey, base)
+        val decrypted = when (preflight) {
+            is NostrDmPreflightResultFfi.Dropped -> {
+                Log.v(TAG, "Dropped gift wrap in preflight: ${preflight.reason}")
+                // Our clock may be the wrong one; accept the message again once it is corrected.
+                if (preflight.reason == NostrDmDropReasonFfi.INVALID_OUTER_TIMESTAMP ||
+                    preflight.reason == NostrDmDropReasonFfi.IMPLAUSIBLE_RUMOR_TIMESTAMP
+                ) {
+                    forgetRelayEvent(giftWrap.id)
+                }
+                return
+            }
+            is NostrDmPreflightResultFfi.Decrypted -> preflight.message
         }
-        repo.updateParticipant(geohash, senderPubkey, messageTimestamp)
 
-        val conversationID = ContactDirectory.canonicalConversationId(convKey)
-        val senderNickname = senderDisplayName(conversationID, senderPubkey, geohash)
+        val localPubkey = identity.publicKeyHex.lowercase()
+        val senderPubkey = decrypted.senderPubkey.lowercase()
+        val isSelfCopy = senderPubkey == localPubkey
+        val selfCopyPeerPubkey = if (isSelfCopy && geohash.isEmpty()) {
+            firstPeerRecipientPubkey(decrypted.rumorTags, localPubkey)
+        } else {
+            null
+        }
+        val selfCopyConvKey = selfCopyPeerPubkey?.let { "nostr_${it.take(16)}" }
 
-        processNoisePayload(
-            payload = noisePayload,
-            conversationID = conversationID,
-            senderNickname = senderNickname,
-            timestamp = messageTimestamp,
-            senderPubkey = senderPubkey,
-            recipientIdentity = recipientIdentity,
-            isGeohashDm = true
+        val ctx = NostrDmInboundContextFfi(
+            localPubkeyHex = localPubkey,
+            geohash = geohash.takeIf { it.isNotEmpty() },
+            nowSecs = nowSec,
+            rumorLookbackSecs = DM_LOOKBACK_SECONDS,
+            isSenderBlocked = dataManager.isGeohashUserBlocked(senderPubkey),
+            isOwnOutgoingRumor = isSelfCopy && peerInteropStore.isOwnOutgoingRumor(decrypted.rumorId),
+            isSelfCopyPeerBlocked = selfCopyPeerPubkey != null && dataManager.isGeohashUserBlocked(selfCopyPeerPubkey),
+            isSelfCopyGeohashCollision = selfCopyConvKey != null && GeohashConversationRegistry.get(selfCopyConvKey) != null,
+            existingPeerWireMode = selfCopyPeerPubkey?.let { peerInteropStore.mode(it)?.toCore() },
+            selfCopyPeerHasFavoriteNoiseKey = selfCopyPeerPubkey != null &&
+                runCatching { FavoritesPersistenceService.shared.findNoiseKey(selfCopyPeerPubkey) }.getOrNull() != null
         )
-    }
 
-    private fun deriveStandardNip17MessageId(
-        decrypted: NostrProtocol.DecryptedPrivateMessage,
-        senderPubkey: String,
-        content: String
-    ): String {
-        val candidate = decrypted.rumorId.trim().lowercase()
-        if (HEX_64_REGEX.matches(candidate)) {
-            return candidate
-        }
-        val fallbackInput = "nip17|$senderPubkey|${decrypted.timestamp}|$content"
-        return MessageDigest.getInstance("SHA-256")
-            .digest(fallbackInput.toByteArray(Charsets.UTF_8))
-            .toHexString()
-    }
+        when (val action = nostrDmClassifyDecrypted(decrypted, ctx)) {
+            is NostrDmInboundActionFfi.Drop -> return
 
-    private fun decodeEmbeddedBitChatPacket(content: String): BitchatPacket? {
-        val base64Content = content.removePrefix("bitchat1:")
-        val packetData = NostrEmbeddedPacketDecoder.decodeBounded(base64Content) ?: return null
-        return BitchatPacket.fromBinaryData(packetData)
-    }
-
-    /**
-     * Account DMs from a known contact carry that contact's nickname; the geohash display name is
-     * scoped to location channels and is "anon" for anyone who never posted in one. Geohash DMs
-     * use per-geohash identities, so they keep the geohash name.
-     */
-    private fun senderDisplayName(conversationID: String, senderPubkey: String, geohash: String): String {
-        if (geohash.isEmpty()) {
-            contactNameProvider(conversationID)?.takeIf { it.isNotBlank() }?.let { return it }
-            // Geohash nicknames ("anon#…") belong to location personas, never to the account
-            // identity, so an unnamed account peer is labelled by its own key.
-            AccountNostrConversations.shortNpub(senderPubkey)?.let { return it }
-        }
-        return repo.displayNameForNostrPubkeyUI(senderPubkey)
-    }
-
-    private suspend fun processNoisePayload(
-        payload: NoisePayload,
-        conversationID: String,
-        senderNickname: String,
-        timestamp: Date,
-        senderPubkey: String,
-        recipientIdentity: NostrIdentity,
-        isGeohashDm: Boolean
-    ) {
-        when (payload.type) {
-            NoisePayloadType.PRIVATE_MESSAGE -> {
-                val pm = PrivateMessagePacket.decode(payload.data) ?: return
-
-                val favoriteControl = FavoriteControlMessage.parse(pm.content)
-                if (favoriteControl != null) {
-                    val admitted = handleFavoriteControl(
-                        favoriteControl,
-                        conversationID,
-                        senderNickname,
-                        timestamp,
-                        senderPubkey
-                    )
-                    if (!admitted) return
-                    if (!seenStore.hasDelivered(pm.messageID)) {
-                        sendDeliveryAck(pm.messageID, senderPubkey, recipientIdentity, isGeohashDm)
-                        seenStore.markDelivered(pm.messageID)
-                    }
-                    return
+            is NostrDmInboundActionFfi.SelfCopyHistory -> {
+                peerInteropStore.recordAccountDmAlias(action.peerConvKey, action.peerPubkeyHex)
+                action.recordWireMode?.let { mode ->
+                    peerInteropStore.recordMode(NostrPeerWireMode.fromCore(mode), action.peerPubkeyHex)
                 }
-
-                if (pm.content.isBlank()) return
-
+                val conversationID = ContactDirectory.canonicalConversationId(action.peerConvKey)
                 val existingMessages = state.getPrivateChatsValue()[conversationID] ?: emptyList()
-                if (existingMessages.any { it.id == pm.messageID }) {
-                    // Duplicate retry after a lost ACK: keep UI/storage idempotent while
-                    // re-acknowledging so the sender's persistent outbox can settle.
-                    if (!privateChatManager.isPeerBlocked(conversationID)) {
-                        sendDeliveryAck(pm.messageID, senderPubkey, recipientIdentity, isGeohashDm)
-                        seenStore.markDelivered(pm.messageID)
+                if (existingMessages.any { it.id == action.messageId }) return
+
+                val message = BitchatMessage(
+                    id = action.messageId,
+                    sender = state.getNicknameValue(),
+                    content = action.content,
+                    type = BitchatMessageType.Message,
+                    timestamp = Date(action.rumorTimestampSecs * 1000L),
+                    isRelay = false,
+                    isPrivate = true,
+                    recipientNickname = senderDisplayName(conversationID, action.peerPubkeyHex, geohash = ""),
+                    senderPeerID = null,
+                    senderNostrPubkey = localPubkey,
+                    deliveryStatus = DeliveryStatus.Sent,
+                    author = MessageAuthor.Me
+                )
+                withContext(Dispatchers.Main) {
+                    privateChatManager.recordOutgoingCopyDurably(conversationID, message)
+                }
+            }
+
+            is NostrDmInboundActionFfi.StandardNip17Plaintext -> {
+                peerInteropStore.recordMode(NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT, action.senderPubkeyHex)
+                peerInteropStore.recordAccountDmAlias(action.convKey, action.senderPubkeyHex)
+
+                val conversationID = ContactDirectory.canonicalConversationId(action.convKey)
+                val existingMessages = state.getPrivateChatsValue()[conversationID] ?: emptyList()
+                if (existingMessages.any { it.id == action.messageId }) return
+
+                val senderNickname = senderDisplayName(conversationID, action.senderPubkeyHex, geohash = "")
+                val message = BitchatMessage(
+                    id = action.messageId,
+                    sender = senderNickname,
+                    content = action.content,
+                    type = BitchatMessageType.Message,
+                    timestamp = Date(action.rumorTimestampSecs * 1000L),
+                    isRelay = false,
+                    isPrivate = true,
+                    recipientNickname = state.getNicknameValue(),
+                    senderPeerID = conversationID,
+                    senderNostrPubkey = action.senderPubkeyHex,
+                    deliveryStatus = DeliveryStatus.Delivered(
+                        to = state.getNicknameValue().ifBlank { "Unknown" },
+                        at = Date()
+                    )
+                )
+                val suppressUnread = seenStore.hasBeenReadLocally(action.messageId)
+                val admitted = withContext(Dispatchers.Main) {
+                    privateChatManager.handleIncomingPrivateMessageDurably(
+                        message = message,
+                        suppressUnread = suppressUnread,
+                        origin = PrivateMessageOrigin.NOSTR
+                    )
+                }
+                if (admitted &&
+                    !suppressUnread &&
+                    action.recentForNotification &&
+                    com.bitchat.android.services.ReactionNotificationPolicy.shouldNotify(
+                        message,
+                        myPeerIDProvider()
+                    )
+                ) {
+                    onNotifyPrivateMessage(conversationID, senderNickname, message)
+                }
+            }
+
+            is NostrDmInboundActionFfi.GroupMessage -> {
+                peerInteropStore.recordMode(
+                    NostrPeerWireMode.fromCore(action.detectedWireMode),
+                    action.senderPubkeyHex
+                )
+                onGroupMessage(action.payload)
+            }
+
+            is NostrDmInboundActionFfi.GroupState -> {
+                peerInteropStore.recordMode(
+                    NostrPeerWireMode.fromCore(action.detectedWireMode),
+                    action.senderPubkeyHex
+                )
+                val androidType = when (action.payloadType) {
+                    CoreNoisePayloadType.GROUP_INVITE -> NoisePayloadType.GROUP_INVITE
+                    CoreNoisePayloadType.GROUP_KEY_UPDATE -> NoisePayloadType.GROUP_KEY_UPDATE
+                    else -> return
+                }
+                onGroupState(androidType, action.data, action.senderPubkeyHex)
+            }
+
+            is NostrDmInboundActionFfi.FavoriteControl -> {
+                peerInteropStore.recordMode(
+                    NostrPeerWireMode.fromCore(action.detectedWireMode),
+                    action.senderPubkeyHex
+                )
+                peerInteropStore.recordAccountDmAlias(action.convKey, action.senderPubkeyHex)
+                repo.putNostrKeyMapping(action.convKey, action.senderPubkeyHex)
+
+                val conversationID = ContactDirectory.canonicalConversationId(action.convKey)
+                val senderNickname = senderDisplayName(conversationID, action.senderPubkeyHex, geohash = "")
+                val favoriteControl = FavoriteControlMessage.parse(action.content) ?: return
+                handleFavoriteControl(
+                    rawContent = action.content,
+                    control = favoriteControl,
+                    conversationID = conversationID,
+                    senderNickname = senderNickname,
+                    timestamp = Date(action.rumorTimestampSecs * 1000L),
+                    senderPubkey = action.senderPubkeyHex,
+                    recentForNotification = action.recentForNotification
+                )
+            }
+
+            is NostrDmInboundActionFfi.PrivateMessage -> {
+                val timestamp = Date(action.rumorTimestampSecs * 1000L)
+                val effectiveGeohash = action.geohash.orEmpty()
+                recordSenderTransportMetadata(
+                    convKey = action.convKey,
+                    senderPubkey = action.senderPubkeyHex,
+                    isGeohashDm = action.isGeohashDm,
+                    geohash = effectiveGeohash,
+                    timestamp = timestamp,
+                    detectedWireMode = action.detectedWireMode
+                )
+
+                val conversationID = ContactDirectory.canonicalConversationId(action.convKey)
+                val senderNickname = senderDisplayName(conversationID, action.senderPubkeyHex, effectiveGeohash)
+                val existingMessages = state.getPrivateChatsValue()[conversationID] ?: emptyList()
+                if (existingMessages.any { it.id == action.messageId }) {
+                    if (action.shouldEmitAck && !privateChatManager.isPeerBlocked(conversationID)) {
+                        sendDeliveryAck(action.messageId, action.senderPubkeyHex, identity, action.isGeohashDm)
+                        seenStore.markDelivered(action.messageId)
                     }
                     return
                 }
 
-                val type = RemoteMediaReference.messageTypeOf(pm.content)
+                val type = RemoteMediaReference.messageTypeOf(action.content)
                 val message = BitchatMessage(
-                    id = pm.messageID,
+                    id = action.messageId,
                     sender = senderNickname,
-                    content = pm.content,
+                    content = action.content,
                     type = type,
                     timestamp = timestamp,
                     isRelay = false,
                     isPrivate = true,
                     recipientNickname = state.getNicknameValue(),
                     senderPeerID = conversationID,
-                    senderNostrPubkey = senderPubkey,
+                    senderNostrPubkey = action.senderPubkeyHex,
                     deliveryStatus = DeliveryStatus.Delivered(
                         to = state.getNicknameValue().ifBlank { "Unknown" },
                         at = Date()
                     ),
-                    // Kept once the content becomes a local path, so reactions still find it.
-                    wireMessageID = pm.messageID.takeIf { type != BitchatMessageType.Message }
+                    wireMessageID = action.messageId.takeIf { type != BitchatMessageType.Message }
                 )
 
-                val suppressUnread = seenStore.hasBeenReadLocally(pm.messageID)
+                val suppressUnread = seenStore.hasBeenReadLocally(action.messageId)
 
                 val admitted = withContext(Dispatchers.Main) {
                     privateChatManager.handleIncomingPrivateMessageDurably(
@@ -519,31 +353,30 @@ class NostrDirectMessageHandler(
                     )
                 }
                 if (!admitted) {
-                    // If the message was already delivered previously (e.g. AppStateStore
-                    // deduplicated a retry after UI history was unloaded), still re-ACK unless
-                    // the peer is blocked. A genuine persistence failure on a new message has
-                    // not been marked delivered yet and must not be acknowledged.
-                    if (seenStore.hasDelivered(pm.messageID) && !privateChatManager.isPeerBlocked(conversationID)) {
-                        sendDeliveryAck(pm.messageID, senderPubkey, recipientIdentity, isGeohashDm)
+                    if (action.shouldEmitAck &&
+                        seenStore.hasDelivered(action.messageId) &&
+                        !privateChatManager.isPeerBlocked(conversationID)
+                    ) {
+                        sendDeliveryAck(action.messageId, action.senderPubkeyHex, identity, action.isGeohashDm)
                     }
                     return
                 }
 
-                // Always emit a delivery ACK once admitted, including when seenStore already
-                // recorded an earlier delivery (e.g., retry after history unload and lost ACK).
-                sendDeliveryAck(pm.messageID, senderPubkey, recipientIdentity, isGeohashDm)
-                seenStore.markDelivered(pm.messageID)
+                if (action.shouldEmitAck) {
+                    sendDeliveryAck(action.messageId, action.senderPubkeyHex, identity, action.isGeohashDm)
+                    seenStore.markDelivered(action.messageId)
+                }
 
                 // Asked only now: the chat may have been left while the message was being written.
                 val isViewing = !isAppInBackground() &&
                     com.bitchat.android.services.AppStateStore.isViewingPrivateConversation(conversationID)
                 if (isViewing && !suppressUnread) {
-                    sendReadReceipt(pm.messageID, senderPubkey, recipientIdentity, isGeohashDm)
-                    seenStore.markReadLocally(pm.messageID)
-                    seenStore.markReadReceiptSent(pm.messageID)
+                    sendReadReceipt(action.messageId, action.senderPubkeyHex, identity, action.isGeohashDm)
+                    seenStore.markReadLocally(action.messageId)
+                    seenStore.markReadReceiptSent(action.messageId)
                 } else if (
                     !suppressUnread &&
-                    isRecentForNotification(timestamp) &&
+                    action.recentForNotification &&
                     com.bitchat.android.services.ReactionNotificationPolicy.shouldNotify(
                         message,
                         myPeerIDProvider()
@@ -552,79 +385,160 @@ class NostrDirectMessageHandler(
                     onNotifyPrivateMessage(conversationID, senderNickname, message)
                 }
             }
-            NoisePayloadType.DELIVERED -> {
-                val messageId = String(payload.data, Charsets.UTF_8)
+
+            is NostrDmInboundActionFfi.DeliveryAck -> {
+                recordSenderTransportMetadata(
+                    convKey = action.convKey,
+                    senderPubkey = action.senderPubkeyHex,
+                    isGeohashDm = action.isGeohashDm,
+                    geohash = geohash,
+                    timestamp = Date(decrypted.timestamp * 1000L),
+                    detectedWireMode = action.detectedWireMode
+                )
+                val conversationID = ContactDirectory.canonicalConversationId(action.convKey)
                 runCatching {
                     com.bitchat.android.services.MessageRouter
                         .tryGetInstance()
-                        ?.onMessageAcknowledged(messageId, conversationID)
+                        ?.onMessageAcknowledged(action.messageId, conversationID)
                 }
                 withContext(Dispatchers.Main) {
                     updateDeliveryStatus(
-                        messageId,
-                        DeliveryStatus.Delivered(conversationID, Date())
+                        action.messageId,
+                        DeliveryStatus.Delivered(conversationID, Date()),
+                        conversationID
                     )
                 }
             }
-            NoisePayloadType.READ_RECEIPT -> {
-                val messageId = String(payload.data, Charsets.UTF_8)
+
+            is NostrDmInboundActionFfi.ReadReceipt -> {
+                recordSenderTransportMetadata(
+                    convKey = action.convKey,
+                    senderPubkey = action.senderPubkeyHex,
+                    isGeohashDm = action.isGeohashDm,
+                    geohash = geohash,
+                    timestamp = Date(decrypted.timestamp * 1000L),
+                    detectedWireMode = action.detectedWireMode
+                )
+                val conversationID = ContactDirectory.canonicalConversationId(action.convKey)
                 runCatching {
                     com.bitchat.android.services.MessageRouter
                         .tryGetInstance()
-                        ?.onMessageAcknowledged(messageId, conversationID)
+                        ?.onMessageAcknowledged(action.messageId, conversationID)
                 }
                 withContext(Dispatchers.Main) {
                     updateDeliveryStatus(
-                        messageId,
-                        DeliveryStatus.Read(conversationID, Date())
+                        action.messageId,
+                        DeliveryStatus.Read(conversationID, Date()),
+                        conversationID
                     )
                 }
             }
-            NoisePayloadType.FILE_TRANSFER -> {
-                val file = BitchatFilePacket.decode(payload.data)
-                if (file != null) {
-                    val uniqueMsgId = java.util.UUID.randomUUID().toString().uppercase()
-                    val savedPath = FileUtils.saveIncomingFile(application, file)
-                    val message = BitchatMessage(
-                        id = uniqueMsgId,
-                        sender = senderNickname,
-                        content = savedPath,
-                        type = FileUtils.messageTypeForMime(file.mimeType),
-                        timestamp = timestamp,
-                        isRelay = false,
-                        isPrivate = true,
-                        recipientNickname = state.getNicknameValue(),
-                        senderPeerID = conversationID,
-                        senderNostrPubkey = senderPubkey
+
+            is NostrDmInboundActionFfi.FileTransfer -> {
+                val timestamp = Date(action.rumorTimestampSecs * 1000L)
+                val effectiveGeohash = action.geohash.orEmpty()
+                recordSenderTransportMetadata(
+                    convKey = action.convKey,
+                    senderPubkey = action.senderPubkeyHex,
+                    isGeohashDm = action.isGeohashDm,
+                    geohash = effectiveGeohash,
+                    timestamp = timestamp,
+                    detectedWireMode = action.detectedWireMode
+                )
+
+                val conversationID = ContactDirectory.canonicalConversationId(action.convKey)
+                val senderNickname = senderDisplayName(conversationID, action.senderPubkeyHex, effectiveGeohash)
+                val file = BitchatFilePacket(
+                    fileName = action.fileName,
+                    fileSize = action.fileSize.toLong(),
+                    mimeType = action.mimeType,
+                    content = action.content
+                )
+                val validation = FileUtils.validateIncomingFile(file)
+                if (validation !is com.bitchat.core.IncomingFileValidationResult.Accepted) {
+                    Log.w(TAG, "Dropping invalid Nostr file transfer from $conversationID: $validation")
+                    return
+                }
+                val uniqueMsgId = java.util.UUID.randomUUID().toString().uppercase()
+                val savedPath = FileUtils.saveIncomingFile(application, file)
+                val message = BitchatMessage(
+                    id = uniqueMsgId,
+                    sender = senderNickname,
+                    content = savedPath,
+                    type = FileUtils.messageTypeForMime(file.mimeType),
+                    timestamp = timestamp,
+                    isRelay = false,
+                    isPrivate = true,
+                    recipientNickname = state.getNicknameValue(),
+                    senderPeerID = conversationID,
+                    senderNostrPubkey = action.senderPubkeyHex
+                )
+                Log.d(TAG, "Saved Nostr encrypted incoming file to $savedPath (msgId=$uniqueMsgId)")
+                val admitted = withContext(Dispatchers.Main) {
+                    privateChatManager.handleIncomingPrivateMessageDurably(
+                        message = message,
+                        suppressUnread = false,
+                        origin = PrivateMessageOrigin.NOSTR
                     )
-                    Log.d(TAG, "Saved Nostr encrypted incoming file to $savedPath (msgId=$uniqueMsgId)")
-                    val admitted = withContext(Dispatchers.Main) {
-                        privateChatManager.handleIncomingPrivateMessageDurably(
-                            message = message,
-                            suppressUnread = false,
-                            origin = PrivateMessageOrigin.NOSTR
-                        )
-                    }
-                    if (!admitted) {
-                        FileUtils.deleteStoredMediaPaths(
-                            application,
-                            listOf(savedPath)
-                        )
-                    } else if (isRecentForNotification(timestamp)) {
-                        onNotifyPrivateMessage(conversationID, senderNickname, message)
-                    }
-                } else {
-                    Log.w(TAG, "Failed to decode Nostr file transfer from $conversationID")
+                }
+                if (!admitted) {
+                    FileUtils.deleteStoredMediaPaths(application, listOf(savedPath))
+                } else if (nostrDmIsRecentForNotification(action.rumorTimestampSecs, nowSec)) {
+                    onNotifyPrivateMessage(conversationID, senderNickname, message)
                 }
             }
-            NoisePayloadType.VERIFY_CHALLENGE,
-            NoisePayloadType.VERIFY_RESPONSE,
-            NoisePayloadType.GROUP_INVITE, // Group states are handled in onGiftWrap.
-            NoisePayloadType.GROUP_KEY_UPDATE,
-            NoisePayloadType.VOICE_FRAME,
-            NoisePayloadType.VIDEO_FRAME,
-            NoisePayloadType.PEER_STATE -> Unit
         }
+    }
+
+    private fun recordSenderTransportMetadata(
+        convKey: String,
+        senderPubkey: String,
+        isGeohashDm: Boolean,
+        geohash: String,
+        timestamp: Date,
+        detectedWireMode: com.bitchat.core.NostrPeerWireMode?
+    ) {
+        if (!isGeohashDm) {
+            detectedWireMode?.let {
+                peerInteropStore.recordMode(NostrPeerWireMode.fromCore(it), senderPubkey)
+            }
+            peerInteropStore.recordAccountDmAlias(convKey, senderPubkey)
+            repo.putNostrKeyMapping(convKey, senderPubkey)
+        } else {
+            repo.putNostrKeyMapping(convKey, senderPubkey)
+            GeohashAliasRegistry.put(convKey, senderPubkey)
+            repo.setConversationGeohash(convKey, geohash)
+            GeohashConversationRegistry.set(convKey, geohash)
+            val cached = repo.getCachedNickname(senderPubkey)
+            if (cached == null) {
+                val base = repo.displayNameForNostrPubkeyUI(senderPubkey).substringBefore("#")
+                repo.cacheNickname(senderPubkey, base)
+            }
+            repo.updateParticipant(geohash, senderPubkey, timestamp)
+        }
+    }
+
+    private fun firstPeerRecipientPubkey(
+        rumorTags: List<List<String>>,
+        localPubkey: String
+    ): String? {
+        for (tag in rumorTags) {
+            if (tag.size >= 2 && tag[0] == "p") {
+                val candidate = tag[1].lowercase()
+                if (HEX_64_REGEX.matches(candidate) && candidate != localPubkey) {
+                    return candidate
+                }
+            }
+        }
+        return null
+    }
+
+    private fun senderDisplayName(conversationID: String, senderPubkey: String, geohash: String): String {
+        if (geohash.isEmpty()) {
+            contactNameProvider(conversationID)?.takeIf { it.isNotBlank() }?.let { return it }
+            AccountNostrConversations.shortNpub(senderPubkey)?.let { return it }
+        }
+        return repo.displayNameForNostrPubkeyUI(senderPubkey)
     }
 
     private fun sendDeliveryAck(
@@ -656,28 +570,60 @@ class NostrDirectMessageHandler(
     }
 
     private suspend fun handleFavoriteControl(
+        rawContent: String,
         control: FavoriteControlMessage,
         conversationID: String,
         senderNickname: String,
         timestamp: Date,
-        senderPubkey: String
+        senderPubkey: String,
+        recentForNotification: Boolean
     ): Boolean {
         return try {
-            val senderNpub = control.npub ?: ContactIdentityResolver.npubFromHex(senderPubkey)
-            val noiseKey = senderNpub?.let { FavoritesPersistenceService.shared.findNoiseKey(it) }
-                ?: FavoritesPersistenceService.shared.findNoiseKey(senderPubkey)
+            val favs = FavoritesPersistenceService.shared
+            val resolvedNoiseKey = favs.findNoiseKey(senderPubkey)
+            val existingOwner = favs.findNoiseKey(senderPubkey)
+            val targetNoiseForLookup = resolvedNoiseKey ?: control.noisePublicKey
+            val existingStoredNpub = targetNoiseForLookup?.let { favs.getFavoriteStatus(it)?.peerNostrPublicKey }
+            val localIdentity = targetNoiseForLookup?.let(localContactIdentity)
 
-            if (noiseKey == null) {
-                Log.w(TAG, "Favorite notification from Nostr sender without known Noise key: ${senderPubkey.take(16)}...")
+            val admission = com.bitchat.core.nostrEvaluateInboundFavoriteControl(
+                com.bitchat.core.FavoriteControlAdmissionInputFfi(
+                    content = rawContent,
+                    transport = com.bitchat.core.FavoriteControlTransportFfi.NostrAccountDm(
+                        authenticatedSenderPubkeyHex = senderPubkey,
+                        resolvedNoisePublicKey = resolvedNoiseKey
+                    ),
+                    localNoisePublicKey = MeshServiceHolder.unifiedMeshService
+                        ?.getStaticNoisePublicKey()
+                        ?: ByteArray(32),
+                    isSenderBlocked = dataManager.isGeohashUserBlocked(senderPubkey) ||
+                        privateChatManager.isPeerBlocked(conversationID),
+                    storesLoaded = localIdentity?.storesLoaded ?: true,
+                    existingNpubOwnerNoiseKey = existingOwner,
+                    existingStoredNostrPubkeyForTarget = existingStoredNpub,
+                    isLocallyKnownContact = localIdentity?.isKnown == true,
+                    pinnedSigningKey = localIdentity?.pinnedSigningKey,
+                    authenticatedNoiseSigningKey = localIdentity?.authenticatedSigningKey
+                )
+            )
+            if (admission !is com.bitchat.core.FavoriteControlAdmissionFfi.Admit) {
+                Log.w(TAG, "Rejected Nostr favorite control from ${senderPubkey.take(16)}...: $admission")
                 return false
             }
 
-            val changed = FavoritesPersistenceService.shared.updatePeerFavoritedUs(noiseKey, control.isFavorite)
-            senderNpub?.let { FavoritesPersistenceService.shared.updateNostrPublicKey(noiseKey, it) }
+            val noiseKey = admission.noisePublicKey
+            val changed = favs.updatePeerFavoritedUs(noiseKey, admission.isFavorite)
+            admission.bindNostrNpub?.let { verifiedNpub ->
+                favs.updateNostrPublicKey(
+                    noiseKey,
+                    verifiedNpub,
+                    authenticatedOverNoise = admission.authenticatedOverNoise
+                )
+            }
             if (!changed) return true
             val targetConversationID = ContactDirectory.canonicalConversationId(conversationID)
 
-            val relationship = FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
+            val relationship = favs.getFavoriteStatus(noiseKey)
             val displayName = relationship
                 ?.peerNickname
                 ?.takeUnless { it.equals("Unknown", ignoreCase = true) }
@@ -700,7 +646,7 @@ class NostrDirectMessageHandler(
                     origin = PrivateMessageOrigin.NOSTR
                 )
             }
-            if (admitted && control.isFavorite && isRecentForNotification(timestamp)) {
+            if (admitted && admission.isFavorite && recentForNotification) {
                 onNotifyFavorite(
                     targetConversationID,
                     displayName,

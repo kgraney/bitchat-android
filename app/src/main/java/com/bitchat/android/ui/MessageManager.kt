@@ -5,6 +5,8 @@ import com.bitchat.android.model.DeliveryStatus
 import com.bitchat.android.model.MessageReactionCodec
 import com.bitchat.android.model.canBecome
 import com.bitchat.android.services.ContactDirectory
+import com.bitchat.core.RichTextTokenKindFfi
+import com.bitchat.core.richTextTokenize
 import java.util.*
 import java.util.Collections
 
@@ -12,14 +14,8 @@ import java.util.Collections
  * Handles all message-related operations including deduplication and organization
  */
 class MessageManager(private val state: ChatState) {
-    private val mentionRegex = Regex("@([a-zA-Z0-9_]+)")
-    private val channelRegex = Regex("#([a-zA-Z0-9_]+)")
-    
     // Message deduplication for duplicate deliveries from multiple local transports.
     private val processedUIMessages = Collections.synchronizedSet(mutableSetOf<String>())
-    private val recentSystemEvents = Collections.synchronizedMap(mutableMapOf<String, Long>())
-    private val MESSAGE_DEDUP_TIMEOUT = com.bitchat.android.util.AppConstants.UI.MESSAGE_DEDUP_TIMEOUT_MS // 30 seconds
-    private val SYSTEM_EVENT_DEDUP_TIMEOUT = com.bitchat.android.util.AppConstants.UI.SYSTEM_EVENT_DEDUP_TIMEOUT_MS // 5 seconds
     
     // MARK: - Public Message Management
     
@@ -235,35 +231,11 @@ class MessageManager(private val state: ChatState) {
     }
     
     /**
-     * Check if a system event is a duplicate within the timeout window
-     */
-    fun isDuplicateSystemEvent(eventType: String, peerID: String): Boolean {
-        val now = System.currentTimeMillis()
-        val eventKey = "$eventType-$peerID"
-        val lastEvent = recentSystemEvents[eventKey]
-        
-        if (lastEvent != null && (now - lastEvent) < SYSTEM_EVENT_DEDUP_TIMEOUT) {
-            return true // Duplicate event
-        }
-        
-        recentSystemEvents[eventKey] = now
-        return false
-    }
-    
-    /**
      * Clean up old entries from deduplication caches
      */
     fun cleanupDeduplicationCaches() {
-        val now = System.currentTimeMillis()
-        
-        // Clean up processed UI messages (remove entries older than 30 seconds)
         if (processedUIMessages.size > 1000) {
             processedUIMessages.clear()
-        }
-        
-        // Clean up recent system events (remove entries older than timeout)
-        recentSystemEvents.entries.removeAll { (_, timestamp) ->
-            (now - timestamp) > SYSTEM_EVENT_DEDUP_TIMEOUT * 2
         }
     }
     
@@ -296,7 +268,15 @@ class MessageManager(private val state: ChatState) {
         return true
     }
 
-    fun updateMessageDeliveryStatus(messageID: String, status: DeliveryStatus) {
+    /**
+     * Applies a delivery or read receipt from the authenticated [senderID]. Only a message in that
+     * sender's private chat changes: anyone else who learned its ID must not be able to mark it.
+     */
+    fun applyReceipt(messageID: String, status: DeliveryStatus, senderID: String) =
+        updatePrivateChatStatus(messageID, status, senderID)
+
+    private fun updatePrivateChatStatus(messageID: String, status: DeliveryStatus, receiptFrom: String?) {
+        val receiptScopes = receiptFrom?.let(com.bitchat.android.services.ContactDirectory::receiptScopes)
         // Update in private chats. Copy a thread only when one of its messages
         // actually changes, so a no-op receipt does not rebuild the map.
         val updatedPrivateChats = state.getPrivateChatsValue().toMutableMap()
@@ -304,7 +284,10 @@ class MessageManager(private val state: ChatState) {
 
         updatedPrivateChats.forEach { (peerID, messages) ->
             val messageIndex = messages.indexOfFirst { it.id == messageID }
-            if (messageIndex >= 0) {
+            if (messageIndex >= 0 &&
+                (receiptScopes == null ||
+                    com.bitchat.android.services.ContactDirectory.isConversationInScopes(peerID, receiptScopes))
+            ) {
                 val current = messages[messageIndex].deliveryStatus
                 val finalStatus = if (current.canBecome(status)) status else current
                 if (!isUnchangedDelivery(current, finalStatus)) {
@@ -319,9 +302,13 @@ class MessageManager(private val state: ChatState) {
         if (updated) {
             state.setPrivateChats(updatedPrivateChats)
             // Keep process-wide store in sync to prevent snapshot overwrites resetting status
-            try { com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(messageID, status) } catch (_: Exception) { }
+            try { com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(messageID, status, receiptFrom) } catch (_: Exception) { }
         }
-        
+    }
+
+    fun updateMessageDeliveryStatus(messageID: String, status: DeliveryStatus) {
+        updatePrivateChatStatus(messageID, status, receiptFrom = null)
+
         // Update in main messages
         val updatedMessages = state.getMessagesValue().toMutableList()
         val messageIndex = updatedMessages.indexOfFirst { it.id == messageID }
@@ -430,19 +417,10 @@ class MessageManager(private val state: ChatState) {
     
     fun parseMentions(content: String, peerNicknames: Set<String>, currentNickname: String?): List<String> {
         val allNicknames = peerNicknames + (currentNickname ?: "")
-        
-        return mentionRegex.findAll(content)
-            .map { it.groupValues[1] }
+        return richTextTokenize(content)
+            .mapNotNull { (it.kind as? RichTextTokenKindFfi.Mention)?.base }
             .filter { allNicknames.contains(it) }
             .distinct()
-            .toList()
-    }
-    
-    fun parseChannels(content: String): List<String> {
-        return channelRegex.findAll(content)
-            .map { it.groupValues[0] } // Include the #
-            .distinct()
-            .toList()
     }
     
     // MARK: - Emergency Clear
@@ -453,6 +431,5 @@ class MessageManager(private val state: ChatState) {
         state.setChannelMessages(emptyMap())
         state.setUnreadChannelMessages(emptyMap())
         processedUIMessages.clear()
-        recentSystemEvents.clear()
     }
 }

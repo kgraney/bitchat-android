@@ -133,12 +133,27 @@ class UnifiedMeshService(
     }
 
     override fun sendFavoriteNotification(peerID: String, isFavorite: Boolean) {
-        val myNpub = try {
-            com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)?.npub
+        val myIdentity = try {
+            com.bitchat.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)
         } catch (_: Exception) {
             null
         }
-        val content = FavoriteControlMessage.encode(isFavorite, myNpub)
+        val content = if (isFavorite && myIdentity != null) {
+            val staticKey = getStaticNoisePublicKey()?.takeIf { it.size == 32 }
+            val signingKey = getSigningPublicKey()?.takeIf { it.size == 32 }
+            if (staticKey != null && signingKey != null) {
+                FavoriteControlMessage.encodeSigned(
+                    nostrPrivateKeyHex = myIdentity.privateKeyHex,
+                    nostrNpub = myIdentity.npub,
+                    noisePublicKey = staticKey,
+                    signingPublicKey = signingKey
+                ) ?: FavoriteControlMessage.encode(true, myIdentity.npub)
+            } else {
+                FavoriteControlMessage.encode(true, myIdentity.npub)
+            }
+        } else {
+            FavoriteControlMessage.encode(isFavorite, myIdentity?.npub)
+        }
         val nickname = getPeerNicknames()[peerID] ?: peerID
         if (hasEstablishedSession(peerID)) {
             sendPrivateMessage(content, peerID, nickname, java.util.UUID.randomUUID().toString())
@@ -470,18 +485,6 @@ class UnifiedMeshService(
     override fun signData(data: ByteArray): ByteArray? =
         bluetooth.signData(data) ?: wifiService()?.signData(data)
 
-    override fun shouldShowEncryptionIcon(peerID: String): Boolean {
-        return hasEstablishedSession(peerID)
-    }
-
-    override fun getEncryptedPeers(): List<String> {
-        val encrypted = linkedSetOf<String>()
-        try { encrypted.addAll(bluetooth.getEncryptedPeers()) } catch (_: Exception) { }
-        try { encrypted.addAll(wifiService()?.getEncryptedPeers().orEmpty()) } catch (_: Exception) { }
-        mergedPeerIDs().filterTo(encrypted) { hasEstablishedSession(it) }
-        return encrypted.toList()
-    }
-
     override fun getDeviceAddressForPeer(peerID: String): String? {
         return try { bluetooth.getDeviceAddressForPeer(peerID) } catch (_: Exception) { null }
             ?: try { wifiService()?.getDeviceAddressForPeer(peerID) } catch (_: Exception) { null }
@@ -492,16 +495,6 @@ class UnifiedMeshService(
         try { merged.putAll(wifiService()?.getDeviceAddressToPeerMapping().orEmpty()) } catch (_: Exception) { }
         try { merged.putAll(bluetooth.getDeviceAddressToPeerMapping()) } catch (_: Exception) { }
         return merged
-    }
-
-    override fun printDeviceAddressesForPeers(): String {
-        return buildString {
-            appendLine(bluetooth.printDeviceAddressesForPeers())
-            wifiService()?.let {
-                appendLine()
-                appendLine(it.printDeviceAddressesForPeers())
-            }
-        }
     }
 
     override fun getDebugStatus(): String {

@@ -863,7 +863,8 @@ private fun ShareAppGroup(modifier: Modifier = Modifier) {
                 .clickable(
                     enabled = prepareRowTapAction(
                         apkStatus,
-                        releaseStatus
+                        releaseStatus,
+                        apkUiState.canDownload
                     ) != null,
                     role = Role.Button
                 ) {
@@ -952,7 +953,17 @@ private fun ShareAppGroup(modifier: Modifier = Modifier) {
 
             // One control, one width, in every state. The progress readout lives in the
             // column above, so nothing else competes for this slot.
-            PrepareApkControl(status = apkStatus, onEvent = apkViewModel::onEvent)
+            val controlStatus = if (
+                apkUiState.canDownload ||
+                apkStatus is ApkPreparationStatus.Downloading ||
+                (apkStatus is ApkPreparationStatus.Ready &&
+                    apkStatus.source == UniversalApkManager.ApkSource.DOWNLOADED)
+            ) {
+                apkStatus
+            } else {
+                ApkPreparationStatus.NotDownloaded
+            }
+            PrepareApkControl(status = controlStatus, onEvent = apkViewModel::onEvent)
         }
 
         // A GitHub update is optional. Keep sharing visible while the replacement downloads or

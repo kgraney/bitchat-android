@@ -2,6 +2,12 @@ package com.bitchat.android.nostr
 
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.services.ContactIdentityResolver
+import com.bitchat.core.EnvelopeFormat as CoreEnvelopeFormat
+import com.bitchat.core.nostrDmAllowsBitchatControls
+import com.bitchat.core.nostrDmAllowsPrivateMedia
+import com.bitchat.core.nostrDmAllowsReaction
+import com.bitchat.core.nostrDmEnvelopeFormatForAccountPeer
+import com.bitchat.core.nostrDmShortNpub
 
 /**
  * Classifies `nostr_<16hex>` conversations that belong to the account Nostr identity, as opposed
@@ -12,8 +18,6 @@ import com.bitchat.android.services.ContactIdentityResolver
  * under the account identity.
  */
 object AccountNostrConversations {
-    private const val NPUB_HEAD_CHARS = 9 // "npub1" plus four data characters
-    private const val NPUB_TAIL_CHARS = 4
 
     /**
      * The peer's 64-hex pubkey if [peerID] is an account-mailbox conversation, else null.
@@ -58,8 +62,37 @@ object AccountNostrConversations {
         peerID: String,
         conversationID: String = ContactDirectory.canonicalConversationId(peerID),
         store: NostrPeerInteropStore = NostrPeerInteropStore.shared
-    ): Boolean = wireMode(peerID, conversationID, store).let {
-        it != null && it != NostrPeerWireMode.STANDARD_NIP17_PLAINTEXT
+    ): Boolean = wireMode(peerID, conversationID, store)?.let {
+        nostrDmAllowsBitchatControls(it.toCore())
+    } == true
+
+    /** Whether private media may be sent to [peerID] over Nostr (`nostrDmAllowsPrivateMedia`). */
+    fun allowsPrivateMedia(
+        peerID: String,
+        conversationID: String = ContactDirectory.canonicalConversationId(peerID),
+        store: NostrPeerInteropStore = NostrPeerInteropStore.shared
+    ): Boolean = wireMode(peerID, conversationID, store)?.let {
+        nostrDmAllowsPrivateMedia(it.toCore())
+    } ?: true
+
+    /** Whether BitChat reaction controls may be sent to [peerID] (`nostrDmAllowsReaction`). */
+    fun allowsReaction(
+        peerID: String,
+        conversationID: String = ContactDirectory.canonicalConversationId(peerID),
+        store: NostrPeerInteropStore = NostrPeerInteropStore.shared
+    ): Boolean = wireMode(peerID, conversationID, store)?.let {
+        nostrDmAllowsReaction(it.toCore())
+    } ?: true
+
+    /** Selects the outbound Nostr envelope format for [pubkeyHex] via `nostrDmEnvelopeFormatForAccountPeer`. */
+    fun envelopeFormatForPeer(
+        pubkeyHex: String,
+        store: NostrPeerInteropStore = NostrPeerInteropStore.shared
+    ): NostrProtocol.EnvelopeFormat = when (
+        nostrDmEnvelopeFormatForAccountPeer(store.mode(pubkeyHex)?.toCore())
+    ) {
+        CoreEnvelopeFormat.NIP44_V2 -> NostrProtocol.EnvelopeFormat.NIP44_V2
+        CoreEnvelopeFormat.LEGACY_V2 -> NostrProtocol.EnvelopeFormat.LEGACY_V2
     }
 
     private fun wireMode(
@@ -79,14 +112,8 @@ object AccountNostrConversations {
      * Abbreviated bech32 key such as `npub1abcd…wxyz`, the label for an account Nostr peer that
      * has no BitChat nickname. Null if [pubkeyHex] is not a 32-byte hex key.
      */
-    fun shortNpub(pubkeyHex: String): String? {
-        val bytes = ContactIdentityResolver.nostrPubkeyHex(pubkeyHex)
-            ?.let(ContactIdentityResolver::bytesFromHex)
-            ?.takeIf { it.size == 32 }
-            ?: return null
-        val npub = runCatching { Bech32.encode("npub", bytes) }.getOrNull() ?: return null
-        return npub.take(NPUB_HEAD_CHARS) + "…" + npub.takeLast(NPUB_TAIL_CHARS)
-    }
+    fun shortNpub(pubkeyHex: String): String? =
+        nostrDmShortNpub(pubkeyHex)
 
     private fun isGeohashConversation(peerID: String, conversationID: String): Boolean =
         GeohashConversationRegistry.get(peerID) != null ||

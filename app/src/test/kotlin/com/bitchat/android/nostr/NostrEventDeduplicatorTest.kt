@@ -1,5 +1,6 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.NostrEventDeduplicator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,7 +11,7 @@ import java.util.concurrent.TimeUnit
 class NostrEventDeduplicatorTest {
     @Test
     fun `isDuplicate flags a repeated event id`() {
-        val deduplicator = NostrEventDeduplicator(maxCapacity = 10)
+        val deduplicator = NostrEventDeduplicator(maxCapacity = 10u)
 
         assertEquals(false, deduplicator.isDuplicate("event-1"))
         assertEquals(true, deduplicator.isDuplicate("event-1"))
@@ -18,7 +19,7 @@ class NostrEventDeduplicatorTest {
 
     @Test
     fun `capacity evicts the least recently used event id`() {
-        val deduplicator = NostrEventDeduplicator(maxCapacity = 2)
+        val deduplicator = NostrEventDeduplicator(maxCapacity = 2u)
 
         deduplicator.isDuplicate("a")
         deduplicator.isDuplicate("b")
@@ -29,15 +30,9 @@ class NostrEventDeduplicatorTest {
         assertEquals(false, deduplicator.contains("a"))
     }
 
-    /**
-     * totalChecks used to be incremented outside the lruLock that guards every other
-     * mutation in this class, so concurrent callers could race on the read-modify-write
-     * and lose increments. Every other counter (duplicateCount, evictionCount) was
-     * already incremented under the lock, which is why only this one drifted.
-     */
     @Test
     fun `totalChecks counts every call exactly once under concurrent access`() {
-        val deduplicator = NostrEventDeduplicator(maxCapacity = 10_000)
+        val deduplicator = NostrEventDeduplicator(maxCapacity = 10_000u)
         val threadCount = 8
         val checksPerThread = 2_000
         val executor = Executors.newFixedThreadPool(threadCount)
@@ -59,8 +54,8 @@ class NostrEventDeduplicatorTest {
         executor.shutdown()
 
         assertEquals(
-            (threadCount * checksPerThread).toLong(),
-            deduplicator.getStats().totalChecks
+            (threadCount * checksPerThread).toULong(),
+            deduplicator.stats().totalChecks
         )
     }
 }

@@ -3,6 +3,12 @@ package com.bitchat.android.groups
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.MessageAuthor
 import com.bitchat.android.model.DeliveryStatus
+import com.bitchat.core.GroupInitialDeliveryStatus
+import com.bitchat.core.GroupMeshResendCandidate
+import com.bitchat.core.GroupMeshResendTracker
+import com.bitchat.core.groupInitialDeliveryStatus
+import com.bitchat.core.groupIsValidMessageContent
+import com.bitchat.core.groupShouldIncludeNostrBinding
 import java.util.Date
 import java.util.UUID
 
@@ -44,8 +50,8 @@ class GroupMessageDelivery(
     )
 
     private val inFlight = mutableSetOf<Delivery>()
-    /** When each queued message was last repeated on the mesh, by conversation and message ID. */
-    private val lastMeshResendMs = mutableMapOf<Pair<String, String>, Long>()
+    /** Per-message mesh reconnect resend throttling delegated to `bitchat-core`. */
+    private val meshResendTracker = GroupMeshResendTracker()
     private var nostrBinding: Pair<String, SignedNostrBinding>? = null
     private var retry: GroupEnvironment.Cancellable? = null
     private var connection = 0
@@ -57,11 +63,12 @@ class GroupMessageDelivery(
 
     /** Returns whether the message was accepted. If not, the group's chat says why. */
     fun send(content: String, conversationID: String): Boolean {
-        if (content.isBlank()) return false
-        if (content.codePointCount(0, content.length) > MAX_CONTENT_LENGTH) {
-            environment.addGroupSystemMessage(
-                conversationID, environment.text(GroupText.MESSAGE_TOO_LONG)
-            )
+        if (!groupIsValidMessageContent(content)) {
+            if (content.isNotBlank()) {
+                environment.addGroupSystemMessage(
+                    conversationID, environment.text(GroupText.MESSAGE_TOO_LONG)
+                )
+            }
             return false
         }
         val sealed = seal(conversationID, content, crew = null) ?: return false
@@ -109,13 +116,12 @@ class GroupMessageDelivery(
     ): CrewPinDispatch {
         val crew = CrewTelemetry(location, checkIn = null)
         // Omit the 169-byte Nostr binding on frequent live pins so the packet stays under the
-        // 512-byte BLE MTU and never fragments into cached gossip fragments.
+        // 512-byte BLE MTU and never fragments into cached gossip fragments (enforced via bitchat-core).
         val sealed = seal(
             conversationID,
             "",
             crew,
-            reportsFailure = false,
-            includeNostrBinding = false
+            reportsFailure = false
         ) ?: return CrewPinDispatch.NOT_SENT
         recordOwn(sealed, crew)
         environment.broadcastMessage(sealed.payload, recordForGossip = false)
@@ -141,12 +147,11 @@ class GroupMessageDelivery(
         val text = status.fallbackText(checkIn.batteryPercent)
         val crew = CrewTelemetry(location, checkIn)
         // Omit the 169-byte Nostr binding on located check-ins as well so urgent SOS check-ins
-        // with a pin stay under the 512-byte BLE MTU and do not fragment into peer gossip caches.
+        // with a pin stay under the 512-byte BLE MTU (enforced via bitchat-core).
         val sealed = seal(
             conversationID,
             text,
-            crew,
-            includeNostrBinding = location == null
+            crew
         ) ?: return false
         if (location == null) {
             recordOwn(sealed, crew)
@@ -186,16 +191,22 @@ class GroupMessageDelivery(
         if (!store.isReady || !outbox.load()) return
         if (environment.connectedPeerID(fingerprint) == null) return
         val nowMs = environment.nowMs
-        val sinceMs = nowMs - MESH_RESEND_WINDOW_MS
-        lastMeshResendMs.values.removeAll { it < sinceMs }
-        outbox.messages.forEach { message ->
-            if (!message.sentOverMesh || fingerprint !in message.waiting) return@forEach
-            if (message.createdAtMs < sinceMs) return@forEach
-            val id = message.conversationID to message.messageID
-            val lastMs = lastMeshResendMs[id]
-            if (lastMs != null && nowMs - lastMs < MESH_RESEND_INTERVAL_MS) return@forEach
-            lastMeshResendMs[id] = nowMs
-            environment.broadcastMessage(message.payload.bytes)
+        val eligible = outbox.messages.filter { message ->
+            message.sentOverMesh && fingerprint in message.waiting
+        }
+        val candidates = eligible.map { message ->
+            GroupMeshResendCandidate(
+                conversationId = message.conversationID,
+                messageId = message.messageID,
+                createdAtMs = message.createdAtMs
+            )
+        }
+        val selectedKeys = meshResendTracker.selectReconnectResends(candidates, nowMs)
+            .mapTo(HashSet()) { it.conversationId to it.messageId }
+        eligible.forEach { message ->
+            if ((message.conversationID to message.messageID) in selectedKeys) {
+                environment.broadcastMessage(message.payload.bytes)
+            }
         }
     }
 
@@ -209,7 +220,7 @@ class GroupMessageDelivery(
     }
 
     fun removeGroup(conversationID: String) {
-        lastMeshResendMs.keys.removeAll { it.first == conversationID }
+        meshResendTracker.removeGroup(conversationID)
         outbox.removeGroup(conversationID)
     }
 
@@ -222,7 +233,7 @@ class GroupMessageDelivery(
         // The messages are being wiped, so there is nobody to report them to.
         awaitingRelays.clear()
         onRelaysDisconnected()
-        lastMeshResendMs.clear()
+        meshResendTracker.clear()
         nostrBinding = null
     }
 
@@ -299,7 +310,6 @@ class GroupMessageDelivery(
         crew: CrewTelemetry?,
         walkiePtt: WalkiePttPayload? = null,
         reportsFailure: Boolean = true,
-        includeNostrBinding: Boolean = true,
         messageID: String = UUID.randomUUID().toString().uppercase()
     ): SealedMessage? {
         val record = store.record(conversationID)
@@ -315,6 +325,7 @@ class GroupMessageDelivery(
         }
         val group = record.group
         val nowMs = environment.nowMs
+        val includeNostrBinding = groupShouldIncludeNostrBinding(crew?.toCore())
         val payload = try {
             GroupCrypto.sealMessage(
                 content = content,
@@ -339,7 +350,7 @@ class GroupMessageDelivery(
             return null
         }
         val others = group.members.map { it.fingerprint }.filter { it != ownFingerprint }
-        store.update(conversationID) { it.copy(isUnsolicited = false) }
+        store.markParticipated(conversationID)
         return SealedMessage(
             record,
             messageID,
@@ -354,10 +365,16 @@ class GroupMessageDelivery(
     private fun initialStatus(
         sealed: SealedMessage,
         canUseRelays: Boolean = true
-    ): DeliveryStatus = when {
-        sealed.isOnMesh || sealed.others.isEmpty() -> DeliveryStatus.Sent
-        canUseRelays -> DeliveryStatus.Sending
-        else -> notDelivered()
+    ): DeliveryStatus = when (
+        groupInitialDeliveryStatus(
+            isOnMesh = sealed.isOnMesh,
+            hasOtherMembers = sealed.others.isNotEmpty(),
+            canUseRelays = canUseRelays
+        )
+    ) {
+        GroupInitialDeliveryStatus.SENT -> DeliveryStatus.Sent
+        GroupInitialDeliveryStatus.SENDING -> DeliveryStatus.Sending
+        GroupInitialDeliveryStatus.FAILED -> notDelivered()
     }
 
     private fun appendOwn(sealed: SealedMessage, content: String, status: DeliveryStatus) {
@@ -465,7 +482,5 @@ class GroupMessageDelivery(
     companion object {
         const val MAX_CONTENT_LENGTH = 60_000
         private const val RETRY_MS = 15_000L
-        private const val MESH_RESEND_WINDOW_MS = 10 * 60 * 1000L
-        private const val MESH_RESEND_INTERVAL_MS = 10_000L
     }
 }

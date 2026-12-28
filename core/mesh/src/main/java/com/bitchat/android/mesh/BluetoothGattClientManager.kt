@@ -1,5 +1,6 @@
 package com.bitchat.android.mesh
 
+import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -192,6 +193,7 @@ class BluetoothGattClientManager(
      * Stop scanning and give up every connection attempt. Established links stay in the tracker
      * for the caller to close.
      */
+    @SuppressLint("MissingPermission") // Connections only exist if permission was granted
     fun stop() {
         val ended = run ?: return
         run = null
@@ -332,6 +334,8 @@ class BluetoothGattClientManager(
     /**
      * Stop scanning
      */
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission") // Checked first; failures are caught
     private fun stopScanning(force: Boolean = false): Unit = synchronized(scanLock) {
         if (!isCurrentlyScanning && !force) return@synchronized
         // Without a scanner Bluetooth is off, which has already ended the scan.
@@ -397,6 +401,7 @@ class BluetoothGattClientManager(
     /**
      * Handle scan result and initiate connection if appropriate
      */
+    @SuppressLint("MissingPermission") // Scanning needs permission; failures are caught
     private fun handleScanResult(result: ScanResult) {
         if (run == null) return
         val device = result.device
@@ -489,6 +494,7 @@ class BluetoothGattClientManager(
      */
     @Suppress("DEPRECATION")
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    @SuppressLint("MissingPermission") // Checked first; Android ends the app if it is revoked
     private fun connectToDevice(device: BluetoothDevice, rssi: Int, peerID: String? = null) {
         val run = run ?: return
         if (!permissionManager.hasBluetoothPermissions()) return
@@ -499,10 +505,12 @@ class BluetoothGattClientManager(
 
         val mtuConfigured = AtomicBoolean(false)
         val disconnected = AtomicBoolean(false)
+        val streamAssembler = BleStreamAssembler()
 
         val gattCallback = object : BluetoothGattCallback() {
             // Changes when the peer starts over on the same radio link.
             @Volatile private var linkID = UUID.randomUUID().toString()
+            @Volatile private var negotiatedMtu = 512
 
             /** Registers the current link, in place of one that it follows, and looks for the mesh. */
             private fun openLink(gatt: BluetoothGatt) {
@@ -512,7 +520,8 @@ class BluetoothGattClientManager(
                     rssi = rssi,
                     role = BluetoothConnectionTracker.ConnectionRole.CLIENT,
                     peerID = peerID, // Store the peerID discovered during scan
-                    linkID = linkID
+                    linkID = linkID,
+                    mtu = negotiatedMtu
                 )
                 connectionTracker.addDeviceConnection(deviceAddress, deviceConn)?.let {
                     delegate?.onDeviceDisconnected(it.device, it.linkID, it.observedPeerID)
@@ -566,6 +575,7 @@ class BluetoothGattClientManager(
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     disconnected.set(true)
+                    streamAssembler.close()
                     endAttempt(attempt)
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         Log.w(TAG, "Disconnected from $deviceAddress with error status $status (client)")
@@ -601,10 +611,16 @@ class BluetoothGattClientManager(
                 val deviceAddress = gatt.device.address
 
                 if (status == BluetoothGatt.GATT_SUCCESS) {
+                    val currentMtu = mtu.coerceIn(23, 517)
+                    negotiatedMtu = currentMtu
                     // Android can fire onMtuChanged twice on a shared BLE ACL (cached MTU + explicit
-                    // requestMtu). Register the link and start service discovery only once per GATT.
+                    // requestMtu). Register the link and start service discovery only once per GATT,
+                    // while still persisting any updated MTU.
                     if (!mtuConfigured.compareAndSet(false, true)) {
-                        Log.d(TAG, "Ignoring duplicate onMtuChanged for $deviceAddress (mtu=$mtu)")
+                        connectionTracker.updateDeviceConnectionIfCurrent(deviceAddress, linkID) {
+                            it.copy(mtu = currentMtu)
+                        }
+                        Log.d(TAG, "Updated MTU on duplicate onMtuChanged for $deviceAddress (mtu=$currentMtu)")
                         return
                     }
                     // Keep pendingConnections armed until onServicesDiscovered succeeds so
@@ -647,6 +663,7 @@ class BluetoothGattClientManager(
                 connectionTracker.renewServerConnection(deviceAddress, subscribed = false)?.let {
                     delegate?.onDeviceDisconnected(it.device, it.linkID, it.observedPeerID)
                 }
+                streamAssembler.reset()
                 linkID = UUID.randomUUID().toString()
                 openLink(gatt)
                 limitSetupTime(gatt)
@@ -712,13 +729,16 @@ class BluetoothGattClientManager(
             
             override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
                 if (disconnected.get() || !run.isActive) return
-                val value = characteristic.value
-                val packet = BitchatPacket.fromBinaryData(value)
-                if (packet != null) {
-                    val peerID = packet.senderID.toHexString(8)
-                    delegate?.onPacketReceived(packet, peerID, gatt.device, linkID)
-                } else {
-                    Log.d(TAG, "Failed to parse packet from ${gatt.device.address}, size: ${value.size} bytes")
+                val value = characteristic.value ?: return
+                val frames = streamAssembler.appendChunk(value)
+                for (frame in frames) {
+                    val packet = BitchatPacket.fromBinaryData(frame)
+                    if (packet != null) {
+                        val peerID = packet.senderID.toHexString(8)
+                        delegate?.onPacketReceived(packet, peerID, gatt.device, linkID)
+                    } else {
+                        Log.d(TAG, "Failed to parse packet from ${gatt.device.address}, size: ${frame.size} bytes")
+                    }
                 }
             }
 

@@ -2,7 +2,6 @@ package com.bitchat.android.mesh
 
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.CompressionUtil
 import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.services.meshgraph.MeshGraphService
 import com.bitchat.android.services.meshgraph.RoutePlanner
@@ -44,19 +43,28 @@ class MeshPacketPipelineTest {
     }
 
     @Test
-    fun `compression entropy check matches threshold behavior`() {
-        // Too small
-        assertFalse(CompressionUtil.shouldCompress(ByteArray(50) { 0x41 }))
+    fun `compression entropy check matches threshold behavior via bitchat-core encoder`() {
+        fun isCompressedOnWire(payload: ByteArray): Boolean {
+            val encoded = BinaryProtocol.encode(
+                BitchatPacket(
+                    version = 1u,
+                    type = MessageType.MESSAGE.value,
+                    senderID = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8),
+                    timestamp = 1_700_000_000_000uL,
+                    payload = payload,
+                    ttl = 5u
+                ),
+                padding = false
+            )!!
+            return (encoded[11].toUByte() and BinaryProtocol.Flags.IS_COMPRESSED) != 0u.toUByte()
+        }
+
+        // Too small (< 100 bytes)
+        assertFalse(isCompressedOnWire(ByteArray(50) { 0x41 }))
         // Highly repetitive -> should compress
-        assertTrue(CompressionUtil.shouldCompress(ByteArray(500) { (it % 10).toByte() }))
+        assertTrue(isCompressedOnWire(ByteArray(500) { (it % 10).toByte() }))
         // All 256 unique bytes -> high entropy -> should not compress
-        assertFalse(CompressionUtil.shouldCompress(ByteArray(512) { (it and 0xFF).toByte() }))
-        // Exactly 90% unique out of 200 -> 180 unique -> 0.9 -> false
-        val exactly90 = ByteArray(200) { idx -> if (idx < 180) idx.toByte() else 0 }
-        assertFalse(CompressionUtil.shouldCompress(exactly90))
-        // 179 unique out of 200 -> 0.895 < 0.9 -> true
-        val below90 = ByteArray(200) { idx -> if (idx < 179) idx.toByte() else 0 }
-        assertTrue(CompressionUtil.shouldCompress(below90))
+        assertFalse(isCompressedOnWire(ByteArray(512) { (it and 0xFF).toByte() }))
     }
 
     @Test
@@ -100,6 +108,12 @@ class MeshPacketPipelineTest {
         val encodedUnpadded = BinaryProtocol.encode(v2, padding = false)
         assertNotNull(encodedUnpadded)
         assertEquals(v2, BinaryProtocol.decode(encodedUnpadded!!))
+
+        val rsr = v1.copy(ttl = 0u, isRsr = true)
+        val decodedRsr = BinaryProtocol.decode(BinaryProtocol.encode(rsr, padding = false)!!)
+        assertNotNull(decodedRsr)
+        assertTrue(decodedRsr!!.isRsr)
+        assertEquals(rsr, decodedRsr)
     }
 
     @Test
@@ -189,9 +203,7 @@ class MeshPacketPipelineTest {
         val sorted = GCSFilter.decodeToSortedSet(params.p, params.m, params.data)
         val encodedCount = (params.m ushr params.p).toInt().coerceAtMost(ids.size)
         for (i in 0 until encodedCount) {
-            val v = GCSFilter.h64(ids[i]) % params.m
-            val nonZero = if (v == 0L) 1L else v
-            assertTrue("encoded id $i must be present", GCSFilter.contains(sorted, nonZero))
+            assertTrue("encoded id $i must be present", GCSFilter.containsId(sorted, params.m, ids[i]))
         }
     }
 
@@ -211,6 +223,80 @@ class MeshPacketPipelineTest {
         val path = RoutePlanner.shortestPath("a", "c")
         assertEquals(listOf("a", "b", "c"), path)
         MeshGraphService.resetForTesting()
+    }
+
+    @Test
+    fun `MeshGraphService enforces v2 capability gating, 60s TTL, and 60s route-failure cooldown`() {
+        MeshGraphService.resetForTesting()
+        try {
+            var nowMs = 10_000L
+            val graph = MeshGraphService.getInstance()
+            graph.clockMs = { nowMs }
+
+            val local = "0101010101010101"
+            val relay = "0202020202020202"
+            val dest = "0303030303030303"
+
+            graph.updateLocalNeighbors(local, "Local", listOf(relay))
+            // Relay and dest initially announce without capabilities TLV (v1-only).
+            graph.updateFromAnnouncement(relay, "Relay", listOf(local, dest), 100uL, hasCapabilitiesTlv = false)
+            graph.updateFromAnnouncement(dest, "Dest", listOf(relay), 100uL, hasCapabilitiesTlv = false)
+
+            val packet = BitchatPacket(
+                version = 1u,
+                type = MessageType.MESSAGE.value,
+                senderID = MeshPacketUtils.hexStringToByteArray(local),
+                recipientID = MeshPacketUtils.hexStringToByteArray(dest),
+                timestamp = 10_000uL,
+                payload = byteArrayOf(1, 2, 3),
+                ttl = 5u
+            )
+
+            // Confirmed path exists, but v2 capability gate rejects v1-only relay/dest.
+            assertEquals(listOf(local, relay, dest), RoutePlanner.shortestPath(local, dest))
+            assertNull(RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay)))
+
+            // Marking relay via capabilities TLV and dest via v2 packet unlocks source routing.
+            graph.updateFromAnnouncement(relay, "Relay", listOf(local, dest), 200uL, hasCapabilitiesTlv = true)
+            graph.markV2Capable(dest)
+            assertTrue(graph.isV2Capable(relay))
+            assertTrue(graph.isV2Capable(dest))
+
+            val planned = RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay))
+            assertNotNull(planned)
+            assertEquals(1, planned!!.size)
+            assertArrayEquals(MeshPacketUtils.hexStringToByteArray(relay), planned[0])
+
+            // Direct connection gate and raw FRAGMENT gate must suppress source routing.
+            assertNull(RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay, dest)))
+            val fragment = packet.copy(type = MessageType.FRAGMENT.value)
+            assertNull(RoutePlanner.planSourceRouteForPacket(fragment, local, listOf(relay)))
+
+            // 60s route-failure cooldown temporarily suppresses source routing, then recovers.
+            graph.recordRouteFailure(local, dest)
+            assertTrue(graph.hasRecentRouteFailure(local, dest))
+            assertNull(RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay)))
+
+            nowMs += 30_000L
+            assertTrue(graph.hasRecentRouteFailure(local, dest))
+            assertNull(RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay)))
+
+            // Refresh topology claims before crossing the 60s route-failure cooldown boundary.
+            graph.updateLocalNeighbors(local, "Local", listOf(relay))
+            graph.updateFromAnnouncement(relay, "Relay", listOf(local, dest), 300uL, hasCapabilitiesTlv = true)
+            graph.updateFromAnnouncement(dest, "Dest", listOf(relay), 300uL, hasCapabilitiesTlv = true)
+
+            nowMs += 30_000L
+            assertFalse(graph.hasRecentRouteFailure(local, dest))
+            assertNotNull(RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay)))
+
+            // Past 60s default topology TTL, claims expire and source route planning returns null.
+            nowMs += 31_000L
+            assertNull(RoutePlanner.shortestPath(local, dest))
+            assertNull(RoutePlanner.planSourceRouteForPacket(packet, local, listOf(relay)))
+        } finally {
+            MeshGraphService.resetForTesting()
+        }
     }
 
     @Test

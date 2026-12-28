@@ -107,7 +107,16 @@ class WearMeshService private constructor(private val context: Context) : GroupM
                     }
                 },
                 announcementNicknameProvider = { nickname },
-                leavePayloadProvider = { nickname.toByteArray(Charsets.UTF_8) }
+                leavePayloadProvider = { nickname.toByteArray(Charsets.UTF_8) },
+                ingressPeerProvider = { routed ->
+                    val address = routed.relayAddress
+                    val linkID = routed.ingressLinkID
+                    if (address != null && linkID != null) {
+                        connectionManager.getObservedPeerForLink(address, linkID)
+                    } else {
+                        null
+                    }
+                }
             )
         )
         connectionManager = BluetoothConnectionManager(
@@ -195,10 +204,15 @@ class WearMeshService private constructor(private val context: Context) : GroupM
                     if (!connectionManager.hasObservedPeer(peerID)) {
                         meshCore.setDirectConnection(peerID, false)
                     }
+                    val disconnectedAt = System.currentTimeMillis()
                     serviceScope.launch {
                         delay(PEER_DISCONNECT_GRACE_MS)
                         try {
-                            if (!connectionManager.hasObservedPeer(peerID)) {
+                            // Heard since then means that other devices relay for it.
+                            val lastSeen = meshCore.getPeerInfo(peerID)?.lastSeen ?: 0L
+                            if (!connectionManager.hasObservedPeer(peerID) &&
+                                lastSeen <= disconnectedAt
+                            ) {
                                 Log.i(TAG, "Peer $peerID did not return after disconnect; removing")
                                 meshCore.removePeer(peerID)
                             }

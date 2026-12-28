@@ -2,6 +2,7 @@ package com.bitchat.android.mesh
 
 import android.util.Log
 import com.bitchat.android.crypto.EncryptionService
+import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.sync.PacketIdUtil
 import com.bitchat.android.protocol.MessageType
@@ -9,10 +10,15 @@ import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.noise.AuthenticatedNoiseSession
 import com.bitchat.android.noise.NoiseDecryptionResult
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.AnnounceTrustDecision
+import com.bitchat.core.NoiseRateLimiter as CoreNoiseRateLimiter
+import com.bitchat.core.PacketDeduplicator as CorePacketDeduplicator
+import com.bitchat.core.protocolEvaluateAnnounceTrust
+import com.bitchat.core.protocolIsFreshDirectAnnounceDuplicateAllowed
+import com.bitchat.core.protocolPacketRequiresSignature
+import com.bitchat.core.protocolValidatePacketTimestamp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
-import java.util.*
-import kotlin.collections.mutableSetOf
 
 /**
  * Manages security aspects of the mesh network including duplicate detection,
@@ -29,14 +35,6 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         private const val MAX_PROCESSED_KEY_EXCHANGES = com.bitchat.android.util.AppConstants.Security.MAX_PROCESSED_KEY_EXCHANGES
         private const val KEY_EXCHANGE_DEDUP_TIMEOUT = com.bitchat.android.util.AppConstants.Security.KEY_EXCHANGE_DEDUP_TIMEOUT_MS
         private const val MAX_VIDEO_DEDUP_STREAMS = 32
-        private val SIGNED_MESSAGE_TYPES = setOf(
-            MessageType.ANNOUNCE,
-            MessageType.MESSAGE,
-            MessageType.FILE_TRANSFER,
-            MessageType.VOICE_FRAME,
-            MessageType.VIDEO_FRAME,
-            MessageType.LEAVE
-        )
     }
 
     /** Compact 256-packet sliding sequence bitmap for high-rate VIDEO_FRAME deduplication. */
@@ -103,11 +101,16 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         }
     }
     
-    // Security tracking
-    private val processedMessages = Collections.synchronizedSet(mutableSetOf<String>())
-    private val processedKeyExchanges = Collections.synchronizedSet(mutableSetOf<String>())
-    private val messageTimestamps = Collections.synchronizedMap(mutableMapOf<String, Long>())
-    private val keyExchangeTimestamps = Collections.synchronizedMap(mutableMapOf<String, Long>())
+    // Security tracking backed by thread-safe Rust bitchat-core PacketDeduplicator
+    // (bounded FIFO + TTL expiry + 128-bit SHA-256 key hashing).
+    private val processedMessages = CorePacketDeduplicator(
+        capacity = MAX_PROCESSED_MESSAGES.toUInt(),
+        ttlMs = MESSAGE_TIMEOUT.toULong()
+    )
+    private val processedKeyExchanges = CorePacketDeduplicator(
+        capacity = MAX_PROCESSED_KEY_EXCHANGES.toUInt(),
+        ttlMs = KEY_EXCHANGE_DEDUP_TIMEOUT.toULong()
+    )
     private val videoDedupLock = Any()
     private val videoDedupWindows = object : LinkedHashMap<String, VideoStreamDedupWindow>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VideoStreamDedupWindow>?): Boolean =
@@ -120,6 +123,9 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
     // Injectable wall clock for deterministic replay/skew tests
     internal var clockMs: () -> Long = { System.currentTimeMillis() }
     
+    // Per-peer and global sliding-window Noise handshake/message rate limiter in bitchat-core.
+    internal var noiseRateLimiter: CoreNoiseRateLimiter? = CoreNoiseRateLimiter.withDefaults()
+
     // Coroutines
     private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val cleanupWakeup = Channel<Unit>(Channel.CONFLATED)
@@ -141,43 +147,16 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         val currentTime = clockMs()
         val messageType = MessageType.fromValue(packet.type)
 
-        // A signed packet's timestamp is authenticated as the sender's choice, not sanity-checked,
-        // and it survives into every downstream ordering decision. GossipSyncManager builds its
-        // sync filter from `sortByDescending { it.timestamp }`, so future-dated broadcasts take
-        // every advertised slot and crowd real traffic out of gossip sync across the mesh; the
-        // public timeline orders on the same field. Only ANNOUNCE was bounded, in
-        // AnnouncementIdentityValidator.
-        //
-        // Bound the future direction for every type, at the same allowance that admits the peer's
-        // announcement — a device skewed further than this already cannot be verified, so nothing
-        // that works today starts failing. The past stays open: store-and-forward replays packets
-        // cached for up to twelve hours.
+        // Timestamp bounds enforced via shared bitchat-core policy:
+        // - Future direction bounded to MAX_CLOCK_SKEW_MS (10 min) for every packet type.
+        // - LEAVE also bounded symmetrically to 5 min so stale departures cannot be replayed.
         val nowForSkew = currentTime.coerceAtLeast(0).toULong()
-        if (packet.timestamp > nowForSkew &&
-            packet.timestamp - nowForSkew >
-            AnnouncementIdentityValidator.MAX_CLOCK_SKEW_MS.toULong()
-        ) {
+        if (!protocolValidatePacketTimestamp(packet.type, packet.timestamp, nowForSkew)) {
             Log.w(
                 TAG,
-                "Dropping future-dated ${messageType?.name ?: packet.type} from $peerID"
+                "Dropping out-of-window ${messageType?.name ?: packet.type} from $peerID"
             )
             return false
-        }
-
-        // LEAVE mutates presence immediately and cannot be safely replayed after the in-memory
-        // duplicate cache expires (or after an app restart). Bound it to the same five-minute
-        // security window used for duplicate retention while tolerating symmetric clock skew.
-        if (messageType == MessageType.LEAVE) {
-            val now = currentTime.coerceAtLeast(0).toULong()
-            val clockSkew = if (packet.timestamp >= now) {
-                packet.timestamp - now
-            } else {
-                now - packet.timestamp
-            }
-            if (clockSkew > MESSAGE_TIMEOUT.toULong()) {
-                Log.w(TAG, "Dropping stale or future-dated LEAVE from $peerID")
-                return false
-            }
         }
 
         // Fast O(1) sliding-window dedup for high-rate live VIDEO_FRAME streams:
@@ -195,15 +174,18 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             }
         }
 
-        // Duplicate detection
-        val messageID = generateMessageID(packet, peerID)
-        
-        if (processedMessages.contains(messageID)) {
+        // Duplicate detection (SHA-256 128-bit peer-scoped packet key in bitchat-core)
+        val messageKey = generateMessageKeyBytes(packet, peerID)
+
+        if (processedMessages.containsKey(messageKey, nowForSkew)) {
             // Check for ANNOUNCE exception: allow if it looks like a direct neighbor (max TTL)
             // This ensures we observe the same peer on a new direct transport connection,
             // while still dropping looped/relayed duplicates.
-            val isFreshAnnounce = messageType == MessageType.ANNOUNCE &&
-                    packet.ttl >= com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS
+            val isFreshAnnounce = protocolIsFreshDirectAnnounceDuplicateAllowed(
+                packetType = packet.type,
+                ttl = packet.ttl,
+                maxTtl = com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS
+            )
 
             if (!isFreshAnnounce) {
                 return false
@@ -218,10 +200,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         // Record only authenticated packets. Recording an attacker-controlled
         // invalid packet first would let it poison duplicate detection for a
         // later legitimate packet with the same timestamp and payload.
-        synchronized(messageTimestamps) {
-            processedMessages.add(messageID)
-            messageTimestamps[messageID] = currentTime
-        }
+        processedMessages.checkAndInsertKey(messageKey, nowForSkew)
         cleanupWakeup.trySend(Unit)
 
         return true
@@ -248,10 +227,15 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             return false
         }
 
-        // Prevent duplicate handshake processing
-        val exchangeKey = "$peerID-${packet.payload.sliceArray(0 until minOf(16, packet.payload.size)).contentHashCode()}"
+        // Prevent duplicate handshake processing using full-payload SHA-256 128-bit dedup in bitchat-core
+        val nowMs = clockMs().coerceAtLeast(0L).toULong()
+        val exchangeKey = generateHandshakeKeyBytes(peerID, packet.payload)
 
-        if (processedKeyExchanges.contains(exchangeKey)) {
+        if (processedKeyExchanges.containsKey(exchangeKey, nowMs)) {
+            return false
+        }
+        if (noiseRateLimiter?.allowHandshake(peerID, nowMs) == false) {
+            Log.w(TAG, "Rate-limited Noise handshake from $peerID")
             return false
         }
 
@@ -260,10 +244,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             // flow and reports whether this exact frame completed authentication. Never infer that
             // from ambient session state: a rejected replacement may leave the old session active.
             val result = encryptionService.processHandshakeMessageWithResult(packet.payload, peerID)
-            synchronized(keyExchangeTimestamps) {
-                processedKeyExchanges.add(exchangeKey)
-                keyExchangeTimestamps[exchangeKey] = System.currentTimeMillis()
-            }
+            processedKeyExchanges.checkAndInsertKey(exchangeKey, nowMs)
             cleanupWakeup.trySend(Unit)
             
             if (result.response != null) {
@@ -336,20 +317,50 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
     }
     
     /**
+     * Checks per-peer and global sliding-window rate limits for inbound NOISE_ENCRYPTED messages.
+     */
+    fun allowNoiseMessage(peerID: String): Boolean {
+        val nowMs = clockMs().coerceAtLeast(0L).toULong()
+        return noiseRateLimiter?.allowMessage(peerID, nowMs) ?: true
+    }
+
+    /**
      * Decrypt payload from specific peer
      */
-    fun decryptFromPeer(encryptedData: ByteArray, senderPeerID: String): NoiseDecryptionResult? {
+    fun decryptFromPeer(encryptedData: ByteArray, senderPeerID: String): NoiseDecryptionResult? =
+        decryptFromPeerOrFailure(encryptedData, senderPeerID).first
+
+    fun decryptFromPeerOrFailure(
+        encryptedData: ByteArray,
+        senderPeerID: String
+    ): Pair<NoiseDecryptionResult?, String?> {
         return try {
-            encryptionService.decryptWithSession(encryptedData, senderPeerID)
+            encryptionService.decryptWithSessionOrFailure(encryptedData, senderPeerID)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to decrypt from $senderPeerID: ${e.message}")
-            null
+            null to com.bitchat.android.noise.noiseDecryptErrorKind(e)
         }
     }
     
-    /** Deduplicates by peer and a hash of packet type, sender, timestamp, and full payload. */
-    private fun generateMessageID(packet: BitchatPacket, peerID: String): String {
-        return "$peerID-${PacketIdUtil.computeIdHex(packet)}"
+    /** Deduplicates by peer and canonical 16-byte SHA-256 packet ID. */
+    private fun generateMessageKeyBytes(packet: BitchatPacket, peerID: String): ByteArray {
+        val peerBytes = peerID.toByteArray(Charsets.UTF_8)
+        val packetIdBytes = PacketIdUtil.computeIdBytes(packet)
+        return ByteArray(peerBytes.size + 1 + packetIdBytes.size).also { out ->
+            peerBytes.copyInto(out, 0)
+            out[peerBytes.size] = 0
+            packetIdBytes.copyInto(out, peerBytes.size + 1)
+        }
+    }
+
+    /** Deduplicates Noise handshakes by peer and full handshake payload bytes (hashed via SHA-256 in bitchat-core). */
+    private fun generateHandshakeKeyBytes(peerID: String, payload: ByteArray): ByteArray {
+        val peerBytes = peerID.toByteArray(Charsets.UTF_8)
+        return ByteArray(peerBytes.size + 1 + payload.size).also { out ->
+            peerBytes.copyInto(out, 0)
+            out[peerBytes.size] = 0
+            payload.copyInto(out, peerBytes.size + 1)
+        }
     }
     
     /**
@@ -362,12 +373,14 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             // Public packets that mutate identity, presence, or user-visible state must prove the
             // signing key learned from a verified announcement. LEAVE is included so an attacker
             // cannot evict a claimed peer or amplify a forged departure through relay.
-            if (msgType !in SIGNED_MESSAGE_TYPES) {
+            // VIDEO_FRAME (0x2D) is not yet in bitchat-core's packet_requires_signature table.
+            if (!protocolPacketRequiresSignature(packet.type) && msgType != MessageType.VIDEO_FRAME) {
                 return true
             }
 
             if (msgType == MessageType.ANNOUNCE) {
-                val allowHistorical = packet.ttl == com.bitchat.android.util.AppConstants.SYNC_TTL_HOPS
+                val allowHistorical = packet.isRsr ||
+                    packet.ttl == com.bitchat.android.util.AppConstants.SYNC_TTL_HOPS
                 val announcement = AnnouncementIdentityValidator.verify(
                     packet = packet,
                     claimedPeerID = peerID,
@@ -390,30 +403,19 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
                 )
 
                 val persistedSigningKey = delegate?.getAuthenticatedSigningKey(announcement.noisePublicKey)
-                if (persistedSigningKey != null &&
-                    !persistedSigningKey.contentEquals(announcement.signingPublicKey)
-                ) {
-                    Log.w(TAG, "Rejecting ANNOUNCE Ed key that conflicts with authenticated peer state for $peerID")
-                    return false
-                }
-                val matchesAuthenticatedSigningKey = persistedSigningKey != null &&
-                    persistedSigningKey.contentEquals(announcement.signingPublicKey)
-
                 val existingPeer = delegate?.getPeerInfo(peerID)
                     ?: delegate?.getHistoricalPeerInfo(peerID)
-                if (
-                    existingPeer?.noisePublicKey != null &&
-                    !existingPeer.noisePublicKey!!.contentEquals(announcement.noisePublicKey)
-                ) {
-                    Log.w(TAG, "Rejecting ANNOUNCE Noise-key replacement for $peerID")
-                    return false
-                }
-                if (
-                    !matchesAuthenticatedSigningKey &&
-                    existingPeer?.signingPublicKey != null &&
-                    !existingPeer.signingPublicKey!!.contentEquals(announcement.signingPublicKey)
-                ) {
-                    Log.w(TAG, "Rejecting ANNOUNCE signing-key replacement without authenticated peer state for $peerID")
+                val trustDecision = protocolEvaluateAnnounceTrust(
+                    hasSignature = true,
+                    signatureValid = true,
+                    existingNoiseKey = existingPeer?.noisePublicKey,
+                    announcedNoiseKey = announcement.noisePublicKey,
+                    existingSigningKey = existingPeer?.signingPublicKey,
+                    authenticatedSigningKey = persistedSigningKey,
+                    announcedSigningKey = announcement.signingPublicKey
+                )
+                if (trustDecision != AnnounceTrustDecision.VERIFIED) {
+                    Log.w(TAG, "Rejecting ANNOUNCE from $peerID ($trustDecision)")
                     return false
                 }
                 return true
@@ -444,20 +446,22 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
                 return false
             }
             
-            // 3. Get Canonical Data
-            val packetDataForSigning = packet.toBinaryDataForSigning()
-            if (packetDataForSigning == null) {
+            // 3. Get Canonical Signing Preimages (supports both legacy and optimal block sizes)
+            val signingPreimages = BinaryProtocol.signingPreimagesForVerification(packet)
+            if (signingPreimages.isEmpty()) {
                 Log.w(TAG, "Signature check for $peerID: ENCODING_ERROR (packet type ${packet.type})")
                 return false
             }
             
-            // 4. Verify Signature
+            // 4. Verify Signature against any valid candidate preimage
             val signature = packet.signature!!
-            val isSignatureValid = encryptionService.verifyEd25519Signature(
-                signature,
-                packetDataForSigning,
-                signingPublicKey
-            )
+            val isSignatureValid = signingPreimages.any { preimage ->
+                encryptionService.verifyEd25519Signature(
+                    signature,
+                    preimage,
+                    signingPublicKey
+                )
+            }
             
             if (isSignatureValid) {
                 if (historicalPeerInfo != null) {
@@ -481,19 +485,8 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
     fun getDebugInfo(): String {
         return buildString {
             appendLine("=== Security Manager Debug Info ===")
-            appendLine("Processed Messages: ${processedMessages.size}")
-            appendLine("Processed Key Exchanges: ${processedKeyExchanges.size}")
-            appendLine("Message Timestamps: ${messageTimestamps.size}")
-            
-            if (processedKeyExchanges.isNotEmpty()) {
-                appendLine("Key Exchange History:")
-                processedKeyExchanges.take(10).forEach { exchange ->
-                    appendLine("  - $exchange")
-                }
-                if (processedKeyExchanges.size > 10) {
-                    appendLine("  ... and ${processedKeyExchanges.size - 10} more")
-                }
-            }
+            appendLine("Processed Messages: ${processedMessages.len()}")
+            appendLine("Processed Key Exchanges: ${processedKeyExchanges.len()}")
         }
     }
     
@@ -508,66 +501,18 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
                     continue
                 }
                 delay(CLEANUP_INTERVAL)
-                cleanupOldData()
+                cleanupOldData(clockMs())
             }
         }
     }
     
     /**
-     * Clean up old processed messages and timestamps
+     * Clean up expired processed messages and handshake dedup entries via bitchat-core.
      */
-    internal fun cleanupOldData(nowMs: Long = System.currentTimeMillis()) {
-        val cutoffTime = nowMs - MESSAGE_TIMEOUT
-
-        // Synchronized collection wrappers protect individual operations, not iteration.
-        // Keep each timestamp/set pair locked through expiry and capacity eviction so
-        // cleanup cannot remove a freshly recorded entry or traverse a mutating set.
-        synchronized(messageTimestamps) {
-            synchronized(processedMessages) {
-                val messagesToRemove = messageTimestamps.entries.filter { (_, timestamp) ->
-                    timestamp < cutoffTime
-                }.map { it.key }
-                messagesToRemove.forEach { messageId ->
-                    messageTimestamps.remove(messageId)
-                    processedMessages.remove(messageId)
-                }
-                if (processedMessages.size > MAX_PROCESSED_MESSAGES) {
-                    val excess = processedMessages.size - MAX_PROCESSED_MESSAGES
-                    val toRemove = processedMessages.take(excess)
-                    processedMessages.removeAll(toRemove.toSet())
-                    removeFromMessageTimestamps(toRemove)
-                }
-            }
-        }
-
-        synchronized(keyExchangeTimestamps) {
-            synchronized(processedKeyExchanges) {
-                // Expire delayed handshake retries as well as bounding the cache size.
-                val keyExchangeCutoff = nowMs - KEY_EXCHANGE_DEDUP_TIMEOUT
-                val keyExchangesToRemove = keyExchangeTimestamps.entries.filter { (_, timestamp) ->
-                    timestamp < keyExchangeCutoff
-                }.map { it.key }
-                keyExchangesToRemove.forEach { exchangeKey ->
-                    keyExchangeTimestamps.remove(exchangeKey)
-                    processedKeyExchanges.remove(exchangeKey)
-                }
-                if (processedKeyExchanges.size > MAX_PROCESSED_KEY_EXCHANGES) {
-                    val excess = processedKeyExchanges.size - MAX_PROCESSED_KEY_EXCHANGES
-                    val toRemove = processedKeyExchanges.take(excess)
-                    processedKeyExchanges.removeAll(toRemove.toSet())
-                    toRemove.forEach { keyExchangeTimestamps.remove(it) }
-                }
-            }
-        }
-    }
-    
-    /**
-     * Helper to remove entries from messageTimestamps
-     */
-    private fun removeFromMessageTimestamps(messageIds: List<String>) {
-        messageIds.forEach { messageId ->
-            messageTimestamps.remove(messageId)
-        }
+    internal fun cleanupOldData(nowMs: Long = clockMs()) {
+        val clamped = nowMs.coerceAtLeast(0L).toULong()
+        processedMessages.pruneExpired(clamped)
+        processedKeyExchanges.pruneExpired(clamped)
     }
     
     private fun videoStreamDedupKey(peerID: String, payload: ByteArray): String {
@@ -585,14 +530,9 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
      * Clear all security data
      */
     fun clearAllData() {
-        synchronized(messageTimestamps) {
-            processedMessages.clear()
-            messageTimestamps.clear()
-        }
-        synchronized(keyExchangeTimestamps) {
-            processedKeyExchanges.clear()
-            keyExchangeTimestamps.clear()
-        }
+        processedMessages.clear()
+        processedKeyExchanges.clear()
+        noiseRateLimiter?.resetAll()
         synchronized(videoDedupLock) {
             videoDedupWindows.clear()
         }

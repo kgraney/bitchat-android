@@ -12,6 +12,7 @@ import com.bitchat.android.noise.NoiseSession
 import com.bitchat.android.service.notifications.NotificationManager
 import com.bitchat.android.services.VerificationService
 import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.publicKeyFingerprintHex
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -43,7 +44,7 @@ class QrScanTest {
         override fun getResources(): Resources = mock(defaultAnswer = { if (it.method.returnType == String::class.java) "" else null })
     }
     private val peerID = "a1b2c3d4e5f60708"
-    private val fingerprint = "ab".repeat(32)
+    private lateinit var fingerprint: String
     private val mesh = mock<MeshService>()
 
     /** Signs both the code and the answer: the phone being scanned. */
@@ -55,6 +56,7 @@ class QrScanTest {
         adasPhone = EncryptionService(context)
         VerificationService.configure(adasPhone)
         adasKey = adasPhone.getStaticPublicKey()!!
+        fingerprint = publicKeyFingerprintHex(adasKey)
         whenever(mesh.getStaticNoisePublicKey()) doReturn ByteArray(32) { 7 }
         whenever(mesh.getPeerFingerprint(peerID)) doReturn fingerprint
         whenever(mesh.getSessionState(peerID)) doReturn NoiseSession.NoiseSessionState.Established

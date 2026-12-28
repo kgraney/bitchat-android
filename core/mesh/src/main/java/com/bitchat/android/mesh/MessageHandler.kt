@@ -7,13 +7,25 @@ import com.bitchat.android.model.BitchatMessageType
 import com.bitchat.android.model.AuthenticatedPeerState
 import com.bitchat.android.model.PeerNickname
 import com.bitchat.android.model.RoutedPacket
+import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
+import com.bitchat.android.services.meshgraph.RoutePlanner
 import com.bitchat.android.sync.PacketIdUtil
 import com.bitchat.android.util.toHexString
 import com.bitchat.android.features.voice.LiveVoiceManager
 import com.bitchat.android.features.voice.LiveVoiceScope
 import com.bitchat.android.features.voice.VoiceBurstPacket
+import com.bitchat.core.AnnounceTrustDecision
+import com.bitchat.core.EarlyCiphertextBuffer
+import com.bitchat.core.IncomingFileValidationResult
+import com.bitchat.core.NoiseDecryptFailureAction
+import com.bitchat.core.cryptoClassifyNoiseDecryptFailure
+import com.bitchat.core.liveVoicePublicFrameFresh
+import com.bitchat.core.protocolEvaluateAnnounceTrust
+import com.bitchat.core.protocolIsFileTransferSelfEcho
+import com.bitchat.core.protocolPlanIncomingFileDelivery
+import com.bitchat.core.protocolValidateAnnouncementTimestamp
 import kotlinx.coroutines.*
 import java.util.*
 
@@ -31,8 +43,6 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
     
     companion object {
         private const val TAG = "MessageHandler"
-        private const val ANNOUNCE_CLOCK_SKEW_TOLERANCE_MS = 10 * 60 * 1000L
-        private const val MAX_CONSECUTIVE_DECRYPT_FAILURES = 3
     }
 
     // Delegate for callbacks
@@ -47,9 +57,9 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
     // Coroutines
     private val handlerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // Consecutive decrypt failures per verified peer; repeated failures mean the established
-    // session is stale (peer re-handshaked elsewhere).
-    private val consecutiveDecryptFailures = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    // Bounded early-ciphertext buffer from bitchat-core (4/peer, 32 global, 10 s TTL) for
+    // Noise transport frames that race slightly ahead of responder Message 3 completion.
+    private val earlyCiphertextBuffer = EarlyCiphertextBuffer()
 
     /**
      * Handle Noise encrypted transport message - SIMPLIFIED iOS-compatible version
@@ -58,7 +68,10 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
      * Returns false when the payload could not be decrypted, so callers can treat the
      * packet as not liveness-proving (no lastSeen refresh, no relay).
      */
-    suspend fun handleNoiseEncrypted(routed: RoutedPacket): Boolean {
+    suspend fun handleNoiseEncrypted(
+        routed: RoutedPacket,
+        isDeferredRetry: Boolean = false
+    ): Boolean {
         val packet = routed.packet
         val peerID = routed.peerID ?: "unknown"
 
@@ -71,15 +84,38 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             return true
         }
 
+        // Enforce per-peer and global sliding-window Noise message rate limit before AEAD decrypt.
+        if (!isDeferredRetry && delegate?.isNoiseMessageRateLimited(peerID) == true) {
+            Log.w(TAG, "Rate-limited NOISE_ENCRYPTED message from ${peerID.take(8)}")
+            return false
+        }
+
         try {
-            // Decrypt the message using the Noise service
-            val decryption = delegate?.decryptFromPeer(packet.payload, peerID)
+            // Decrypt the message using the Noise service (typed failure when available, falling back
+            // to decryptFromPeer for minimal test delegates).
+            val typedOutcome = delegate?.decryptFromPeerOrFailure(packet.payload, peerID)
+            val (decryption, errorKind) = if (typedOutcome != null) {
+                typedOutcome
+            } else {
+                val legacy = delegate?.decryptFromPeer(packet.payload, peerID)
+                if (legacy != null) {
+                    legacy to null
+                } else {
+                    val fallbackErr = if (delegate?.hasNoiseSession(peerID) == true) {
+                        "DecryptionFailed"
+                    } else {
+                        "SessionNotFound"
+                    }
+                    null to fallbackErr
+                }
+            }
             if (decryption == null) {
-                Log.w(TAG, "Failed to decrypt Noise message from $peerID - may need handshake")
-                registerDecryptFailure(peerID, packet)
+                Log.w(TAG, "Failed to decrypt Noise message from $peerID ($errorKind)")
+                registerDecryptFailure(peerID, packet, errorKind ?: "DecryptionFailed", isDeferredRetry)
                 return false
             }
-            consecutiveDecryptFailures.remove(peerID)
+            // Proof that the peer reaches us, so routes to it are not failing
+            RoutePlanner.noteInboundActivity(peerID)
             val decryptedData = decryption.plaintext
 
             if (decryptedData.isEmpty()) {
@@ -93,6 +129,14 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 return true
             }
             
+            if (isRefusedFromBlockedPeer(noisePayload) &&
+                delegate?.isPeerBlocked(peerID, decryption.authenticatedSession.remoteStaticKey) == true
+            ) {
+                // No storage, notification or delivery ACK: the sender must not learn it arrived.
+                Log.d(TAG, "Ignoring ${noisePayload.type} from a blocked peer")
+                return true
+            }
+
             when (noisePayload.type) {
                 com.bitchat.android.model.NoisePayloadType.PRIVATE_MESSAGE -> {
                     // Decode TLV private message exactly like iOS
@@ -101,7 +145,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                         // Handle favorite/unfavorite notifications embedded as PMs
                         val pmContent = privateMessage.content
                         if (FavoriteControlMessage.parse(pmContent) != null) {
-                            handleFavoriteNotificationFromMesh(pmContent, peerID)
+                            handleFavoriteNotificationFromMesh(
+                                content = pmContent,
+                                fromPeerID = peerID,
+                                authenticatedRemoteStaticKey = decryption.authenticatedSession.remoteStaticKey
+                            )
                             // Acknowledge delivery for UX parity
                             sendDeliveryAck(privateMessage.messageID, peerID)
                             return true
@@ -140,6 +188,11 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                     // derives too (as on iOS); anything else a unique one.
                     val file = com.bitchat.android.model.BitchatFilePacket.decode(noisePayload.data)
                     if (file != null) {
+                        val validation = com.bitchat.android.features.file.FileUtils.validateIncomingFile(file)
+                        if (validation !is IncomingFileValidationResult.Accepted) {
+                            Log.w(TAG, "Dropping invalid encrypted file transfer from ${peerID.take(8)}: $validation")
+                            return true
+                        }
                         Log.d(TAG, "Encrypted file from $peerID: ${file.fileSize} bytes")
                         val sharedId = privateMediaMessageID(
                             wireMode = PrivateMediaWireMode.ENCRYPTED_NOISE_0X20,
@@ -211,6 +264,41 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                         )
                     }
                 }
+
+                com.bitchat.android.model.NoisePayloadType.NOSTR_ROUTE_EXCHANGE -> {
+                    val noiseKey = decryption.authenticatedSession.remoteStaticKey
+                        .takeIf { it.size == 32 }
+                        ?: delegate?.getPeerInfo(peerID)?.noisePublicKey
+                    if (noiseKey != null && noiseKey.size == 32) {
+                        val payloadText = String(noisePayload.data, Charsets.UTF_8)
+                        val parsed = FavoriteControlMessage.parse(payloadText)
+                        val existingOwner = parsed?.npub?.let {
+                            com.bitchat.android.favorites.FavoritesPersistenceService.shared.findNoiseKey(it)
+                        }
+                        val hasConsent = com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                            .getFavoriteStatus(noiseKey) != null
+                        val localNoiseKey = delegate?.getLocalNoisePublicKey()
+                            ?.takeIf { it.size == 32 }
+                            ?: ByteArray(32)
+                        val blocked = delegate?.isPeerBlocked(peerID, noiseKey) == true ||
+                            (parsed?.npub != null && delegate?.isPeerBlocked(parsed.npub, null) == true)
+                        val admission = com.bitchat.core.nostrEvaluateRouteExchangeInbound(
+                            payloadUtf8 = payloadText,
+                            senderNoisePublicKey = noiseKey,
+                            localNoisePublicKey = localNoiseKey,
+                            allowNostrRouteExchange = true,
+                            hasLocalConsent = hasConsent,
+                            isSenderOrNostrBlocked = blocked,
+                            existingNpubOwnerNoiseKey = existingOwner
+                        )
+                        if (admission is com.bitchat.core.NostrRouteExchangeAdmissionFfi.Admit) {
+                            com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                                .updateNostrPublicKey(noiseKey, admission.nostrNpub)
+                            com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                                .updateNostrPublicKeyForPeerID(peerID, admission.nostrNpub)
+                        }
+                    }
+                }
                 
                 com.bitchat.android.model.NoisePayloadType.DELIVERED -> {
                     // Handle delivery ACK exactly like iOS
@@ -258,29 +346,46 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
     }
 
     /**
-     * Handle a decrypt failure from a verified peer. Only packets from verified peers — and with
-     * a valid Ed25519 signature whenever one is attached — may mutate Noise session state, so
-     * unauthenticated or spoofed NOISE_ENCRYPTED frames cannot allocate handshakes or reset an
-     * established session. Relayed/bridged frames (TTL < max) are also ignored when another local
-     * transport already holds an established Noise session with [peerID].
-     *
-     * Without a session, the peer still holds one we lost, for example after a restart or a
-     * handshake whose reply never arrived. Start a handshake, as iOS does; the session manager
-     * ignores the request while one is already in progress.
-     *
-     * With an established session, repeated failures mean our keys are stale, so destroy the
-     * session and start a fresh handshake; the peer's side will finish via the responder-candidate
-     * path and evict its own stale session.
+     * What a blocked peer may not send us. Groups check their own members, and receipts and session
+     * state say nothing to the user. A direct voice frame counts, one for a group does not.
      */
-    private fun registerDecryptFailure(peerID: String, packet: BitchatPacket) {
+    private fun isRefusedFromBlockedPeer(payload: com.bitchat.android.model.NoisePayload): Boolean =
+        when (payload.type) {
+            com.bitchat.android.model.NoisePayloadType.PRIVATE_MESSAGE,
+            com.bitchat.android.model.NoisePayloadType.FILE_TRANSFER,
+            com.bitchat.android.model.NoisePayloadType.NOSTR_ROUTE_EXCHANGE -> true
+            com.bitchat.android.model.NoisePayloadType.VOICE_FRAME ->
+                VoiceBurstPacket.decode(payload.data)?.groupID == null
+            else -> false
+        }
+
+    /**
+     * Handle a decrypt failure from a verified peer using shared `bitchat-core` policy
+     * (`cryptoClassifyNoiseDecryptFailure`, formally proven in Kani):
+     * - Forged, corrupted, or replayed ciphertexts against an established session are strictly
+     *   `DropOnly` (eliminating unauthenticated session-teardown DoS).
+     * - Early ciphertexts arriving while a responder handshake is awaiting Message 3 are buffered
+     *   in [earlyCiphertextBuffer] and replayed when [drainDeferredCiphertexts] runs.
+     * - Missing sessions for verified peers initiate a handshake; expired/exhausted sessions reset
+     *   and re-handshake.
+     */
+    private fun registerDecryptFailure(
+        peerID: String,
+        packet: BitchatPacket,
+        errorKind: String,
+        isDeferredRetry: Boolean
+    ) {
         if (peerID == "unknown" || peerID == myPeerID) return
         val peerInfo = delegate?.getPeerInfo(peerID)
         if (peerInfo == null || !peerInfo.isVerifiedNickname) return
         val signature = packet.signature
         if (signature != null) {
             val signingPublicKey = peerInfo.signingPublicKey ?: return
-            val signingData = packet.toBinaryDataForSigning() ?: return
-            if (delegate?.verifyEd25519Signature(signature, signingData, signingPublicKey) != true) {
+            val signingPreimages = BinaryProtocol.signingPreimagesForVerification(packet)
+            if (signingPreimages.isEmpty() || signingPreimages.none { preimage ->
+                    delegate?.verifyEd25519Signature(signature, preimage, signingPublicKey) == true
+                }
+            ) {
                 Log.w(TAG, "Ignoring decrypt failure from $peerID with invalid packet signature")
                 return
             }
@@ -290,25 +395,77 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         ) {
             return
         }
-        if (delegate?.hasNoiseSession(peerID) != true) {
-            try { delegate?.initiateNoiseHandshake(peerID) } catch (e: Exception) {
-                Log.w(TAG, "Failed to initiate handshake with $peerID: ${e.message}")
+        val awaitingResponder = delegate?.isAwaitingResponderHandshakeCompletion(peerID) == true
+        val hasAnySession =
+            (delegate?.hasAnyNoiseSession(peerID) == true) || (delegate?.hasNoiseSession(peerID) == true)
+        when (
+            cryptoClassifyNoiseDecryptFailure(
+                errorKind = errorKind,
+                awaitingResponderCompletion = awaitingResponder,
+                isDeferredRetry = isDeferredRetry,
+                hasAnySession = hasAnySession
+            )
+        ) {
+            NoiseDecryptFailureAction.DROP_ONLY -> Unit
+            NoiseDecryptFailureAction.DEFER_EARLY_CIPHERTEXT -> {
+                val nowMs = clockMs().coerceAtLeast(0L).toULong()
+                earlyCiphertextBuffer.defer(
+                    peerId = peerID,
+                    packetTimestampMs = packet.timestamp,
+                    payload = packet.payload,
+                    nowMs = nowMs
+                )
             }
-            return
+            NoiseDecryptFailureAction.INITIATE_HANDSHAKE -> {
+                try {
+                    delegate?.initiateNoiseHandshake(peerID)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to initiate handshake with $peerID: ${e.message}")
+                }
+            }
+            NoiseDecryptFailureAction.CLEAR_SESSION_AND_REHANDSHAKE -> {
+                Log.w(TAG, "Noise session with $peerID expired/exhausted ($errorKind); resetting and re-handshaking")
+                try {
+                    delegate?.removeNoiseSession(peerID)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to reset Noise session for $peerID: ${e.message}")
+                }
+                try {
+                    delegate?.initiateNoiseHandshake(peerID)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to re-initiate handshake with $peerID: ${e.message}")
+                }
+            }
         }
-        val failures = (consecutiveDecryptFailures[peerID] ?: 0) + 1
-        if (failures >= MAX_CONSECUTIVE_DECRYPT_FAILURES) {
-            consecutiveDecryptFailures.remove(peerID)
-            Log.w(TAG, "Noise session with $peerID stale after $failures decrypt failures; resetting and re-handshaking")
-            try { delegate?.removeNoiseSession(peerID) } catch (e: Exception) {
-                Log.w(TAG, "Failed to reset Noise session for $peerID: ${e.message}")
-            }
-            try { delegate?.initiateNoiseHandshake(peerID) } catch (e: Exception) {
-                Log.w(TAG, "Failed to re-initiate handshake with $peerID: ${e.message}")
-            }
-        } else {
-            consecutiveDecryptFailures[peerID] = failures
+    }
+
+    /**
+     * Drains and replays early ciphertexts buffered for [peerID] once its Noise handshake completes.
+     */
+    suspend fun drainDeferredCiphertexts(peerID: String) {
+        val nowMs = clockMs().coerceAtLeast(0L).toULong()
+        val deferred = earlyCiphertextBuffer.drainForPeer(peerID, nowMs)
+        if (deferred.isEmpty()) return
+        val senderBytes = hexStringToByteArray(peerID)
+        val recipientBytes = hexStringToByteArray(myPeerID)
+        for (item in deferred) {
+            val packet = BitchatPacket(
+                version = 1u,
+                type = MessageType.NOISE_ENCRYPTED.value,
+                senderID = senderBytes,
+                recipientID = recipientBytes,
+                timestamp = item.packetTimestampMs,
+                payload = item.payload,
+                signature = null,
+                ttl = com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS
+            )
+            handleNoiseEncrypted(RoutedPacket(packet, peerID), isDeferredRetry = true)
         }
+    }
+
+    /** Clears any buffered early ciphertexts when [peerID] disconnects or resets. */
+    fun clearDeferredCiphertexts(peerID: String) {
+        earlyCiphertextBuffer.clearPeer(peerID)
     }
 
     /** Returns false for packets that must be neither stored, relayed nor counted as liveness. */
@@ -382,18 +539,15 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         }
         val now = clockMs()
         val packetTs = packet.timestamp.toLong()
-        val ageMs = now - packetTs
-        val isHistoricalSyncAnnounce =
-            packet.ttl == com.bitchat.android.util.AppConstants.SYNC_TTL_HOPS &&
-                ageMs > com.bitchat.android.util.AppConstants.Mesh.STALE_PEER_TIMEOUT_MS &&
-                ageMs <= AnnouncementIdentityValidator.HISTORICAL_MAX_AGE_MS
-        if (!isHistoricalSyncAnnounce) {
-            val clockSkewMs = kotlin.math.abs(ageMs)
-            if (clockSkewMs > ANNOUNCE_CLOCK_SKEW_TOLERANCE_MS) {
-                Log.w(TAG, "Ignoring ANNOUNCE from ${peerID.take(8)} with excessive clock skew (${clockSkewMs}ms > ${ANNOUNCE_CLOCK_SKEW_TOLERANCE_MS}ms)")
-                return AnnounceHandlingResult.Rejected
-            }
+        val nowU = now.coerceAtLeast(0L).toULong()
+        val isSyncPacket = packet.ttl == com.bitchat.android.util.AppConstants.SYNC_TTL_HOPS
+        if (!protocolValidateAnnouncementTimestamp(packet.timestamp, nowU, allowHistorical = isSyncPacket)) {
+            Log.w(TAG, "Ignoring ANNOUNCE from ${peerID.take(8)} outside allowed timestamp window")
+            return AnnounceHandlingResult.Rejected
         }
+        val isHistoricalSyncAnnounce = isSyncPacket &&
+            nowU >= packet.timestamp &&
+            (nowU - packet.timestamp) > com.bitchat.android.util.AppConstants.Mesh.STALE_PEER_TIMEOUT_MS.toULong()
         
         val cached = packet.cachedVerifiedAnnouncement
         val announcement = if (
@@ -421,41 +575,22 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         }
 
         val persistedSigningKey = delegate?.getAuthenticatedSigningKey(announcement.noisePublicKey)
-        if (persistedSigningKey != null &&
-            !persistedSigningKey.contentEquals(announcement.signingPublicKey)
-        ) {
-            Log.w(TAG, "Rejecting ANNOUNCE Ed key that conflicts with authenticated peer state")
-            return AnnounceHandlingResult.Rejected
-        }
         val matchesAuthenticatedSigningKey = persistedSigningKey != null &&
             persistedSigningKey.contentEquals(announcement.signingPublicKey)
-
-        var verified = true
-
-        // Check for existing peer with different noise public key
-        // If existing peer has a different noise public key, do not consider this verified
         val existingPeer = delegate?.getPeerInfo(peerID)
             ?: delegate?.getHistoricalPeerInfo(peerID)
-        
-        if (existingPeer != null && existingPeer.noisePublicKey != null && !existingPeer.noisePublicKey!!.contentEquals(announcement.noisePublicKey)) {
-            Log.w(TAG, "Announce key mismatch for ${peerID.take(8)} - keeping unverified")
-            verified = false
-        }
 
-        if (
-            !matchesAuthenticatedSigningKey &&
-            existingPeer?.signingPublicKey != null &&
-            !existingPeer.signingPublicKey!!.contentEquals(announcement.signingPublicKey)
-        ) {
-            Log.w(
-                TAG,
-                "Rejecting signing-key replacement for ${peerID.take(8)} without authenticated peer-state proof"
-            )
-            verified = false
-        }
-
-        // Require verified announce; ignore otherwise (no backward compatibility)
-        if (!verified) {
+        val trustDecision = protocolEvaluateAnnounceTrust(
+            hasSignature = true,
+            signatureValid = true,
+            existingNoiseKey = existingPeer?.noisePublicKey,
+            announcedNoiseKey = announcement.noisePublicKey,
+            existingSigningKey = existingPeer?.signingPublicKey,
+            authenticatedSigningKey = persistedSigningKey,
+            announcedSigningKey = announcement.signingPublicKey
+        )
+        if (trustDecision != AnnounceTrustDecision.VERIFIED) {
+            Log.w(TAG, "Rejecting ANNOUNCE from ${peerID.take(8)} ($trustDecision)")
             return AnnounceHandlingResult.Rejected
         }
         
@@ -496,11 +631,18 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
             MeshBridgeTraffic.handler?.onVerifiedAnnouncement(peerID, announcement)
         } catch (_: Exception) { }
 
-        // Update mesh graph from gossip neighbors (only if TLV present)
+        RoutePlanner.noteInboundActivity(peerID)
+
+        // Update mesh graph from verified announcement (TLV 0x04 directNeighbors + TLV 0x05 v2 capability)
         try {
-            val neighborsOrNull = com.bitchat.android.services.meshgraph.GossipTLV.decodeNeighborsFromAnnouncementPayload(packet.payload)
             com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
-                .updateFromAnnouncement(peerID, nickname, neighborsOrNull, packet.timestamp)
+                .updateFromAnnouncement(
+                    originPeerID = peerID,
+                    originNickname = nickname,
+                    neighborsOrNull = announcement.directNeighbors,
+                    timestamp = packet.timestamp,
+                    hasCapabilitiesTlv = announcement.capabilities != null
+                )
         } catch (_: Exception) { }
 
         Log.d(TAG, "Verified announce from $peerID ($nickname)")
@@ -550,6 +692,30 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val packet = routed.packet
         val peerID = routed.peerID ?: "unknown"
         if (peerID == myPeerID) return false
+        val isFileTransfer = MessageType.fromValue(packet.type) == MessageType.FILE_TRANSFER
+        if (isFileTransfer) {
+            val localIdBytes = hexStringToByteArray(myPeerID)
+            if (protocolIsFileTransferSelfEcho(packet.senderID, localIdBytes, isRsr = packet.isRsr, ttl = packet.ttl)) {
+                return false
+            }
+            val deliveryPlan = protocolPlanIncomingFileDelivery(
+                recipientId = packet.recipientID,
+                localPeerId = localIdBytes,
+                isRsr = packet.isRsr
+            ) ?: return true
+            val activePeer = delegate?.getPeerInfo(peerID)
+            val senderNickname = activePeer?.nickname ?: delegate?.getPeerNickname(peerID)
+            if (activePeer != null && senderNickname != null) {
+                Log.d(TAG, "Received file transfer from $senderNickname")
+                delegate?.updatePeerNickname(peerID, senderNickname)
+            }
+            return if (deliveryPlan.isPrivateMessage) {
+                handlePrivateMessage(packet, peerID)
+                true
+            } else {
+                handleBroadcastMessage(routed)
+            }
+        }
         val activePeer = delegate?.getPeerInfo(peerID)
         val senderNickname = activePeer?.nickname ?: delegate?.getPeerNickname(peerID)
         if (activePeer != null && senderNickname != null) {
@@ -606,10 +772,13 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val recipient = packet.recipientID
         if (recipient != null && !recipient.contentEquals(delegate?.getBroadcastRecipient())) return false
         if (packet.timestamp > Long.MAX_VALUE.toULong()) return false
-        val ageMs = System.currentTimeMillis() - packet.timestamp.toLong()
-        if (ageMs !in -30_000L..30_000L) return false
+        val nowMs = System.currentTimeMillis().coerceAtLeast(0L).toULong()
+        if (!liveVoicePublicFrameFresh(packet.timestamp, nowMs)) return false
         val peerInfo = delegate?.getPeerInfo(peerID)
         if (peerInfo == null || !peerInfo.isVerifiedNickname) return false
+        RoutePlanner.noteInboundActivity(peerID)
+        // Hidden from the user, but still valid traffic that others may want relayed
+        if (delegate?.isPeerBlocked(peerID, null) == true) return true
         return LiveVoiceManager.getInstance(appContext).handleFrame(
             peerID = peerID,
             nickname = delegate?.getPeerNickname(peerID) ?: peerID,
@@ -673,13 +842,21 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val senderDisplayName = delegate?.getPeerNickname(peerID)
             ?: peerInfo.nickname.takeIf { it.isNotBlank() }
             ?: "unknown"
+        RoutePlanner.noteInboundActivity(peerID)
+        // Hidden from the user, but still valid traffic that others may want relayed
+        val isBlocked = delegate?.isPeerBlocked(peerID, null) == true
         
         try {
             // Try file packet first (voice, image, etc.) and log outcome for FILE_TRANSFER
             val isFileTransfer = com.bitchat.android.protocol.MessageType.fromValue(packet.type) == com.bitchat.android.protocol.MessageType.FILE_TRANSFER
             val file = com.bitchat.android.model.BitchatFilePacket.decode(packet.payload)
             if (file != null) {
-
+                val validation = com.bitchat.android.features.file.FileUtils.validateIncomingFile(file)
+                if (validation !is IncomingFileValidationResult.Accepted) {
+                    Log.w(TAG, "Dropping invalid broadcast file transfer from ${peerID.take(8)}: $validation")
+                    return false
+                }
+                if (isBlocked) return true
                 val savedPath = com.bitchat.android.features.file.FileUtils.saveIncomingFile(appContext, file)
                 val message = BitchatMessage(
                     id = PacketIdUtil.computeIdHex(packet).uppercase(),
@@ -708,7 +885,7 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 senderPeerID = peerID,
                 timestamp = Date(packet.timestamp.toLong())
             )
-            delegate?.onMessageReceived(message)
+            if (!isBlocked) delegate?.onMessageReceived(message)
             try {
                 MeshBridgeTraffic.handler?.onAuthenticatedRadioMessage(
                     com.bitchat.android.model.MeshMessageIdentity.stableID(
@@ -749,10 +926,19 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                 return
             }
 
+            if (delegate?.isPeerBlocked(peerID, null) == true) {
+                Log.d(TAG, "Ignoring directed packet type=${packet.type} from a blocked peer")
+                return
+            }
+
             // Try file packet first (voice, image, etc.) and log outcome for FILE_TRANSFER
             val file = com.bitchat.android.model.BitchatFilePacket.decode(packet.payload)
             if (file != null) {
-
+                val validation = com.bitchat.android.features.file.FileUtils.validateIncomingFile(file)
+                if (validation !is IncomingFileValidationResult.Accepted) {
+                    Log.w(TAG, "Dropping invalid private file transfer from ${peerID.take(8)}: $validation")
+                    return
+                }
                 val savedPath = com.bitchat.android.features.file.FileUtils.saveIncomingFile(appContext, file)
                 val message = BitchatMessage(
                     id = java.util.UUID.randomUUID().toString().uppercase(),
@@ -821,55 +1007,74 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         }
     }
     
-    /**
-     * Convert hex string peer ID to binary data (8 bytes) - same as iOS implementation
-     */
-    private fun hexStringToByteArray(hexString: String): ByteArray {
-        val result = ByteArray(8) { 0 } // Initialize with zeros, exactly 8 bytes
-        var tempID = hexString
-        var index = 0
-        
-        while (tempID.length >= 2 && index < 8) {
-            val hexByte = tempID.substring(0, 2)
-            val byte = hexByte.toIntOrNull(16)?.toByte()
-            if (byte != null) {
-                result[index] = byte
-            }
-            tempID = tempID.substring(2)
-            index++
-        }
-        
-        return result
-    }
+    private fun hexStringToByteArray(hexString: String): ByteArray =
+        MeshPacketUtils.hexStringToByteArray(hexString)
 
     /**
      * Shutdown the handler
      */
     fun shutdown() {
+        earlyCiphertextBuffer.clear()
         handlerScope.cancel()
     }
 
     /**
-     * Handle favorite/unfavorite notification received over mesh as a private message.
-     * Content format: "[FAVORITED]:npub..." or "[UNFAVORITED]:npub..."
+     * Handle favorite/unfavorite notification received over mesh as a private message,
+     * enforcing `bitchat-core` cross-key binding admission (never binds unsigned bare `npub` over BLE).
      */
-    private fun handleFavoriteNotificationFromMesh(content: String, fromPeerID: String) {
+    private fun handleFavoriteNotificationFromMesh(
+        content: String,
+        fromPeerID: String,
+        authenticatedRemoteStaticKey: ByteArray? = null
+    ) {
         try {
             val control = FavoriteControlMessage.parse(content) ?: return
 
             val peerInfo = delegate?.getPeerInfo(fromPeerID)
-            val noiseKey = peerInfo?.noisePublicKey
-            if (noiseKey != null) {
-                val changed = com.bitchat.android.favorites.FavoritesPersistenceService.shared.updatePeerFavoritedUs(noiseKey, control.isFavorite)
-                if (control.npub != null) {
-                    com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKey(noiseKey, control.npub)
-                    com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKeyForPeerID(fromPeerID, control.npub)
+            val noiseKey = authenticatedRemoteStaticKey?.takeIf { it.size == 32 }
+                ?: peerInfo?.noisePublicKey
+            if (noiseKey != null && noiseKey.size == 32) {
+                val favs = com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                val existingOwner = control.npub?.let { favs.findNoiseKey(it) }
+                val existingStoredNpub = favs.getFavoriteStatus(noiseKey)?.peerNostrPublicKey
+                val localNoiseKey = delegate?.getLocalNoisePublicKey()
+                    ?.takeIf { it.size == 32 }
+                    ?: ByteArray(32)
+                val blocked = delegate?.isPeerBlocked(fromPeerID, noiseKey) == true ||
+                    (control.npub != null && delegate?.isPeerBlocked(control.npub, null) == true)
+                val authenticatedSigningKey = delegate?.getAuthenticatedSigningKey(noiseKey)
+                val admission = com.bitchat.core.nostrEvaluateInboundFavoriteControl(
+                    com.bitchat.core.FavoriteControlAdmissionInputFfi(
+                        content = content,
+                        transport = com.bitchat.core.FavoriteControlTransportFfi.BleMesh(
+                            senderNoisePublicKey = noiseKey
+                        ),
+                        localNoisePublicKey = localNoiseKey,
+                        isSenderBlocked = blocked,
+                        storesLoaded = true,
+                        existingNpubOwnerNoiseKey = existingOwner,
+                        existingStoredNostrPubkeyForTarget = existingStoredNpub,
+                        isLocallyKnownContact = true,
+                        pinnedSigningKey = peerInfo?.signingPublicKey,
+                        authenticatedNoiseSigningKey = authenticatedSigningKey
+                    )
+                )
+                if (admission !is com.bitchat.core.FavoriteControlAdmissionFfi.Admit) {
+                    Log.w(TAG, "Rejected mesh favorite control from ${fromPeerID.take(8)}: $admission")
+                    return
+                }
+
+                val changed = favs.updatePeerFavoritedUs(noiseKey, admission.isFavorite)
+                admission.bindNostrNpub?.let { verifiedNpub ->
+                    favs.updateNostrPublicKey(noiseKey, verifiedNpub)
+                    favs.updateNostrPublicKeyForPeerID(fromPeerID, verifiedNpub)
                 }
                 // A repeated control (e.g. re-sent on reconnect) changes nothing worth announcing.
                 if (!changed) return
 
-                val rel = com.bitchat.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
-                val notice = delegate?.favoriteNotice(control, peerInfo.nickname, weFavoriteThem = rel?.isFavorite == true)
+                val rel = favs.getFavoriteStatus(noiseKey)
+                val peerNickname = peerInfo?.nickname ?: delegate?.getPeerNickname(fromPeerID) ?: fromPeerID
+                val notice = delegate?.favoriteNotice(control, peerNickname, weFavoriteThem = rel?.isFavorite == true)
                     ?: return
                 val sys = com.bitchat.android.model.BitchatMessage.appNotice(notice)
                 delegate?.onMessageReceived(sys)
@@ -884,10 +1089,10 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
                         senderPeerID = conversationID
                     )
                     delegate?.onMessageReceived(sysPrivate)
-                    if (control.isFavorite) {
+                    if (admission.isFavorite) {
                         delegate?.onPeerFavoritedUs(
                             conversationID = conversationID,
-                            senderNickname = peerInfo.nickname,
+                            senderNickname = peerNickname,
                             isMutual = rel?.isFavorite == true
                         )
                     }
@@ -913,6 +1118,8 @@ interface MessageHandlerDelegate {
     fun getNetworkSize(): Int
     fun getMyNickname(): String?
     fun getPeerInfo(peerID: String): PeerInfo?
+    /** Whether the user blocked this peer. [noisePublicKey] is its authenticated key, if there is one. */
+    fun isPeerBlocked(peerID: String, noisePublicKey: ByteArray?): Boolean = false
     fun getHistoricalPeerInfo(peerID: String): PeerInfo? = null
     fun recordHistoricalPeerFromVerifiedAnnouncement(
         peerID: String,
@@ -939,17 +1146,25 @@ interface MessageHandlerDelegate {
     fun getBroadcastRecipient(): ByteArray
     
     // Cryptographic operations
+    fun getLocalNoisePublicKey(): ByteArray? = null
+    fun isNoiseMessageRateLimited(peerID: String): Boolean = false
     fun verifySignature(packet: BitchatPacket, peerID: String): Boolean
     fun encryptForPeer(data: ByteArray, recipientPeerID: String): ByteArray?
     fun decryptFromPeer(
         encryptedData: ByteArray,
         senderPeerID: String
     ): com.bitchat.android.noise.NoiseDecryptionResult?
+    fun decryptFromPeerOrFailure(
+        encryptedData: ByteArray,
+        senderPeerID: String
+    ): Pair<com.bitchat.android.noise.NoiseDecryptionResult?, String?>? = null
     fun verifyEd25519Signature(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean
     fun getAuthenticatedSigningKey(noisePublicKey: ByteArray): ByteArray? = null
     
     // Noise protocol operations
     fun hasNoiseSession(peerID: String): Boolean
+    fun hasAnyNoiseSession(peerID: String): Boolean = hasNoiseSession(peerID)
+    fun isAwaitingResponderHandshakeCompletion(peerID: String): Boolean = false
     fun hasOtherTransportNoiseSession(peerID: String): Boolean = false
     fun initiateNoiseHandshake(peerID: String)
     fun removeNoiseSession(peerID: String) {}

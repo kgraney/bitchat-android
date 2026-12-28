@@ -100,6 +100,8 @@ import com.bitchat.android.features.voice.normalizeAmplitudeSample
 import com.bitchat.android.features.voice.AudioWaveformExtractor
 import com.bitchat.android.ui.media.RealtimeScrollingWaveform
 import com.bitchat.android.ui.media.AttachmentPicker
+import com.bitchat.core.RichTextTokenKindFfi
+import com.bitchat.core.richTextTokenize
 
 /**
  * Input components for ChatScreen
@@ -148,13 +150,15 @@ class MentionVisualTransformation(
     override fun filter(text: AnnotatedString): TransformedText {
         val builder = AnnotatedString.Builder(text)
 
-        MENTION_TOKEN_REGEX.findAll(text.text).forEach { match ->
-            val start = match.range.first
-            val end = match.range.last + 1
-            val suffixOffset = match.value.lastIndexOf('#').takeIf { it > 0 }
-            val suffixStart = suffixOffset?.let(start::plus) ?: end
+        richTextTokenize(text.text).forEach { token ->
+            val mention = token.kind as? RichTextTokenKindFfi.Mention ?: return@forEach
+            val start = token.startUtf16.toInt()
+            val end = token.endUtf16.toInt()
+            if (start < 0 || end > text.length || start >= end) return@forEach
+            val suffix = mention.suffix
+            val suffixStart = if (suffix != null) end - suffix.length - 1 else end
             val mentionColor = colorForMention(
-                mention = match.value,
+                mention = token.raw,
                 mentionPeerIdentities = mentionPeerIdentities,
                 palette = palette,
             )

@@ -6,11 +6,16 @@ import androidx.compose.ui.res.stringResource
 import com.bitchat.android.R
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.BitchatMessageType
-import com.bitchat.android.model.MessageReactionCodec
 import com.bitchat.android.model.MessageReplyCodec
 import com.bitchat.android.model.ParsedReply
 import com.bitchat.android.model.ReplyTarget
-import com.bitchat.android.ui.CashuTokenDecoder
+import com.bitchat.android.model.toCoreTimelineRef
+import com.bitchat.core.ReplyPreviewLabelsFfi
+import com.bitchat.core.interactionBuildReplyTarget
+import com.bitchat.core.interactionCanReply
+import com.bitchat.core.interactionFindQuotedMessageId
+import com.bitchat.core.interactionReplyPreview
+import java.text.Normalizer
 
 /**
  * What a quote says in place of a message that is not text. iOS writes these in the sender's
@@ -22,6 +27,9 @@ data class ReplyPreviewLabels(
     val video: String,
     val file: String
 ) {
+    internal fun toCore(): ReplyPreviewLabelsFfi =
+        ReplyPreviewLabelsFfi(photo = photo, voice = voice, file = file)
+
     companion object {
         /** The labels an English-language iPhone sends, and ours for a video, which iOS has no word for. */
         val ENGLISH = ReplyPreviewLabels(
@@ -39,37 +47,32 @@ fun rememberReplyPreviewLabels(): ReplyPreviewLabels {
     return remember(photo, voice, video, file) { ReplyPreviewLabels(photo, voice, video, file) }
 }
 
-/** Replying to messages and finding the message a reply quotes. */
+/** Replying to messages and finding the message a reply quotes, backed by `bitchat-core`. */
 object QuotedReplies {
     /** iOS says this instead of quoting an ecash token, which would hand it to everyone again. */
     internal const val CASHU_PREVIEW = "Cashu ecash"
 
     /** The quote for a reply to [message], or null when it cannot be replied to. */
     fun target(message: BitchatMessage, labels: ReplyPreviewLabels): ReplyTarget? {
-        if (!canReply(message)) return null
-        val snippet = MessageReplyCodec.snippet(preview(message, labels))
-        if (snippet.isEmpty()) return null
-        return ReplyTarget(messageID = message.id, sender = message.sender, snippet = snippet)
+        if (message.isAppNotice) return null
+        if (message.type == BitchatMessageType.Video) {
+            if (!canReply(message)) return null
+            val snippet = MessageReplyCodec.snippet(labels.video)
+            return if (snippet.isEmpty()) null else ReplyTarget(message.id, message.sender, snippet)
+        }
+        return interactionBuildReplyTarget(message.toCoreTimelineRef(), labels.toCore())?.let {
+            ReplyTarget(messageID = it.messageId, sender = message.sender, snippet = it.snippet)
+        }
     }
 
     /** People's messages can be replied to; app notices and reactions cannot. */
     fun canReply(message: BitchatMessage): Boolean =
-        !message.isAppNotice &&
-            message.sender.isNotBlank() &&
-            !MessageReactionCodec.isReaction(message)
+        !message.isAppNotice && interactionCanReply(message.toCoreTimelineRef())
 
     /** One line describing [message], as iOS `formattedPreview` describes it to a quote. */
-    fun preview(message: BitchatMessage, labels: ReplyPreviewLabels): String = when (message.type) {
-        BitchatMessageType.Image -> labels.photo
-        BitchatMessageType.Audio -> labels.voice
-        BitchatMessageType.Video -> labels.video
-        BitchatMessageType.File -> labels.file
-        else -> {
-            val body = MessageReplyCodec.bodyOf(message.content)
-            if (CashuTokenDecoder.extractTokens(body, max = 1).isNotEmpty()) CASHU_PREVIEW
-            else MessageReplyCodec.singleLine(body)
-        }
-    }
+    fun preview(message: BitchatMessage, labels: ReplyPreviewLabels): String =
+        if (message.type == BitchatMessageType.Video) labels.video
+        else interactionReplyPreview(message.toCoreTimelineRef(), labels.toCore())
 
     /**
      * The message [reply] quotes, searching [messages] (oldest first) backwards from the reply, as
@@ -81,33 +84,52 @@ object QuotedReplies {
         quote: ParsedReply,
         labels: ReplyPreviewLabels
     ): BitchatMessage? {
-        val replyIndex = messages.indexOfLast { it.id == reply.id }
-        val searchEnd = if (replyIndex >= 0) replyIndex else messages.size
-        for (index in searchEnd - 1 downTo 0) {
-            val candidate = messages[index]
-            if (!canReply(candidate)) continue
-            if (!candidate.sender.equals(quote.quotedSender, ignoreCase = true)) continue
-            if (matches(quote.quotedSnippet, candidate, labels)) return candidate
+        val searchEnd = messages.indexOfLast { it.id == reply.id }.takeIf { it >= 0 } ?: messages.size
+        val hasVideoCandidate = (0 until searchEnd).any { messages[it].type == BitchatMessageType.Video }
+        if (!hasVideoCandidate) {
+            val targetId = interactionFindQuotedMessageId(
+                messages = messages.map { it.toCoreTimelineRef() },
+                replyMessageId = reply.id,
+                quotedSender = quote.quotedSender,
+                quotedSnippet = quote.quotedSnippet,
+                labels = labels.toCore()
+            ) ?: return null
+            return messages.lastOrNull { it.id == targetId }
         }
-        return null
-    }
 
-    private fun matches(
-        snippet: String,
-        candidate: BitchatMessage,
-        labels: ReplyPreviewLabels
-    ): Boolean {
-        val isText = candidate.type == BitchatMessageType.Message
-        // A media message holds a file path or a server reference, never words to match.
-        val rawBody = if (isText) candidate.content else null
-        if (MessageReplyCodec.matchesSnippet(snippet, preview(candidate, labels), rawBody)) {
-            return true
+        // Exclude Video messages from core lookup until InteractionMessageKindFfi supports VIDEO,
+        // so videos are never misclassified as generic files.
+        val coreTargetId = interactionFindQuotedMessageId(
+            messages = messages
+                .filter { it.type != BitchatMessageType.Video || it.id == reply.id }
+                .map { it.toCoreTimelineRef() },
+            replyMessageId = reply.id,
+            quotedSender = quote.quotedSender,
+            quotedSnippet = quote.quotedSnippet,
+            labels = labels.toCore()
+        )
+        val coreIdx = if (coreTargetId != null) {
+            (searchEnd - 1 downTo 0).firstOrNull {
+                messages[it].id == coreTargetId && messages[it].type != BitchatMessageType.Video
+            } ?: -1
+        } else {
+            -1
         }
-        return !isText && labels != ReplyPreviewLabels.ENGLISH &&
-            MessageReplyCodec.matchesSnippet(
-                snippet,
-                preview(candidate, ReplyPreviewLabels.ENGLISH),
-                null
-            )
+
+        val normalizedQuotedSender = Normalizer.normalize(quote.quotedSender, Normalizer.Form.NFC)
+        val matchesVideoSnippet = MessageReplyCodec.matchesSnippet(quote.quotedSnippet, labels.video, null) ||
+            (labels != ReplyPreviewLabels.ENGLISH &&
+                MessageReplyCodec.matchesSnippet(quote.quotedSnippet, ReplyPreviewLabels.ENGLISH.video, null))
+        if (matchesVideoSnippet) {
+            for (index in (searchEnd - 1) downTo (coreIdx + 1).coerceAtLeast(0)) {
+                val candidate = messages[index]
+                if (candidate.type != BitchatMessageType.Video || !canReply(candidate)) continue
+                val candidateSender = Normalizer.normalize(candidate.sender, Normalizer.Form.NFC)
+                if (candidateSender.equals(normalizedQuotedSender, ignoreCase = true)) {
+                    return candidate
+                }
+            }
+        }
+        return if (coreIdx >= 0) messages[coreIdx] else null
     }
 }

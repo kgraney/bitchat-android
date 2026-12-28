@@ -8,10 +8,11 @@ import org.junit.Test
 
 /**
  * Enforces the module dependency DAG across :core:* modules:
- * - :core:domain is a leaf (no project dependencies)
- * - :core:tor is a leaf (no project dependencies)
+ * - :core:bitchat-core is a leaf (no project dependencies)
+ * - :core:domain depends only on :core:bitchat-core (shared with Wear)
+ * - :core:tor depends only on :core:bitchat-core
  * - :core:designsystem depends only on :core:domain and never on Material3 (shared with Wear)
- * - :core:mesh depends only on :core:domain (shared with Wear)
+ * - :core:mesh depends only on :core:domain and :core:bitchat-core (shared with Wear)
  * - :wear depends on :core:{domain,designsystem,mesh} and never copies :app sources
  */
 class ModuleDependencyRulesTest {
@@ -32,13 +33,18 @@ class ModuleDependencyRulesTest {
         projectRef.findAll(stripComments(File(root, relativePath))).map { it.groupValues[1] }.toList()
 
     @Test
-    fun domainIsALeaf() {
-        assertEquals(emptyList<String>(), projectDependencies("core/domain/build.gradle.kts"))
+    fun bitchatCoreIsALeaf() {
+        assertEquals(emptyList<String>(), projectDependencies("core/bitchat-core/build.gradle.kts"))
     }
 
     @Test
-    fun torIsALeaf() {
-        assertEquals(emptyList<String>(), projectDependencies("core/tor/build.gradle.kts"))
+    fun domainDependsOnlyOnBitchatCore() {
+        assertEquals(listOf(":core:bitchat-core"), projectDependencies("core/domain/build.gradle.kts"))
+    }
+
+    @Test
+    fun torDependsOnlyOnBitchatCore() {
+        assertEquals(listOf(":core:bitchat-core"), projectDependencies("core/tor/build.gradle.kts"))
     }
 
     @Test
@@ -52,8 +58,11 @@ class ModuleDependencyRulesTest {
     }
 
     @Test
-    fun meshDependsOnlyOnDomain() {
-        assertEquals(listOf(":core:domain"), projectDependencies("core/mesh/build.gradle.kts"))
+    fun meshDependsOnlyOnDomainAndBitchatCore() {
+        assertEquals(
+            setOf(":core:domain", ":core:bitchat-core"),
+            projectDependencies("core/mesh/build.gradle.kts").toSet()
+        )
     }
 
     @Test

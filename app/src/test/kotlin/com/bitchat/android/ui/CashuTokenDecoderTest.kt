@@ -167,7 +167,9 @@ class CashuTokenDecoderTest {
         )
         assertNull(CashuTokenDecoder.decode(prooflessFirst, strict = true))
         val displayInfo = CashuTokenDecoder.decode(prooflessFirst)
-        assertEquals(1000L, displayInfo?.amount)
+        // Permissive mode rejects the spoofed mint and withholds untrustworthy partial amounts.
+        assertNotNull(displayInfo)
+        assertNull(displayInfo?.amount)
         assertEquals("attacker.example", displayInfo?.mintHost)
     }
 
@@ -215,7 +217,10 @@ class CashuTokenDecoderTest {
         for (payload in payloads) {
             val token = v3Token(payload)
             assertNull("Expected strict mode to reject $payload", CashuTokenDecoder.decode(token, strict = true))
-            assertEquals(1L, CashuTokenDecoder.decode(token)?.amount)
+            // Permissive mode still renders a generic chip, but withholds any partial/untrustworthy amount.
+            val permissive = CashuTokenDecoder.decode(token)
+            assertNotNull(permissive)
+            assertNull(permissive?.amount)
         }
     }
 
@@ -230,7 +235,9 @@ class CashuTokenDecoderTest {
         ))
 
         assertNull(CashuTokenDecoder.decode(token, strict = true))
-        assertEquals(1L, CashuTokenDecoder.decode(token)?.amount)
+        val permissive = CashuTokenDecoder.decode(token)
+        assertNotNull(permissive)
+        assertNull(permissive?.amount)
     }
 
     @Test
@@ -249,7 +256,9 @@ class CashuTokenDecoderTest {
                 )
             ))
             assertNull(CashuTokenDecoder.decode(token, strict = true))
-            assertEquals(1L, CashuTokenDecoder.decode(token)?.amount)
+            val permissive = CashuTokenDecoder.decode(token)
+            assertNotNull(permissive)
+            assertNull(permissive?.amount)
         }
     }
 
@@ -299,7 +308,9 @@ class CashuTokenDecoderTest {
         for (amount in listOf("true", "1.5", "-1", "0", "2100000000000001", "\"1\"")) {
             val token = v3Token("""{"token":[{"proofs":[{"amount":1},{"amount":$amount}]}]}""")
             assertNull(CashuTokenDecoder.decode(token, strict = true))
-            assertEquals(1L, CashuTokenDecoder.decode(token)?.amount)
+            val permissive = CashuTokenDecoder.decode(token)
+            assertNotNull(permissive)
+            assertNull(permissive?.amount)
         }
         val validProof = cborMap("a" to cborUnsigned(1))
         val invalidProofs = listOf(
@@ -312,7 +323,9 @@ class CashuTokenDecoderTest {
                 "t" to cborArray(cborMap("p" to cborArray(validProof, invalidProof)))
             ))
             assertNull(CashuTokenDecoder.decode(token, strict = true))
-            assertEquals(1L, CashuTokenDecoder.decode(token)?.amount)
+            val permissive = CashuTokenDecoder.decode(token)
+            assertNotNull(permissive)
+            assertNull(permissive?.amount)
         }
     }
 
@@ -381,7 +394,7 @@ class CashuTokenDecoderTest {
         val proofs = listOf(1L, 4L, 16L).map { amount ->
             cborMap(
                 "a" to cborUnsigned(amount),
-                "s" to cborText("secret"),
+                "s" to cborText("secret-$amount"),
                 "c" to cborBytes(byteArrayOf(2, 0xab.toByte(), 0xcd.toByte()))
             )
         }

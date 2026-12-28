@@ -9,6 +9,20 @@ import com.bitchat.android.geohash.LiveLocationPrivacyGate
 import com.bitchat.android.net.ArtiTorManager
 import com.bitchat.android.net.TorCircuitHealth
 import com.bitchat.android.net.TorCircuits
+import com.bitchat.core.PendingGiftWrapTracker
+import com.bitchat.core.RelayEoseRegistry
+import com.bitchat.core.RelayEventAdmissionFfi
+import com.bitchat.core.RelayInboundAdmissionGate
+import com.bitchat.core.RelayIsolationContextFfi
+import com.bitchat.core.RelayPoolKeyFfi
+import com.bitchat.core.TorFailureWaveTracker
+import com.bitchat.core.TorWaveDecisionFfi
+import com.bitchat.core.nostrClosedShouldKeepSubscription
+import com.bitchat.core.nostrEffectiveReconnectDelayMs
+import com.bitchat.core.nostrFilterAllowedRelays
+import com.bitchat.core.nostrRelayPoolPipelineKey
+import com.bitchat.core.nostrResolveEventIsolationContext
+import com.bitchat.core.nostrResolveFilterIsolationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,12 +30,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import com.google.gson.JsonParser
 import kotlinx.coroutines.*
 import okhttp3.*
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Manages WebSocket connections to Nostr relays
@@ -46,12 +60,22 @@ class NostrRelayManager internal constructor(
     },
     private val backgroundStateFlow: StateFlow<Boolean>? = null,
     private val closestRelaysForGeohash: (String, Int) -> List<String> = RelayDirectory::closestRelaysForGeohash,
-    private val ephemeralUplinkIdleTimeoutMs: Long = EPHEMERAL_UPLINK_IDLE_RELEASE_MS
+    private val ephemeralUplinkIdleTimeoutMs: Long = EPHEMERAL_UPLINK_IDLE_RELEASE_MS,
+    private val isolatedWebSocketFactory: ((String) -> WebSocket.Factory)? = null,
+    private val isTorRoutingActive: () -> Boolean = { ArtiTorManager.getInstance().currentSocksAddress() != null },
+    private val isTorReady: () -> Boolean = { ArtiTorManager.getInstance().isProxyEnabled() },
+    private val onTorWaveDecision: (TorWaveDecisionFfi) -> Unit = { decision ->
+        handleDefaultTorWaveDecision(decision)
+    },
+    private val eoseGraceMs: Long = EOSE_GRACE_MS
 ) {
 
     private constructor() : this(
         webSocketFactory = { com.bitchat.android.net.OkHttpProvider.webSocketClient() },
-        scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+        isolatedWebSocketFactory = { isolationKey ->
+            com.bitchat.android.net.OkHttpProvider.webSocketClient(isolationKey)
+        }
     )
 
     companion object {
@@ -63,6 +87,9 @@ class NostrRelayManager internal constructor(
          * acknowledges gift wraps and then never serves them.
          *
          * Declared before [shared], whose `init` block reads it.
+         *
+         * TODO: Once `bitchat-core`'s `BUILT_IN_DM_RELAYS` (`nostrDefaultDmRelays()`) is updated
+         * to match upstream PR #1250, re-delegate this list to `nostrDefaultDmRelays()`.
          */
         private val DEFAULT_RELAYS = listOf(
             "wss://relay.primal.net",
@@ -81,10 +108,26 @@ class NostrRelayManager internal constructor(
         // spinning at INITIAL_BACKOFF_INTERVAL_MS (1s) forever through Tor.
         private const val STABLE_CONNECTION_RESET_MS = 30_000L
         // When the app is in the background and at least one other relay is already healthy,
-        // throttle persistently failing relays so dead endpoints stop waking Tor/TLS every 5m.
-        private const val BACKGROUND_DEAD_RELAY_BACKOFF_MS = 15 * 60_000L
+        // nostrEffectiveReconnectDelayMs throttles persistently failing relays (>= 4 attempts)
+        // to at least 15m so dead endpoints stop waking Tor/TLS every 5m.
         private const val BACKGROUND_DEAD_RELAY_MIN_ATTEMPTS = 4
         private const val PUBLISH_CONFIRMATION_TIMEOUT_MS = 10_000L
+        internal const val EOSE_GRACE_MS = 2_000L
+
+        private fun handleDefaultTorWaveDecision(decision: TorWaveDecisionFfi) {
+            when (decision) {
+                TorWaveDecisionFfi.NONE -> Unit
+                TorWaveDecisionFfi.ROTATE_CIRCUIT -> {
+                    Log.w(TAG, "Standing DM relay wave failed over Tor; resetting OkHttp pools for circuit rotation")
+                    com.bitchat.android.net.OkHttpProvider.reset()
+                }
+                TorWaveDecisionFfi.ROTATE_CIRCUIT_AND_RESTART_TOR -> {
+                    Log.w(TAG, "Repeated standing DM relay failure waves over Tor; rotating pools and requesting Arti restart")
+                    com.bitchat.android.net.OkHttpProvider.reset()
+                    ArtiTorManager.getInstance().requestStalledTorRestart()
+                }
+            }
+        }
         private const val MAX_DIRECT_MESSAGE_EXTRA_RELAYS = 32
         /** Inbox relays still owed queued events may stay beyond the cap, up to this many. */
         private const val MAX_DIRECT_MESSAGE_EXTRA_RELAYS_WITH_PENDING = 2 * MAX_DIRECT_MESSAGE_EXTRA_RELAYS
@@ -107,34 +150,27 @@ class NostrRelayManager internal constructor(
 
         // Reconnect backoff lives in RelayReconnectPolicy.
 
-        // Track gift-wraps we initiated for logging (bounded so unacknowledged/timed-out publishes
-        // can never leak memory and cleared on panic wipe).
+        // Track gift-wraps we initiated for logging (bounded FIFO/LRU via bitchat-core so
+        // unacknowledged/timed-out publishes can never leak memory and cleared on panic wipe).
         internal const val MAX_PENDING_GIFT_WRAP_IDS = 2_048
-        private val pendingGiftWrapIDs = LinkedHashSet<String>()
+        private val pendingGiftWraps = PendingGiftWrapTracker(
+            capacity = MAX_PENDING_GIFT_WRAP_IDS.toUInt(),
+            refreshOnDuplicate = true
+        )
 
         fun registerPendingGiftWrap(id: String) {
-            synchronized(pendingGiftWrapIDs) {
-                pendingGiftWrapIDs.remove(id)
-                if (pendingGiftWrapIDs.size >= MAX_PENDING_GIFT_WRAP_IDS) {
-                    val iterator = pendingGiftWrapIDs.iterator()
-                    if (iterator.hasNext()) {
-                        iterator.next()
-                        iterator.remove()
-                    }
-                }
-                pendingGiftWrapIDs.add(id)
-            }
+            pendingGiftWraps.register(id)
         }
 
         internal fun consumePendingGiftWrap(id: String): Boolean =
-            synchronized(pendingGiftWrapIDs) { pendingGiftWrapIDs.remove(id) }
+            pendingGiftWraps.remove(id)
 
         internal fun clearPendingGiftWraps() {
-            synchronized(pendingGiftWrapIDs) { pendingGiftWrapIDs.clear() }
+            pendingGiftWraps.clear()
         }
 
         internal fun pendingGiftWrapCount(): Int =
-            synchronized(pendingGiftWrapIDs) { pendingGiftWrapIDs.size }
+            pendingGiftWraps.len().toInt()
 
         fun defaultRelays(): List<String> = DEFAULT_RELAYS
     }
@@ -167,6 +203,8 @@ class NostrRelayManager internal constructor(
     private val relaysList = mutableListOf<Relay>()
     private val connections = ConcurrentHashMap<String, WebSocket>()
     private val socketRoutes = ConcurrentHashMap<WebSocket, Long>()
+    private val socketConnectionIds = ConcurrentHashMap<WebSocket, Long>()
+    private val nextConnectionId = AtomicLong(0L)
     private val reconnectJobs = ConcurrentHashMap<String, Job>()
     private val backgroundThrottledRelays = ConcurrentHashMap.newKeySet<String>()
     private val desiredConnected = AtomicBoolean(false)
@@ -199,8 +237,17 @@ class NostrRelayManager internal constructor(
         val onEose: (() -> Unit)? = null
     )
     
-    // Event deduplication system
-    private val eventDeduplicator = NostrEventDeduplicator.getInstance()
+    // Verify-before-dedup inbound admission gate & per-relay forged-signature quarantine (bitchat-core).
+    private val admissionGate = RelayInboundAdmissionGate.withDefaults()
+
+    // Standing DM relay Tor failure-wave tracker (bitchat-core).
+    private val torFailureWaveTracker = TorFailureWaveTracker()
+
+    // Multi-relay NIP-01 EOSE completion & grace-timer registry (bitchat-core).
+    private val eoseLock = Any()
+    private val eoseRegistry = RelayEoseRegistry()
+    private val eoseGraceJobs = ConcurrentHashMap<String, Job>()
+    private val eoseEpoch = AtomicLong(0L)
     
     // Bounded per-relay delivery queue for reconnect reliability.
     private val messageQueue = NostrPendingEventQueue(MAX_QUEUED_EVENTS, monotonicClockMs)
@@ -231,6 +278,7 @@ class NostrRelayManager internal constructor(
             bgFlow.collect { nowBackground ->
                 if (wasBackground && !nowBackground && desiredConnected.get() && networkAvailable.get()) {
                     // Cancel long background backoff timers and recover disconnected relays immediately on foregrounding.
+                    torFailureWaveTracker.resetForRecovery()
                     backgroundThrottledRelays.clear()
                     reconnectJobs.values.forEach(Job::cancel)
                     reconnectJobs.clear()
@@ -258,6 +306,7 @@ class NostrRelayManager internal constructor(
                     val wasOffline = !networkAvailable.getAndSet(true)
                     if (desiredConnected.get() && wasOffline) {
                         Log.i(TAG, "Network restored; reconnecting disconnected Nostr relays")
+                        torFailureWaveTracker.resetForRecovery()
                         reconnectDisconnectedRelays(resetBackoff = true)
                     }
                 }
@@ -378,8 +427,6 @@ class NostrRelayManager internal constructor(
     // WebSocket factory, resolved per connection (via provider to honor Tor)
     private val httpClient: WebSocket.Factory
         get() = webSocketFactory()
-
-    private val gson by lazy { NostrRequest.createGson() }
     
     private data class OwnerRelayLease(
         val relayUrls: Set<String>,
@@ -490,7 +537,12 @@ class NostrRelayManager internal constructor(
         releasable.forEach { url ->
             backgroundThrottledRelays.remove(url)
             reconnectJobs.remove(url)?.cancel()
-            connections.remove(url)?.close(1000, "Released")
+            connections.remove(url)?.let { ws ->
+                socketRoutes.remove(ws)
+                socketConnectionIds.remove(ws)
+                ws.close(1000, "Released")
+            }
+            messageQueue.removeRelay(url)
             subscriptions.remove(url)
             nonLiveRelayUrls.remove(url)
         }
@@ -843,7 +895,12 @@ class NostrRelayManager internal constructor(
         releasable.forEach { url ->
             backgroundThrottledRelays.remove(url)
             reconnectJobs.remove(url)?.cancel()
-            connections.remove(url)?.close(1000, "Released")
+            connections.remove(url)?.let { ws ->
+                socketRoutes.remove(ws)
+                socketConnectionIds.remove(ws)
+                ws.close(1000, "Released")
+            }
+            messageQueue.removeRelay(url)
             subscriptions.remove(url)
             liveLocationRelayTokens.remove(url)
         }
@@ -937,7 +994,7 @@ class NostrRelayManager internal constructor(
             val webSocket = connections[relayUrl] ?: return@forEach
             for (subscriptionId in relaySubscriptionIds) {
                 val request = NostrRequest.Close(subscriptionId)
-                val message = gson.toJson(request, NostrRequest::class.java)
+                val message = NostrRequest.toJson(request)
                 val closeQueued = runCatching { sendOnCurrentRoute(relayUrl, webSocket, message) }
                     .getOrDefault(false)
                 if (!closeQueued) {
@@ -969,6 +1026,7 @@ class NostrRelayManager internal constructor(
         liveSubscriptionIds.forEach { id ->
             activeSubscriptions.remove(id)
             messageHandlers.remove(id)
+            clearEoseTracking(id)
         }
         subscriptions.replaceAll { _, ids -> ids - liveSubscriptionIds }
 
@@ -1012,7 +1070,12 @@ class NostrRelayManager internal constructor(
             .filterNotTo(mutableSetOf()) { it in nonLiveRelayUrls || it in remainingNonLiveLeased }
         liveOnlyRelayUrls.forEach { relayUrl ->
             backgroundThrottledRelays.remove(relayUrl)
-            connections.remove(relayUrl)?.cancel()
+            connections.remove(relayUrl)?.let { ws ->
+                socketRoutes.remove(ws)
+                socketConnectionIds.remove(ws)
+                ws.cancel()
+            }
+            messageQueue.removeRelay(relayUrl)
             subscriptions.remove(relayUrl)
             reconnectJobs.remove(relayUrl)?.cancel()
         }
@@ -1145,9 +1208,11 @@ class NostrRelayManager internal constructor(
         connections.clear()
         sockets.forEach { webSocket ->
             socketRoutes.remove(webSocket)
+            socketConnectionIds.remove(webSocket)
             webSocket.close(1000, "Manual disconnect")
         }
         publishConfirmations.failAll()
+        clearAllEoseTrackers()
 
         // Preserve logical subscriptions for controlled resets, but forget per-socket state.
         subscriptions.clear()
@@ -1207,7 +1272,8 @@ class NostrRelayManager internal constructor(
             return allowed && dispatched
         }
 
-        val expiresAtMonoMs = ttlMs?.let { monotonicClockMs() + it }
+        val enqueuedAtMonoMs = monotonicClockMs()
+        val expiresAtMonoMs = ttlMs?.let { enqueuedAtMonoMs + it }
         var enqueued = false
         val allowed = runNetworkAction(liveLocationToken) {
             if (deliveryGuard?.invoke() == false) return@runNetworkAction
@@ -1225,6 +1291,7 @@ class NostrRelayManager internal constructor(
                     messageQueue.remove(queueId)
                     return@launch
                 }
+                val encodedMessage = NostrRequest.toJson(NostrRequest.Event(event))
                 targetRelays.forEach { relayUrl ->
                     if (deliveryGuard?.invoke() == false) {
                         messageQueue.remove(queueId)
@@ -1232,8 +1299,31 @@ class NostrRelayManager internal constructor(
                     }
                     val webSocket = connections[relayUrl]
                     if (webSocket != null) {
-                        if (sendToRelay(event, webSocket, relayUrl, liveLocationToken, deliveryGuard)) {
+                        val connectionId = socketConnectionIds[webSocket]
+                        if (sendToRelay(
+                                event = event,
+                                webSocket = webSocket,
+                                relayUrl = relayUrl,
+                                liveLocationToken = liveLocationToken,
+                                deliveryGuard = deliveryGuard,
+                                preEncodedMessage = encodedMessage
+                            )
+                        ) {
                             messageQueue.markDelivered(queueId, relayUrl)
+                            if (connectionId != null) {
+                                messageQueue.recordInFlightWrite(
+                                    event = event,
+                                    encodedMessage = encodedMessage,
+                                    relayUrl = relayUrl,
+                                    connectionId = connectionId,
+                                    liveLocationToken = liveLocationToken,
+                                    owner = owner,
+                                    deliveryGuard = deliveryGuard,
+                                    enqueuedAtMonoMs = enqueuedAtMonoMs,
+                                    expiresAtMonoMs = expiresAtMonoMs,
+                                    retryCount = 0
+                                )
+                            }
                             onEphemeralRelayDelivered(relayUrl)
                         } else if (deliveryGuard?.invoke() == false) {
                             messageQueue.remove(queueId)
@@ -1469,6 +1559,20 @@ class NostrRelayManager internal constructor(
         runNetworkAction(liveLocationToken) {
             activeSubscriptions[id] = subscriptionInfo
             messageHandlers[id] = handler
+            if (onEose != null) {
+                val eoseTargets = subscriptionInfo.targetRelayUrls?.filter { it.isNotBlank() }?.distinct()
+                    ?: synchronized(relaysList) { relaysList.map { it.url } }
+                synchronized(eoseLock) {
+                    eoseGraceJobs.remove(id)?.cancel()
+                    eoseRegistry.register(
+                        subscriptionId = id,
+                        relayKeys = eoseTargets,
+                        epoch = eoseEpoch.incrementAndGet().toULong(),
+                        allowsGrace = true,
+                        keepsTargetsUntilFirstSend = true
+                    )
+                }
+            }
             wakeDegradedBackgroundRelays()
             sendSubscriptionToRelays(subscriptionInfo)
         }
@@ -1483,7 +1587,7 @@ class NostrRelayManager internal constructor(
         if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) return
         if (!activeSubscriptions.containsKey(subscriptionInfo.id)) return
         val request = NostrRequest.Subscribe(subscriptionInfo.id, listOf(subscriptionInfo.filter))
-        val message = gson.toJson(request, NostrRequest::class.java)
+        val message = NostrRequest.toJson(request)
 
         scope.launch {
             if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) return@launch
@@ -1512,6 +1616,12 @@ class NostrRelayManager internal constructor(
                                 subscriptions.compute(relayUrl) { _, current ->
                                     (current ?: emptySet()) + subscriptionInfo.id
                                 }
+                                if (subscriptionInfo.onEose != null) {
+                                    synchronized(eoseLock) {
+                                        eoseRegistry.markSubscribed(subscriptionInfo.id, relayUrl)
+                                        eoseRegistry.markReqWriteSucceeded(subscriptionInfo.id)
+                                    }
+                                }
                                 if (!activeSubscriptions.containsKey(subscriptionInfo.id)) {
                                     unsubscribedConcurrently = true
                                     var removed = false
@@ -1525,9 +1635,8 @@ class NostrRelayManager internal constructor(
                                     }
                                     if (removed) {
                                         runCatching {
-                                            val closeMessage = gson.toJson(
-                                                NostrRequest.Close(subscriptionInfo.id),
-                                                NostrRequest::class.java
+                                            val closeMessage = NostrRequest.toJson(
+                                                NostrRequest.Close(subscriptionInfo.id)
                                             )
                                             webSocket.send(closeMessage)
                                         }
@@ -1537,6 +1646,14 @@ class NostrRelayManager internal constructor(
                         }
                         if (unsubscribedConcurrently) return@launch
                         if (!success && connections[relayUrl] === webSocket) {
+                            if (subscriptionInfo.onEose != null) {
+                                val snapshot = synchronized(eoseLock) {
+                                    eoseRegistry.markSendFailed(subscriptionInfo.id, relayUrl)
+                                }
+                                if (snapshot != null && snapshot.isComplete && snapshot.receivedEose) {
+                                    completeEose(subscriptionInfo.id, subscriptionInfo)
+                                }
+                            }
                             Log.w(TAG, "Failed to send subscription: WebSocket send failed")
                         }
                     } catch (e: Exception) {
@@ -1558,6 +1675,7 @@ class NostrRelayManager internal constructor(
         // Remove from persistent tracking
         val subscriptionInfo = activeSubscriptions.remove(id)
         messageHandlers.remove(id)
+        clearEoseTracking(id)
         
         if (subscriptionInfo == null) {
             return
@@ -1572,7 +1690,7 @@ class NostrRelayManager internal constructor(
         }
 
         val request = NostrRequest.Close(id)
-        val message = gson.toJson(request, NostrRequest::class.java)
+        val message = NostrRequest.toJson(request)
         
         scope.launch {
             if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) {
@@ -1638,7 +1756,11 @@ class NostrRelayManager internal constructor(
         // Disconnect if connected
         backgroundThrottledRelays.remove(relayUrl)
         reconnectJobs.remove(relayUrl)?.cancel()
-        connections.remove(relayUrl)?.close(1000, "Manual retry")
+        connections.remove(relayUrl)?.let { ws ->
+            socketRoutes.remove(ws)
+            socketConnectionIds.remove(ws)
+            ws.close(1000, "Manual retry")
+        }
 
         // Attempt immediate reconnection
         val job = scope.launch {
@@ -1658,6 +1780,7 @@ class NostrRelayManager internal constructor(
             Log.w(TAG, "Refused send on relay socket from earlier network route")
             connections.remove(relayUrl, webSocket)
             socketRoutes.remove(webSocket)
+            socketConnectionIds.remove(webSocket)
             subscriptions.remove(relayUrl)
             webSocket.cancel()
             return false
@@ -1673,6 +1796,7 @@ class NostrRelayManager internal constructor(
         if (isOnCurrentRoute(webSocket)) return false
         Log.w(TAG, "Dropped a relay socket of an earlier network route")
         socketRoutes.remove(webSocket)
+        socketConnectionIds.remove(webSocket)
         webSocket.cancel()
         if (connections.remove(relayUrl, webSocket)) {
             subscriptions.remove(relayUrl)
@@ -1695,6 +1819,21 @@ class NostrRelayManager internal constructor(
     fun resetAllConnections() {
         synchronized(sessionLock) {
             val shouldReconnect = desiredConnected.get()
+            torFailureWaveTracker.resetForRecovery()
+            // Rescue any unacknowledged in-flight fire-and-forget writes before closing sockets
+            // on route changes so events written mid-rotation are re-sent once reconnected.
+            connections.forEach { (relayUrl, webSocket) ->
+                val connectionId = socketConnectionIds[webSocket]
+                if (connectionId != null) {
+                    val liveToken = liveLocationRelayTokens[relayUrl]
+                    messageQueue.requeueInFlightForConnection(
+                        relayUrl = relayUrl,
+                        connectionId = connectionId,
+                        poolStillTracked = isRelayStillTracked(relayUrl),
+                        locationAuthorized = isNetworkActionAllowed(liveToken)
+                    )
+                }
+            }
             disconnect()
 
             // Reset all relay states
@@ -1712,18 +1851,6 @@ class NostrRelayManager internal constructor(
     }
     
     /**
-     * Force re-establishment of all subscriptions on currently connected relays
-     * Useful for ensuring subscription consistency after network issues
-     */
-    fun reestablishAllSubscriptions() {
-        scope.launch {
-            connections.forEach { (relayUrl, webSocket) ->
-                restoreSubscriptionsForRelay(relayUrl, webSocket)
-            }
-        }
-    }
-    
-    /**
      * Clear all subscription tracking, message handlers, routing caches, and queued messages.
      * Intended for panic/reset flows prior to reconnecting and re-subscribing from scratch.
      */
@@ -1733,6 +1860,7 @@ class NostrRelayManager internal constructor(
             activeSubscriptions.clear()
             messageHandlers.clear()
             subscriptions.clear()
+            clearAllEoseTrackers()
 
             // Clear routing caches (per-geohash relay selections)
             geohashToRelays.clear()
@@ -1757,7 +1885,8 @@ class NostrRelayManager internal constructor(
             try {
                 val wantedConnected = desiredConnected.get() || panicReconnectWithheld.get()
                 clearAllSubscriptions()
-                clearDeduplicationCache()
+                admissionGate.clearAll()
+                torFailureWaveTracker.clearAll()
                 clearPendingGiftWraps()
                 disconnect()
                 forgetSessionRelays()
@@ -1802,19 +1931,8 @@ class NostrRelayManager internal constructor(
         return synchronized(relaysList) { relaysList.map { it.copy() } }
     }
     
-    /**
-     * Get event deduplication statistics
-     */
-    fun getDeduplicationStats(): DeduplicationStats {
-        return eventDeduplicator.getStats()
-    }
-    
-    /**
-     * Clear the event deduplication cache (useful for testing or debugging)
-     */
-    fun clearDeduplicationCache() {
-        eventDeduplicator.clear()
-    }
+    internal fun isRelayQuarantined(relayUrl: String): Boolean =
+        admissionGate.isQuarantined(relayUrl, monotonicClockMs().coerceAtLeast(0L).toULong())
     
     /**
      * Get the count of active subscriptions
@@ -1937,17 +2055,153 @@ class NostrRelayManager internal constructor(
     }
     
     // MARK: - Private Methods
-    
+
+    private fun isRelayStillTracked(relayUrl: String): Boolean =
+        synchronized(relaysList) { relaysList.any { it.url == relayUrl } }
+
+    internal fun resolveIsolationContextForRelay(relayUrl: String): RelayIsolationContextFfi {
+        if (relayUrl in DEFAULT_RELAYS ||
+            synchronized(directMessageExtraRelayUrls) { directMessageExtraRelayUrls.containsKey(relayUrl) }
+        ) {
+            return RelayIsolationContextFfi.NostrDm
+        }
+        activeSubscriptions.values
+            .firstOrNull { sub -> sub.targetRelayUrls != null && relayUrl in sub.targetRelayUrls }
+            ?.let { sub ->
+                val explicit = sub.originGeohash?.let { RelayIsolationContextFfi.NostrGeo(it) }
+                return nostrResolveFilterIsolationContext(sub.filter.toCore(), explicit)
+            }
+        geohashToRelays.entries.firstOrNull { relayUrl in it.value }?.let { (geohash, _) ->
+            return RelayIsolationContextFfi.NostrGeo(geohash)
+        }
+        ownerRelayLeases.entries.firstOrNull { relayUrl in it.value.relayUrls }?.let { (leaseKey, _) ->
+            return RelayIsolationContextFfi.NostrGeo("bridge-$leaseKey")
+        }
+        if (synchronized(ephemeralUplinkRelays) { ephemeralUplinkRelays.containsKey(relayUrl) }) {
+            return RelayIsolationContextFfi.NostrGeo("ephemeral")
+        }
+        return RelayIsolationContextFfi.NostrLegacy
+    }
+
+    internal fun isolationKeyForContext(context: RelayIsolationContextFfi): String =
+        nostrRelayPoolPipelineKey(RelayPoolKeyFfi(url = "", context = context))
+            .removeSuffix("|")
+            .ifEmpty { "nostr-dm" }
+
+    internal fun resolveEventPoolKey(
+        event: NostrEvent,
+        relayUrl: String,
+        explicit: RelayIsolationContextFfi? = null
+    ): String {
+        val context = nostrResolveEventIsolationContext(event.toCoreEvent(), explicit)
+        return nostrRelayPoolPipelineKey(RelayPoolKeyFfi(url = relayUrl, context = context))
+    }
+
+    internal fun resolveFilterPoolKey(
+        filter: NostrFilter,
+        relayUrl: String,
+        explicit: RelayIsolationContextFfi? = null
+    ): String {
+        val context = nostrResolveFilterIsolationContext(filter.toCore(), explicit)
+        return nostrRelayPoolPipelineKey(RelayPoolKeyFfi(url = relayUrl, context = context))
+    }
+
+    private fun clearEoseTracking(subscriptionId: String) {
+        synchronized(eoseLock) {
+            eoseRegistry.remove(subscriptionId)
+        }
+        eoseGraceJobs.remove(subscriptionId)?.cancel()
+    }
+
+    private fun clearAllEoseTrackers() {
+        synchronized(eoseLock) {
+            eoseRegistry.clear()
+        }
+        val jobs = buildList { eoseGraceJobs.values.forEach { add(it) } }
+        eoseGraceJobs.clear()
+        jobs.forEach(Job::cancel)
+    }
+
+    private fun completeEose(subscriptionId: String, subscriptionInfo: SubscriptionInfo) {
+        val removed = synchronized(eoseLock) { eoseRegistry.remove(subscriptionId) } ?: return
+        eoseGraceJobs.remove(subscriptionId)?.cancel()
+        val eoseCallback = subscriptionInfo.onEose ?: return
+        if (!removed.receivedEose && !removed.isComplete) return
+        scope.launch(Dispatchers.Main) {
+            if (isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) {
+                eoseCallback()
+            }
+        }
+    }
+
+    private fun scheduleEoseGrace(subscriptionId: String) {
+        val graceJob = scope.launch {
+            if (eoseGraceMs > 0L) {
+                delay(eoseGraceMs)
+            }
+            val currentSub = activeSubscriptions[subscriptionId]
+            if (currentSub != null) {
+                completeEose(subscriptionId, currentSub)
+            } else {
+                clearEoseTracking(subscriptionId)
+            }
+        }
+        eoseGraceJobs.put(subscriptionId, graceJob)?.cancel()
+        graceJob.invokeOnCompletion { eoseGraceJobs.remove(subscriptionId, graceJob) }
+    }
+
+    /** Whoever asked for the connection may have cancelled the reconnect that was pending. */
+    private suspend fun reconnectAfterQuarantine(
+        relayUrl: String,
+        nowMonoMs: ULong,
+        liveLocationToken: Long?
+    ) {
+        val caller = currentCoroutineContext()[Job]
+        val delayMs = admissionGate.remainingCooldownMs(relayUrl, nowMonoMs).toLong()
+            .coerceAtLeast(1_000L)
+        synchronized(relaysList) {
+            relaysList.find { it.url == relayUrl }?.nextReconnectTime =
+                System.currentTimeMillis() + delayMs
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            delay(delayMs)
+            connectToRelay(relayUrl, liveLocationToken)
+        }
+        reconnectJobs.put(relayUrl, job)?.takeIf { it !== caller }?.cancel()
+        if (liveLocationToken != null) liveLocationConnectionJobs.add(job)
+        job.invokeOnCompletion {
+            reconnectJobs.remove(relayUrl, job)
+            if (liveLocationToken != null) liveLocationConnectionJobs.remove(job)
+        }
+        job.start()
+    }
+
     private suspend fun connectToRelay(
         urlString: String,
         liveLocationToken: Long? = null
     ) {
         if (!desiredConnected.get()) return
         if (!networkAvailable.get()) return
+        if (nostrFilterAllowedRelays(
+                urls = listOf(urlString),
+                defaultRelays = DEFAULT_RELAYS,
+                allowDefaultRelays = true,
+                shouldUseTor = isTorRoutingActive()
+            ).isEmpty()
+        ) {
+            Log.w(TAG, "Skipping disallowed relay URL for current Tor routing state")
+            return
+        }
         val (allowed, connectionToken) = authorizeRelayConnection(urlString, liveLocationToken)
         if (!allowed) return
         // Skip if we already have a connection
         if (connections.containsKey(urlString)) {
+            return
+        }
+        val nowMonoMs = monotonicClockMs().coerceAtLeast(0L).toULong()
+        if (admissionGate.isQuarantined(urlString, nowMonoMs)) {
+            Log.w(TAG, "Skipping connection to quarantined relay")
+            reconnectAfterQuarantine(urlString, nowMonoMs, connectionToken)
             return
         }
 
@@ -1977,22 +2231,26 @@ class NostrRelayManager internal constructor(
             val started = runNetworkAction(currentToken) {
                 if (!authorizeRelayConnection(urlString, currentToken).first) return@runNetworkAction
                 val route = ArtiTorManager.getInstance().routeGeneration()
-                val client = httpClient
+                val isolationKey = isolationKeyForContext(resolveIsolationContextForRelay(urlString))
+                val client = isolatedWebSocketFactory?.invoke(isolationKey) ?: httpClient
                 if (ArtiTorManager.getInstance().routeGeneration() != route) return@runNetworkAction
                 val webSocket = client.newWebSocket(
                     request,
                     RelayWebSocketListener(urlString, currentToken)
                 )
                 socketRoutes[webSocket] = route
+                socketConnectionIds[webSocket] = nextConnectionId.incrementAndGet()
                 val existing = connections.putIfAbsent(urlString, webSocket)
                 when {
                     existing != null -> {
                         socketRoutes.remove(webSocket)
+                        socketConnectionIds.remove(webSocket)
                         webSocket.close(1000, "Duplicate connection")
                     }
                     !desiredConnected.get() || !authorizeRelayConnection(urlString, currentToken).first -> {
                         connections.remove(urlString, webSocket)
                         socketRoutes.remove(webSocket)
+                        socketConnectionIds.remove(webSocket)
                         webSocket.cancel()
                     }
                     else -> retireIfRouteChanged(urlString, webSocket, currentToken)
@@ -2011,13 +2269,13 @@ class NostrRelayManager internal constructor(
         webSocket: WebSocket,
         relayUrl: String,
         liveLocationToken: Long? = null,
-        deliveryGuard: (() -> Boolean)? = null
+        deliveryGuard: (() -> Boolean)? = null,
+        preEncodedMessage: String? = null
     ): Boolean {
         if (!isNetworkActionAllowed(liveLocationToken)) return false
         if (deliveryGuard?.invoke() == false) return false
         return try {
-            val request = NostrRequest.Event(event)
-            val message = gson.toJson(request, NostrRequest::class.java)
+            val message = preEncodedMessage ?: NostrRequest.toJson(NostrRequest.Event(event))
 
             var success = false
             runNetworkAction(liveLocationToken) {
@@ -2044,15 +2302,14 @@ class NostrRelayManager internal constructor(
         }
     }
 
+    /** Lets relays deliver [eventId] again, for an event whose handler could not use it yet. */
+    fun forgetEvent(eventId: String) {
+        admissionGate.forgetEvent(eventId)
+    }
+
     private fun handleMessage(message: String, relayUrl: String) {
         try {
-            val jsonElement = JsonParser.parseString(message)
-            if (!jsonElement.isJsonArray) {
-                Log.w(TAG, "Received non-array message from relay")
-                return
-            }
-            
-            val response = NostrResponse.fromJsonArray(jsonElement.asJsonArray)
+            val response = NostrResponse.fromRawJson(message)
             
             when (response) {
                 is NostrResponse.Event -> {
@@ -2063,54 +2320,72 @@ class NostrRelayManager internal constructor(
                         }
                     }
                     
-                    // CLIENT-SIDE FILTER ENFORCEMENT: Ensure this event matches the subscription's filter
                     val subscriptionInfo = activeSubscriptions[response.subscriptionId]
                         ?: return
                     if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) return
-                    subscriptionInfo.let { subInfo ->
-                        val matches = try { subInfo.filter.matches(response.event) } catch (e: Exception) { true }
-                        if (!matches) {
-                            // Do NOT call deduplicator here to allow the correct subscription to process it later
-                            return
-                        }
-                    }
 
-                    if (subscriptionInfo.observeOnly) {
-                        messageHandlers[response.subscriptionId]?.invoke(response.event)
-                        return
-                    }
-
-                    // DEDUPLICATION: Check if we've already processed this event
-                    eventDeduplicator.processEvent(response.event) { event ->
-                        // Call handler for new events only
-                        val handler = messageHandlers[response.subscriptionId]
-                        if (handler != null) {
-                            scope.launch(Dispatchers.Main) {
-                                if (isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) {
-                                    handler(event)
-                                }
+                    val nowMonoMs = monotonicClockMs().coerceAtLeast(0L).toULong()
+                    val decision = admissionGate.admitEvent(
+                        relayKey = relayUrl,
+                        event = response.event.toCoreEvent(),
+                        filter = subscriptionInfo.filter.toCore(),
+                        allowedRelays = subscriptionInfo.targetRelayUrls?.toList(),
+                        observeOnly = subscriptionInfo.observeOnly,
+                        nowMs = nowMonoMs
+                    )
+                    when (decision) {
+                        is RelayEventAdmissionFfi.Admit -> {
+                            if (subscriptionInfo.observeOnly) {
+                                messageHandlers[response.subscriptionId]?.invoke(response.event)
+                                return
                             }
-                        } else {
-                            Log.w(TAG, "⚠️ No handler for Nostr subscription")
+                            val handler = messageHandlers[response.subscriptionId]
+                            if (handler != null) {
+                                scope.launch(Dispatchers.Main) {
+                                    if (isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) {
+                                        handler(response.event)
+                                    }
+                                }
+                            } else {
+                                Log.w(TAG, "⚠️ No handler for Nostr subscription")
+                            }
                         }
+                        is RelayEventAdmissionFfi.InvalidSignature -> {
+                            Log.w(
+                                TAG,
+                                "Dropped forged Nostr event before dedup (strikes=${decision.strikeCount}, quarantined=${decision.quarantined})"
+                            )
+                            if (decision.quarantined) {
+                                quarantineRelaySocket(relayUrl, decision.cooldownMs.toLong())
+                            }
+                        }
+                        RelayEventAdmissionFfi.Duplicate,
+                        RelayEventAdmissionFfi.RejectFilterMismatch,
+                        RelayEventAdmissionFfi.RejectScopeMismatch -> Unit
                     }
-
                 }
 
                 is NostrResponse.EndOfStoredEvents -> {
-                    val subscriptionInfo = activeSubscriptions[response.subscriptionId]
-                    val eoseCallback = subscriptionInfo?.onEose
-                    if (eoseCallback != null) {
-                        scope.launch(Dispatchers.Main) {
-                            if (isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) {
-                                eoseCallback()
-                            }
+                    val subscriptionInfo = activeSubscriptions[response.subscriptionId] ?: return
+                    if (subscriptionInfo.onEose == null) return
+                    var shouldScheduleGrace = false
+                    val snapshot = synchronized(eoseLock) {
+                        val snap = eoseRegistry.recordEose(response.subscriptionId, relayUrl)
+                        if (snap != null && !snap.isComplete) {
+                            shouldScheduleGrace = eoseRegistry.consumeGraceSchedule(response.subscriptionId)
                         }
+                        snap
+                    } ?: return
+                    if (snapshot.isComplete) {
+                        completeEose(response.subscriptionId, subscriptionInfo)
+                    } else if (shouldScheduleGrace) {
+                        scheduleEoseGrace(response.subscriptionId)
                     }
                 }
 
                 is NostrResponse.Ok -> {
                     publishConfirmations.onAnswer(response.eventId, relayUrl, response.accepted)
+                    messageQueue.resolveFireAndForgetOk(response.eventId, relayUrl, response.accepted)
                     val wasGiftWrap = consumePendingGiftWrap(response.eventId)
                     if (!response.accepted) {
                         val level = if (wasGiftWrap) Log.WARN else Log.ERROR
@@ -2123,10 +2398,7 @@ class NostrRelayManager internal constructor(
                 }
 
                 is NostrResponse.Closed -> {
-                    val isTerminalRejection =
-                        response.message.startsWith("auth-required:", ignoreCase = true) ||
-                            response.message.startsWith("restricted:", ignoreCase = true)
-                    if (!isTerminalRejection) {
+                    if (!nostrClosedShouldKeepSubscription(response.message)) {
                         subscriptions.computeIfPresent(relayUrl) { _, set -> set - response.subscriptionId }
                     }
                     Log.w(TAG, "Relay closed subscription: ${response.message.ifBlank { "no reason" }}")
@@ -2144,6 +2416,24 @@ class NostrRelayManager internal constructor(
             Log.e(TAG, "Failed to parse relay message")
         }
     }
+
+    private fun quarantineRelaySocket(relayUrl: String, cooldownMs: Long) {
+        val liveToken = liveLocationRelayTokens[relayUrl]
+        reconnectJobs.remove(relayUrl)?.cancel()
+        val socket = connections.remove(relayUrl)
+        if (socket != null) {
+            socketRoutes.remove(socket)
+            socketConnectionIds.remove(socket)
+            socket.close(1008, "Quarantined: forged event signatures")
+        }
+        subscriptions.remove(relayUrl)
+        publishConfirmations.onRelayGone(relayUrl)
+        handleCurrentDisconnection(
+            relayUrl = relayUrl,
+            error = IllegalStateException("Relay quarantined for forged signatures (${cooldownMs}ms)"),
+            liveLocationToken = liveToken
+        )
+    }
     
     private fun handleDisconnection(
         relayUrl: String,
@@ -2153,7 +2443,16 @@ class NostrRelayManager internal constructor(
     ) {
         // Ignore callbacks from intentionally closed or replaced sockets. They must not remove a
         // newer socket or schedule a reconnect after a controlled disconnect/privacy revocation.
+        val connectionId = socketConnectionIds.remove(webSocket)
         if (!connections.remove(relayUrl, webSocket)) return
+        if (connectionId != null) {
+            messageQueue.requeueInFlightForConnection(
+                relayUrl = relayUrl,
+                connectionId = connectionId,
+                poolStillTracked = isRelayStillTracked(relayUrl),
+                locationAuthorized = isNetworkActionAllowed(liveLocationToken)
+            )
+        }
         publishConfirmations.onRelayGone(relayUrl)
         subscriptions.remove(relayUrl)
         handleCurrentDisconnection(relayUrl, error, liveLocationToken)
@@ -2175,6 +2474,12 @@ class NostrRelayManager internal constructor(
     ) {
         val nowWall = System.currentTimeMillis()
         val nowMono = monotonicClockMs()
+        val nowMonoU = nowMono.coerceAtLeast(0L).toULong()
+        admissionGate.onDisconnected(relayUrl, nowMonoU)
+        val completedEoseSubIds = synchronized(eoseLock) { eoseRegistry.dropRelay(relayUrl) }
+        completedEoseSubIds.forEach { subId ->
+            activeSubscriptions[subId]?.let { completeEose(subId, it) }
+        }
         // Only treat a connection as stable if it was ACTUALLY open right before this disconnect
         // AND stayed open for at least STABLE_CONNECTION_RESET_MS on a monotonic clock. A relay
         // that never opened (or closed quickly) must continue backing off instead of resetting.
@@ -2187,6 +2492,27 @@ class NostrRelayManager internal constructor(
         }
 
         updateRelayStatus(relayUrl, false, error)
+        if (relayUrl in DEFAULT_RELAYS &&
+            isTorRoutingActive() &&
+            desiredConnected.get() &&
+            networkAvailable.get() &&
+            !isDirectMessageRelayConnected &&
+            !admissionGate.isQuarantined(relayUrl, nowMonoU)
+        ) {
+            val eligibleStandingCount = synchronized(relaysList) {
+                relaysList.count { it.url in DEFAULT_RELAYS && !admissionGate.isQuarantined(it.url, nowMonoU) }
+            }
+            val waveDecision = torFailureWaveTracker.onStandingDmPoolFailed(
+                poolKey = relayUrl,
+                eligibleStandingCount = eligibleStandingCount.toUInt(),
+                torReady = isTorReady(),
+                torForeground = !isAppBackgrounded(),
+                nowMs = nowMonoU
+            )
+            if (waveDecision != TorWaveDecisionFfi.NONE) {
+                onTorWaveDecision(waveDecision)
+            }
+        }
         // If this disconnect removed the last healthy alternative for a background-throttled relay,
         // wake that relay immediately instead of leaving it sitting on a 15-minute backoff timer.
         wakeDegradedBackgroundRelays()
@@ -2212,16 +2538,18 @@ class NostrRelayManager internal constructor(
             val relay = relaysList.find { it.url == relayUrl } ?: return
             val previousAttempts = if (wasStable) 0 else relay.reconnectAttempts
             relay.reconnectAttempts = RelayReconnectPolicy.nextAttempt(previousAttempts)
-            var delayMs = RelayReconnectPolicy.backoffMs(relay.reconnectAttempts)
+            val quarantineCooldownMs = admissionGate
+                .remainingCooldownMs(relayUrl, nowMono.coerceAtLeast(0L).toULong())
             val isBackground = isAppBackgrounded()
-            var extendedBackgroundThrottle = false
-            if (isBackground &&
+            val extendedBackgroundThrottle = isBackground &&
                 relay.reconnectAttempts >= BACKGROUND_DEAD_RELAY_MIN_ATTEMPTS &&
                 hasHealthyAlternativeForRelayLocked(relayUrl)
-            ) {
-                delayMs = maxOf(delayMs, BACKGROUND_DEAD_RELAY_BACKOFF_MS)
-                extendedBackgroundThrottle = true
-            }
+            val delayMs = nostrEffectiveReconnectDelayMs(
+                attempt = relay.reconnectAttempts,
+                quarantineCooldownMs = quarantineCooldownMs,
+                isBackground = isBackground,
+                hasHealthyAlternative = extendedBackgroundThrottle
+            ).toLong()
             relay.nextReconnectTime = nowWall + delayMs
             backoffInterval = delayMs
 
@@ -2381,7 +2709,7 @@ class NostrRelayManager internal constructor(
             if (!activeSubscriptions.containsKey(subscriptionInfo.id)) return@forEach
             try {
                 val request = NostrRequest.Subscribe(subscriptionInfo.id, listOf(subscriptionInfo.filter))
-                val message = gson.toJson(request, NostrRequest::class.java)
+                val message = NostrRequest.toJson(request)
 
                 var success = false
                 runNetworkAction(subscriptionInfo.liveLocationToken) {
@@ -2395,6 +2723,12 @@ class NostrRelayManager internal constructor(
                         subscriptions.compute(relayUrl) { _, current ->
                             (current ?: emptySet()) + subscriptionInfo.id
                         }
+                        if (subscriptionInfo.onEose != null) {
+                            synchronized(eoseLock) {
+                                eoseRegistry.markSubscribed(subscriptionInfo.id, relayUrl)
+                                eoseRegistry.markReqWriteSucceeded(subscriptionInfo.id)
+                            }
+                        }
                         if (!activeSubscriptions.containsKey(subscriptionInfo.id)) {
                             var removed = false
                             subscriptions.computeIfPresent(relayUrl) { _, current ->
@@ -2407,9 +2741,8 @@ class NostrRelayManager internal constructor(
                             }
                             if (removed) {
                                 runCatching {
-                                    val closeMessage = gson.toJson(
-                                        NostrRequest.Close(subscriptionInfo.id),
-                                        NostrRequest::class.java
+                                    val closeMessage = NostrRequest.toJson(
+                                        NostrRequest.Close(subscriptionInfo.id)
                                     )
                                     webSocket.send(closeMessage)
                                 }
@@ -2421,6 +2754,14 @@ class NostrRelayManager internal constructor(
                     connections[relayUrl] === webSocket &&
                     activeSubscriptions.containsKey(subscriptionInfo.id)
                 ) {
+                    if (subscriptionInfo.onEose != null) {
+                        val snapshot = synchronized(eoseLock) {
+                            eoseRegistry.markSendFailed(subscriptionInfo.id, relayUrl)
+                        }
+                        if (snapshot != null && snapshot.isComplete && snapshot.receivedEose) {
+                            completeEose(subscriptionInfo.id, subscriptionInfo)
+                        }
+                    }
                     Log.w(TAG, "Failed to restore subscription: WebSocket send failed")
                 }
             } catch (e: Exception) {
@@ -2445,33 +2786,56 @@ class NostrRelayManager internal constructor(
             ) {
                 connections.remove(relayUrl, webSocket)
                 socketRoutes.remove(webSocket)
+                socketConnectionIds.remove(webSocket)
                 webSocket.close(1000, "Stale connection")
                 return
             }
             reconnectJobs.remove(relayUrl)?.cancel()
+            admissionGate.onConnected(relayUrl, monotonicClockMs().coerceAtLeast(0L).toULong())
+            if (relayUrl in DEFAULT_RELAYS) {
+                torFailureWaveTracker.onDmPoolConnected()
+            }
             updateRelayStatus(relayUrl, true)
             
             // Restore all active subscriptions for this relay
             restoreSubscriptionsForRelay(relayUrl, webSocket)
             
             // Process only events still pending for this relay, outside the queue lock.
+            val connectionId = socketConnectionIds[webSocket]
             val queuedForRelay = messageQueue.pendingForRelay(relayUrl)
             queuedForRelay.forEach { delivery ->
-                if (!isNetworkActionAllowed(delivery.liveLocationToken) ||
+                if ((delivery.requiresLocationAuthorization && delivery.liveLocationToken == null) ||
+                    !isNetworkActionAllowed(delivery.liveLocationToken) ||
                     delivery.deliveryGuard?.invoke() == false
                 ) {
                     messageQueue.remove(delivery.queueId)
                     return@forEach
                 }
+                val encodedMessage = NostrRequest.toJson(NostrRequest.Event(delivery.event))
                 if (sendToRelay(
                         delivery.event,
                         webSocket,
                         relayUrl,
                         delivery.liveLocationToken,
-                        delivery.deliveryGuard
+                        delivery.deliveryGuard,
+                        preEncodedMessage = encodedMessage
                     )
                 ) {
                     messageQueue.markDelivered(delivery.queueId, relayUrl)
+                    if (connectionId != null) {
+                        messageQueue.recordInFlightWrite(
+                            event = delivery.event,
+                            encodedMessage = encodedMessage,
+                            relayUrl = relayUrl,
+                            connectionId = connectionId,
+                            liveLocationToken = delivery.liveLocationToken,
+                            owner = delivery.owner,
+                            deliveryGuard = delivery.deliveryGuard,
+                            enqueuedAtMonoMs = delivery.enqueuedAtMonoMs,
+                            expiresAtMonoMs = delivery.expiresAtMonoMs,
+                            retryCount = delivery.retryCount
+                        )
+                    }
                     onEphemeralRelayDelivered(relayUrl)
                 } else if (delivery.deliveryGuard?.invoke() == false) {
                     messageQueue.remove(delivery.queueId)

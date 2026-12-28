@@ -592,15 +592,23 @@ class NostrRelayBackgroundRecoveryRobolectricTest {
         )
         dispatcher.scheduler.runCurrent()
 
-        // 2. Verify observeOnly = true prevents a malicious relay from poisoning NostrEventDeduplicator
-        //    with a forged event reusing a genuine event's ID.
+        // 2. Verify inbound admission verifies Schnorr signatures BEFORE deduplication:
+        //    a forged event reusing a genuine event's ID is dropped and never blocks the genuine event.
+        val sender = NostrIdentity.generate()
+        val genuineEvent = NostrEvent(
+            pubkey = sender.publicKeyHex,
+            createdAt = 1_700_000_000,
+            kind = 20_000,
+            tags = listOf(listOf("r", "u4pruy")),
+            content = "genuine"
+        ).sign(sender.privateKeyHex)
         val forgedFrame =
-            """["EVENT","$firstSubId",{"id":"dup-id-1","pubkey":"${"aa".repeat(32)}","created_at":1700000000,"kind":20000,"tags":[["r","u4pruy"]],"content":"forged","sig":"${"00".repeat(64)}"}]"""
+            """["EVENT","$firstSubId",{"id":"${genuineEvent.id}","pubkey":"${genuineEvent.pubkey}","created_at":${genuineEvent.createdAt},"kind":20000,"tags":[["r","u4pruy"]],"content":"forged","sig":"${"00".repeat(64)}"}]"""
         val genuineFrame =
-            """["EVENT","$firstSubId",{"id":"dup-id-1","pubkey":"${"bb".repeat(32)}","created_at":1700000000,"kind":20000,"tags":[["r","u4pruy"]],"content":"genuine","sig":"${"11".repeat(64)}"}]"""
+            """["EVENT","$firstSubId",{"id":"${genuineEvent.id}","pubkey":"${genuineEvent.pubkey}","created_at":${genuineEvent.createdAt},"kind":20000,"tags":[["r","u4pruy"]],"content":"genuine","sig":"${genuineEvent.sig}"}]"""
         sharedListener.onMessage(sharedWs, forgedFrame)
         sharedListener.onMessage(sharedWs, genuineFrame)
-        assertEquals(listOf("forged", "genuine"), receivedEvents.map { it.content })
+        assertEquals(listOf("genuine"), receivedEvents.map { it.content })
 
         // 3. Directory refresh drops droppedRelay and introduces replacementRelay.
         //    Closing the previous rendezvous subscription BEFORE replacing the lease ensures
@@ -833,6 +841,285 @@ class NostrRelayBackgroundRecoveryRobolectricTest {
 
         manager.clearAllOnPanic(reconnect = false)
         assertEquals(0, NostrRelayManager.pendingGiftWrapCount())
+    }
+
+    @Test
+    fun `forged events never poison dedup and eight strikes quarantine the offending relay`() {
+        val manager = newManager()
+        manager.connect()
+        dispatcher.scheduler.runCurrent()
+
+        val targetRelay = NostrRelayManager.defaultRelays()[0]
+        val (ws, listener) = openRelay(targetRelay)
+
+        val delivered = mutableListOf<NostrEvent>()
+        val subId = "sub-quarantine-test"
+        manager.subscribe(
+            filter = NostrFilter(kinds = listOf(NostrKind.EPHEMERAL_EVENT)),
+            id = subId,
+            handler = { delivered += it },
+            targetRelayUrls = listOf(targetRelay)
+        )
+        dispatcher.scheduler.runCurrent()
+
+        val sender = NostrIdentity.generate()
+        val genuine = NostrEvent(
+            pubkey = sender.publicKeyHex,
+            createdAt = 1_700_000_123,
+            kind = NostrKind.EPHEMERAL_EVENT,
+            tags = listOf(listOf("g", "u4pru")),
+            content = "authentic-message"
+        ).sign(sender.privateKeyHex)
+
+        // Forged copy carrying the genuine event ID must be dropped BEFORE dedup.
+        val forgedSameId =
+            """["EVENT","$subId",{"id":"${genuine.id}","pubkey":"${genuine.pubkey}","created_at":${genuine.createdAt},"kind":${genuine.kind},"tags":[["g","u4pru"]],"content":"forged","sig":"${"00".repeat(64)}"}]"""
+        val genuineFrame =
+            """["EVENT","$subId",{"id":"${genuine.id}","pubkey":"${genuine.pubkey}","created_at":${genuine.createdAt},"kind":${genuine.kind},"tags":[["g","u4pru"]],"content":"authentic-message","sig":"${genuine.sig}"}]"""
+
+        listener.onMessage(ws, forgedSameId)
+        dispatcher.scheduler.runCurrent()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(delivered.isEmpty())
+
+        // Genuine event with the same ID must still be admitted once, then deduplicated on replay.
+        listener.onMessage(ws, genuineFrame)
+        listener.onMessage(ws, genuineFrame)
+        dispatcher.scheduler.runCurrent()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(listOf("authentic-message"), delivered.map { it.content })
+        assertFalse(manager.isRelayQuarantined(targetRelay))
+
+        // Seven more forged events (total 8 within 60s window) must quarantine & close the relay.
+        repeat(7) { idx ->
+            val bad =
+                """["EVENT","$subId",{"id":"${(idx + 10).toString(16).padStart(64, 'a')}","pubkey":"${sender.publicKeyHex}","created_at":${1_700_000_200 + idx},"kind":${NostrKind.EPHEMERAL_EVENT},"tags":[],"content":"bad-$idx","sig":"${"00".repeat(64)}"}]"""
+            listener.onMessage(ws, bad)
+        }
+        dispatcher.scheduler.runCurrent()
+
+        assertTrue("8th forged signature strike must quarantine relay", manager.isRelayQuarantined(targetRelay))
+        assertTrue("Quarantined relay socket must be closed immediately", ws.closed)
+
+        // Returning to the foreground cancels the pending reconnect and is refused at once.
+        fun sockets() = factory.openedWithListeners.count { it.first.url == targetRelay }
+        val before = sockets()
+        isBackground.value = false
+        dispatcher.scheduler.runCurrent()
+        assertEquals(before, sockets())
+        var waitedMs = 0L
+        while (manager.isRelayQuarantined(targetRelay) && waitedMs < 2 * 60 * 60 * 1000L) {
+            advance(60_000L)
+            waitedMs += 60_000L
+        }
+        advance(60_000L)
+        assertEquals("The relay is tried again after its quarantine", before + 1, sockets())
+    }
+
+    @Test
+    fun `validly signed events dated beyond the int range never quarantine the relay`() {
+        val manager = newManager()
+        manager.connect()
+        dispatcher.scheduler.runCurrent()
+        val targetRelay = NostrRelayManager.defaultRelays()[0]
+        val (ws, listener) = openRelay(targetRelay)
+        val delivered = mutableListOf<NostrEvent>()
+        manager.subscribe(
+            filter = NostrFilter(kinds = listOf(NostrKind.EPHEMERAL_EVENT)),
+            id = "sub-far-future",
+            handler = { delivered += it },
+            targetRelayUrls = listOf(targetRelay)
+        )
+        dispatcher.scheduler.runCurrent()
+
+        val sender = NostrIdentity.generate()
+        repeat(9) { idx ->
+            val event = com.bitchat.core.nostrSignEvent(
+                com.bitchat.core.NostrEvent(
+                    id = "",
+                    pubkey = sender.publicKeyHex,
+                    createdAt = (1L shl 32) + 1_700_000_000L + idx,
+                    kind = NostrKind.EPHEMERAL_EVENT.toUInt(),
+                    tags = emptyList(),
+                    content = "synthetic",
+                    sig = null
+                ),
+                sender.privateKeyHex
+            )
+            listener.onMessage(ws, """["EVENT","sub-far-future",${com.bitchat.core.nostrEventToJson(event)}]""")
+        }
+        dispatcher.scheduler.runCurrent()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(delivered.isEmpty())
+        assertFalse(manager.isRelayQuarantined(targetRelay))
+        assertFalse(ws.closed)
+    }
+
+    @Test
+    fun `standing DM relay failure waves trigger circuit rotation and stalled Tor restart via TorFailureWaveTracker`() {
+        isBackground.value = false
+        val decisions = mutableListOf<com.bitchat.core.TorWaveDecisionFfi>()
+        val manager = NostrRelayManager(
+            webSocketFactory = { factory },
+            scope = scope,
+            monotonicClockMs = { fakeMonoMs.get() },
+            awaitTorRoute = { true },
+            backgroundStateFlow = isBackground,
+            isTorRoutingActive = { true },
+            isTorReady = { true },
+            onTorWaveDecision = { decisions += it }
+        )
+        manager.connect()
+        dispatcher.scheduler.runCurrent()
+
+        val defaults = NostrRelayManager.defaultRelays()
+        // Wave 1: every standing default DM relay fails once -> ROTATE_CIRCUIT.
+        defaults.forEach { url ->
+            val (ws, listener) = factory.openedWithListeners.last { it.first.url == url }
+            listener.onFailure(ws, IOException("tor circuit failure wave 1"), null)
+        }
+        assertEquals(listOf(com.bitchat.core.TorWaveDecisionFfi.ROTATE_CIRCUIT), decisions)
+
+        // Advance past initial backoff so wave 2 sockets open, then fail all standing relays again.
+        advance(RelayReconnectPolicy.backoffMs(1) + 1L)
+        defaults.forEach { url ->
+            val (ws, listener) = factory.openedWithListeners.last { it.first.url == url }
+            listener.onFailure(ws, IOException("tor circuit failure wave 2"), null)
+        }
+        assertEquals(
+            listOf(
+                com.bitchat.core.TorWaveDecisionFfi.ROTATE_CIRCUIT,
+                com.bitchat.core.TorWaveDecisionFfi.ROTATE_CIRCUIT_AND_RESTART_TOR
+            ),
+            decisions
+        )
+
+        // Opening one standing DM relay resets wave state.
+        advance(RelayReconnectPolicy.backoffMs(2) + 1L)
+        openRelay(defaults.first())
+        assertTrue(manager.isDirectMessageRelayConnected)
+    }
+
+    @Test
+    fun `RelayEoseRegistry waits for grace window across multi-relay subscriptions and fires once`() {
+        val manager = NostrRelayManager(
+            webSocketFactory = { factory },
+            scope = scope,
+            monotonicClockMs = { fakeMonoMs.get() },
+            awaitTorRoute = { true },
+            backgroundStateFlow = isBackground,
+            eoseGraceMs = 2_000L
+        )
+        manager.connect()
+        dispatcher.scheduler.runCurrent()
+
+        val relayA = NostrRelayManager.defaultRelays()[0]
+        val relayB = NostrRelayManager.defaultRelays()[1]
+        val (wsA, listenerA) = openRelay(relayA)
+        val (wsB, listenerB) = openRelay(relayB)
+
+        var eoseCount = 0
+        manager.subscribe(
+            filter = NostrFilter(kinds = listOf(NostrKind.TEXT_NOTE)),
+            id = "sub-eose-multi",
+            handler = {},
+            targetRelayUrls = listOf(relayA, relayB),
+            onEose = { eoseCount += 1 }
+        )
+        dispatcher.scheduler.runCurrent()
+
+        // First relay sends EOSE -> grace timer starts, callback does NOT fire prematurely.
+        listenerA.onMessage(wsA, """["EOSE","sub-eose-multi"]""")
+        dispatcher.scheduler.runCurrent()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(0, eoseCount)
+
+        // Second relay sends EOSE before grace expires -> completes immediately, exactly once.
+        listenerB.onMessage(wsB, """["EOSE","sub-eose-multi"]""")
+        dispatcher.scheduler.runCurrent()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(1, eoseCount)
+
+        // Advancing past grace window must NOT double-fire onEose.
+        advance(2_500L)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(1, eoseCount)
+    }
+
+    @Test
+    fun `in-flight fire-and-forget writes rescue on socket failure and stop after NIP-01 OK`() {
+        val manager = newManager()
+        manager.connect()
+        dispatcher.scheduler.runCurrent()
+
+        val targetRelay = NostrRelayManager.defaultRelays()[0]
+        val (ws1, listener1) = openRelay(targetRelay)
+        val identity = NostrIdentity.fromPrivateKey("55".repeat(32))
+        val unacked = NostrEvent(
+            pubkey = identity.publicKeyHex,
+            createdAt = 1_700_000_000,
+            kind = NostrKind.TEXT_NOTE,
+            tags = emptyList(),
+            content = "needs-rescue"
+        ).sign(identity.privateKeyHex)
+        val acked = NostrEvent(
+            pubkey = identity.publicKeyHex,
+            createdAt = 1_700_000_001,
+            kind = NostrKind.TEXT_NOTE,
+            tags = emptyList(),
+            content = "already-acked"
+        ).sign(identity.privateKeyHex)
+
+        manager.sendEvent(unacked, relayUrls = listOf(targetRelay))
+        manager.sendEvent(acked, relayUrls = listOf(targetRelay))
+        dispatcher.scheduler.runCurrent()
+        assertEquals(2, ws1.sentTexts.size)
+
+        // Relay confirms `acked`, then socket dies before `unacked` gets OK.
+        listener1.onMessage(ws1, """["OK","${acked.id}",true,""]""")
+        listener1.onFailure(ws1, IOException("mid-flight Tor drop"), null)
+        advance(RelayReconnectPolicy.backoffMs(1) + 1L)
+
+        val (ws2, _) = openRelay(targetRelay)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1, ws2.sentTexts.size)
+        assertTrue(ws2.sentTexts.single().contains(unacked.id))
+        assertFalse(ws2.sentTexts.any { it.contains(acked.id) })
+    }
+
+    @Test
+    fun `connectToRelay routes DM and geo relays through separate isolation keys and filters onion when Tor is off`() {
+        val requestedKeys = mutableListOf<Pair<String, String>>()
+        val geoRelay = "wss://geo-isolated.example"
+        val onionRelay = "wss://hidden-relay.onion"
+        val manager = NostrRelayManager(
+            webSocketFactory = { factory },
+            scope = scope,
+            monotonicClockMs = { fakeMonoMs.get() },
+            awaitTorRoute = { true },
+            backgroundStateFlow = isBackground,
+            closestRelaysForGeohash = { _, _ -> listOf(geoRelay) },
+            isolatedWebSocketFactory = { isolationKey ->
+                WebSocket.Factory { request, listener ->
+                    requestedKeys += isolationKey to request.url.toString()
+                    factory.newWebSocket(request, listener)
+                }
+            },
+            isTorRoutingActive = { false }
+        )
+        manager.connect()
+        dispatcher.scheduler.runCurrent()
+        manager.ensureGeohashRelaysConnected("u4pruy", nRelays = 1, includeDefaults = false)
+        manager.connectToRelays(listOf(onionRelay))
+        dispatcher.scheduler.runCurrent()
+
+        val dmEntries = requestedKeys.filter { it.first == "nostr-dm" }
+        val geoEntries = requestedKeys.filter { it.first == "nostr-geo:u4pruy" }
+        assertEquals(NostrRelayManager.defaultRelays().size, dmEntries.size)
+        assertEquals(1, geoEntries.size)
+        assertTrue(geoEntries.single().second.contains("geo-isolated.example"))
+        assertFalse("onion relay must be filtered when Tor routing is inactive", requestedKeys.any { it.second.contains("hidden-relay.onion") })
     }
 
     private fun newManager(

@@ -3,6 +3,9 @@ package com.bitchat.android.nostr
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.bitchat.android.services.AndroidConversationStorageCipher
+import com.bitchat.core.nostrNip44ConversationKey
+import com.bitchat.core.nostrNip44Decrypt
+import com.bitchat.core.nostrNip44EncryptWithNonce
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,7 +30,7 @@ class NostrNip17InteropInstrumentedTest {
         val sec1Hex = "0000000000000000000000000000000000000000000000000000000000000001"
         val sec2Hex = "0000000000000000000000000000000000000000000000000000000000000002"
         val pub2Hex = NostrCrypto.derivePublicKey(sec2Hex)
-        val convKey = Nip44v2.conversationKey(sec1Hex, pub2Hex)
+        val convKey = nostrNip44ConversationKey(sec1Hex.hexToByteArray(), pub2Hex.hexToByteArray())
         assertEquals(
             "c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d",
             convKey.toHexString()
@@ -37,8 +40,8 @@ class NostrNip17InteropInstrumentedTest {
             "0000000000000000000000000000000000000000000000000000000000000001".hexToByteArray()
         val expected =
             "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABee0G5VSK0/9YypIObAtDKfYEAjD35uVkHyB0F4DwrcNaCXlCWZKaArsGrY6M9wnuTMxWfp1RTN9Xga8no+kF5Vsb"
-        assertEquals(expected, Nip44v2.encrypt("a", convKey, nonce))
-        assertEquals("a", Nip44v2.decrypt(expected, convKey))
+        assertEquals(expected, nostrNip44EncryptWithNonce("a", convKey, nonce))
+        assertEquals("a", nostrNip44Decrypt(expected, convKey))
 
         val alice = NostrIdentity.generate()
         val bob = NostrIdentity.generate()

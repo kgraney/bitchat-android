@@ -1,10 +1,13 @@
 package com.bitchat.android.nostr
 
-import com.bitchat.android.util.AppConstants
+import com.bitchat.core.nostrDmGiftWrapSinceMillis
+import com.bitchat.core.nostrIsAcceptableGiftWrapTimestamp
+import com.bitchat.core.nostrIsPlausibleRumorTimestamp
 import com.google.gson.JsonElement
 
 /**
- * Client-side timestamp windows for inbound Nostr DMs.
+ * Client-side timestamp windows for inbound Nostr DMs, backed by shared Rust `bitchat-core`
+ * (formally verified with Kani).
  *
  * A relay that ignores the subscription `since` filter — or replays archived
  * events — must not inject stale or future-dated DMs. Preserve Android's
@@ -16,7 +19,7 @@ object NostrTimestampPolicy {
 
     /** Millisecond cutoff consumed by NostrFilter.giftWrapsFor. */
     fun giftWrapSinceMillis(nowMillis: Long = System.currentTimeMillis()): Long =
-        nowMillis - AppConstants.Nostr.DM_GIFT_WRAP_MAX_AGE_SECONDS * 1000L
+        nostrDmGiftWrapSinceMillis(nowMillis)
 
     /**
      * Gson `asInt` truncates and wraps. A rumor timestamp is only usable when
@@ -39,12 +42,7 @@ object NostrTimestampPolicy {
     fun isPlausibleRumorTimestamp(
         tsSeconds: Int,
         nowSeconds: Long = System.currentTimeMillis() / 1000L
-    ): Boolean {
-        val age = nowSeconds - tsSeconds.toLong()
-        val skew = AppConstants.Nostr.DM_MAX_CLOCK_SKEW_SECONDS
-        val lookback = AppConstants.Nostr.DM_SUBSCRIBE_LOOKBACK_SECONDS
-        return age >= -skew && age <= lookback + skew
-    }
+    ): Boolean = nostrIsPlausibleRumorTimestamp(tsSeconds.toLong(), nowSeconds)
 
     /**
      * Accept an outer gift-wrap `created_at` that is not in the far future and
@@ -54,13 +52,5 @@ object NostrTimestampPolicy {
     fun isAcceptableGiftWrapTimestamp(
         createdAtSeconds: Int,
         nowSeconds: Long = System.currentTimeMillis() / 1000L
-    ): Boolean {
-        val age = nowSeconds - createdAtSeconds.toLong()
-        val skew = AppConstants.Nostr.DM_MAX_CLOCK_SKEW_SECONDS
-        // iOS sets the wrapper up to one skew into the future. Allow a second
-        // skew so a receiver whose clock is behind still accepts that wrap.
-        val future = skew * 2
-        val maxAge = AppConstants.Nostr.DM_GIFT_WRAP_MAX_AGE_SECONDS
-        return age >= -future && age <= maxAge
-    }
+    ): Boolean = nostrIsAcceptableGiftWrapTimestamp(createdAtSeconds.toLong(), nowSeconds)
 }

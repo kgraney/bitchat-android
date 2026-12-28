@@ -45,6 +45,7 @@ class BridgePacketRoutingTest {
 
         val processor = PacketProcessor(myPeerID = myPeerId, dispatcher = Dispatchers.Unconfined)
         processor.delegate = object : PacketProcessorDelegate {
+            override fun validateSyncResponse(routed: RoutedPacket) = true
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean = true
             override fun updatePeerLastSeen(peerID: String) {
                 lastSeenCalls.incrementAndGet()
@@ -165,6 +166,7 @@ class BridgePacketRoutingTest {
 
         val processor = PacketProcessor(myPeerID = myPeerId, dispatcher = Dispatchers.Unconfined)
         processor.delegate = object : PacketProcessorDelegate {
+            override fun validateSyncResponse(routed: RoutedPacket) = true
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean = true
             override fun updatePeerLastSeen(peerID: String) {
                 lastSeenCalls.incrementAndGet()
@@ -257,6 +259,7 @@ class BridgePacketRoutingTest {
 
         val processor = PacketProcessor(myPeerID = myPeerId, dispatcher = Dispatchers.Unconfined)
         processor.delegate = object : PacketProcessorDelegate {
+            override fun validateSyncResponse(routed: RoutedPacket) = true
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean = true
             override fun updatePeerLastSeen(peerID: String) {
                 lastSeenCalls.incrementAndGet()

@@ -2,12 +2,17 @@ package com.bitchat.android.mesh
 
 import android.content.Context
 import com.bitchat.android.identity.SecureIdentityStateManager
-import com.bitchat.android.util.toHexString
 import com.bitchat.android.model.AuthenticatedPeerState
+import com.bitchat.android.model.PeerCapabilities
 import com.bitchat.android.noise.AuthenticatedNoiseSession
-import com.bitchat.android.noise.NoisePeerIdentity
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
+import com.bitchat.core.AuthenticatedPeerStatePacket as CoreAuthenticatedPeerStatePacket
+import com.bitchat.core.PeerStateCommitOutcome
+import com.bitchat.core.PeerStateCoordinatorState as CorePeerStateCoordinatorState
+import com.bitchat.core.PeerStateCoordinatorStatus
+import com.bitchat.core.PeerStateInstallOutcome
+import com.bitchat.core.PeerStateReceivePreflight
+import com.bitchat.core.protocolValidateAuthenticatedPeerSession
+import com.bitchat.core.publicKeyFingerprintHex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -46,7 +51,13 @@ sealed interface AuthenticatedPeerStateStatus {
     data class Proven(val state: AuthenticatedPeerState) : AuthenticatedPeerStateStatus
 }
 
-/** Fresh, generation-scoped authenticated peer-state exchange for Noise payload 0x21. */
+/**
+ * Fresh, generation-scoped authenticated peer-state exchange for Noise payload 0x21.
+ *
+ * Session-binding validation, generation sequencing, idempotence/conflict rules, and status
+ * transitions delegate to `bitchat-core`; Android owns the Noise lease, durable persistence,
+ * and coroutine proof watchdog timer.
+ */
 class AuthenticatedPeerStateCoordinator(
     private val scope: CoroutineScope,
     private val authenticatedSessionProvider: (String) -> AuthenticatedNoiseSession?,
@@ -62,25 +73,20 @@ class AuthenticatedPeerStateCoordinator(
     private val onResolution: (String) -> Unit,
     private val proofTimeoutMs: Long = 5_000L
 ) {
-    private data class SessionState(
-        val authenticatedSession: AuthenticatedNoiseSession,
-        val fingerprint: String,
-        var status: AuthenticatedPeerStateStatus,
-        var echoSent: Boolean,
-        var timeoutJob: Job? = null
-    )
-
     private val lock = Any()
-    private val sessions = ConcurrentHashMap<String, SessionState>()
+    private val core = CorePeerStateCoordinatorState()
+    private val timeoutJobs = HashMap<String, Pair<ULong, Job>>()
 
     fun onSessionAuthenticated(
         peerID: String,
         authenticatedRemoteStatic: ByteArray,
         authenticatedSessionToken: ByteArray
     ) {
-        if (!NoisePeerIdentity.matchesClaimedPeerID(peerID, authenticatedRemoteStatic)) return
-        if (authenticatedSessionToken.size != 32 ||
-            authenticatedSessionToken.all { it == 0.toByte() }
+        if (protocolValidateAuthenticatedPeerSession(
+                peerID,
+                authenticatedRemoteStatic,
+                authenticatedSessionToken
+            ) == null
         ) return
         val authenticatedSession = AuthenticatedNoiseSession(
             authenticatedRemoteStatic.copyOf(),
@@ -93,31 +99,29 @@ class AuthenticatedPeerStateCoordinator(
     private fun ensureSession(
         peerID: String,
         authenticatedSession: AuthenticatedNoiseSession
-    ): SessionState? {
-        val authenticatedRemoteStatic = authenticatedSession.remoteStaticKey
-        if (!NoisePeerIdentity.matchesClaimedPeerID(peerID, authenticatedRemoteStatic)) return null
-        if (authenticatedSession.sessionToken.size != 32 ||
-            authenticatedSession.sessionToken.all { it == 0.toByte() }
-        ) return null
+    ) {
+        val remoteStatic = authenticatedSession.remoteStaticKey
+        val sessionToken = authenticatedSession.sessionToken
+        if (protocolValidateAuthenticatedPeerSession(peerID, remoteStatic, sessionToken) == null) {
+            return
+        }
         // Ignore a delayed callback or policy snapshot if a later generation is already active.
-        if (authenticatedSessionProvider(peerID) != authenticatedSession) return null
-        val session = SessionState(
-            authenticatedSession = authenticatedSession,
-            fingerprint = fingerprint(authenticatedRemoteStatic),
-            status = AuthenticatedPeerStateStatus.Awaiting,
-            echoSent = false
-        )
-        val installed = withAuthenticatedSession(peerID, authenticatedSession) {
+        if (authenticatedSessionProvider(peerID) != authenticatedSession) return
+
+        var installedGeneration: ULong? = null
+        withAuthenticatedSession(peerID, authenticatedSession) {
             synchronized(lock) {
-                val existing = sessions[peerID]
-                if (existing?.authenticatedSession == authenticatedSession) {
-                    return@synchronized false
+                when (val outcome = core.installOrGetSession(peerID, remoteStatic, sessionToken)) {
+                    is PeerStateInstallOutcome.Installed -> {
+                        timeoutJobs.remove(peerID)?.second?.cancel()
+                        installedGeneration = outcome.generationSeq
+                        true
+                    }
+                    else -> false
                 }
-                sessions.put(peerID, session)?.timeoutJob?.cancel()
-                true
             }
         }
-        if (!installed) return synchronized(lock) { sessions[peerID] }
+        val generationSeq = installedGeneration ?: return
 
         // Emit for every authenticated generation/rekey. Failure does not relax the watchdog.
         runCatching { sendState(peerID, localStateProvider(), authenticatedSession) }
@@ -125,24 +129,17 @@ class AuthenticatedPeerStateCoordinator(
         val timeout = scope.launch {
             delay(proofTimeoutMs)
             val resolved = synchronized(lock) {
-                val current = sessions[peerID]
-                if (current !== session || current.status !is AuthenticatedPeerStateStatus.Awaiting) {
-                    false
-                } else {
-                    current.status = AuthenticatedPeerStateStatus.TimedOut
-                    true
-                }
+                core.markTimedOut(peerID, generationSeq)
             }
             if (resolved) onResolution(peerID)
         }
         synchronized(lock) {
-            if (sessions[peerID] === session && session.status is AuthenticatedPeerStateStatus.Awaiting) {
-                session.timeoutJob = timeout
+            if (core.isGenerationAwaiting(peerID, generationSeq)) {
+                timeoutJobs[peerID] = generationSeq to timeout
             } else {
                 timeout.cancel()
             }
         }
-        return session
     }
 
     /** Accept the first valid proof for this generation; repeated equal proofs are idempotent. */
@@ -152,49 +149,51 @@ class AuthenticatedPeerStateCoordinator(
         decryptedSession: AuthenticatedNoiseSession
     ): Boolean {
         val remoteStatic = decryptedSession.remoteStaticKey
-        if (!NoisePeerIdentity.matchesClaimedPeerID(peerID, remoteStatic)) return false
-        if (decryptedSession.sessionToken.size != 32 ||
-            decryptedSession.sessionToken.all { it == 0.toByte() }
-        ) return false
-        val currentFingerprint = fingerprint(remoteStatic)
+        val sessionToken = decryptedSession.sessionToken
+        if (protocolValidateAuthenticatedPeerSession(peerID, remoteStatic, sessionToken) == null) {
+            return false
+        }
+        val coreState = CoreAuthenticatedPeerStatePacket(
+            capabilitiesRaw = state.capabilities.rawValue.toULong(),
+            signingPublicKey = state.signingPublicKey
+        )
 
         var shouldEcho = false
-        var echoSession: AuthenticatedNoiseSession? = null
         val accepted = withAuthenticatedSession(peerID, decryptedSession) {
             synchronized(lock) {
-                val current = sessions[peerID] ?: return@synchronized false
-                if (current.fingerprint != currentFingerprint ||
-                    current.authenticatedSession != decryptedSession
-                ) return@synchronized false
-                val proven = current.status as? AuthenticatedPeerStateStatus.Proven
-                if (proven != null) return@synchronized proven.state == state
-                try {
-                    // Persist before publishing the replacement Ed key in memory, so a restart
-                    // cannot reopen copied-static first-announce poisoning. The Noise manager
-                    // lease prevents this generation from being replaced during the transition.
-                    if (!store.persist(currentFingerprint, state) {
-                            // Publish while the persistence epoch lock is still held. A panic wipe
-                            // can therefore happen before both operations or after both, never between.
-                            applyAuthenticatedState(peerID, remoteStatic, state)
+                when (val preflight = core.preflightReceive(peerID, remoteStatic, sessionToken, coreState)) {
+                    PeerStateReceivePreflight.Reject -> false
+                    PeerStateReceivePreflight.AlreadyProvenIdempotent -> true
+                    is PeerStateReceivePreflight.NeedsPersist -> {
+                        try {
+                            // Persist before publishing the replacement Ed key in memory, so a restart
+                            // cannot reopen copied-static first-announce poisoning. The Noise manager
+                            // lease prevents this generation from being replaced during the transition.
+                            if (!store.persist(preflight.fingerprint, state) {
+                                    // Publish while the persistence epoch lock is still held. A panic wipe
+                                    // can therefore happen before both operations or after both, never between.
+                                    applyAuthenticatedState(peerID, remoteStatic, state)
+                                }
+                            ) return@synchronized false
+
+                            when (val committed = core.commitReceived(peerID, preflight.generationSeq, coreState)) {
+                                PeerStateCommitOutcome.Rejected -> false
+                                is PeerStateCommitOutcome.Committed -> {
+                                    timeoutJobs.remove(peerID)?.second?.cancel()
+                                    shouldEcho = committed.shouldEcho
+                                    true
+                                }
+                            }
+                        } catch (_: Exception) {
+                            false
                         }
-                    ) return@synchronized false
-                    current.timeoutJob?.cancel()
-                    current.status = AuthenticatedPeerStateStatus.Proven(state)
-                    if (!current.echoSent) {
-                        current.echoSent = true
-                        shouldEcho = true
-                        echoSession = current.authenticatedSession
                     }
-                    true
-                } catch (_: Exception) {
-                    false
                 }
             }
         }
         if (!accepted) return false
         if (shouldEcho) {
-            val exactSession = echoSession ?: return false
-            runCatching { sendState(peerID, localStateProvider(), exactSession) }
+            runCatching { sendState(peerID, localStateProvider(), decryptedSession) }
         }
         onResolution(peerID)
         return true
@@ -205,32 +204,39 @@ class AuthenticatedPeerStateCoordinator(
         authenticatedSession: AuthenticatedNoiseSession
     ): AuthenticatedPeerStateStatus {
         ensureSession(peerID, authenticatedSession)
-        val currentFingerprint = fingerprint(authenticatedSession.remoteStaticKey)
         return synchronized(lock) {
-            sessions[peerID]?.takeIf {
-                it.fingerprint == currentFingerprint &&
-                    it.authenticatedSession == authenticatedSession
-            }?.status
-                ?: AuthenticatedPeerStateStatus.Missing
+            when (val status = core.status(
+                peerID,
+                authenticatedSession.remoteStaticKey,
+                authenticatedSession.sessionToken
+            )) {
+                PeerStateCoordinatorStatus.Missing -> AuthenticatedPeerStateStatus.Missing
+                PeerStateCoordinatorStatus.Awaiting -> AuthenticatedPeerStateStatus.Awaiting
+                PeerStateCoordinatorStatus.TimedOut -> AuthenticatedPeerStateStatus.TimedOut
+                is PeerStateCoordinatorStatus.Proven -> AuthenticatedPeerStateStatus.Proven(
+                    AuthenticatedPeerState(
+                        capabilities = PeerCapabilities(status.state.capabilitiesRaw.toLong()),
+                        signingPublicKey = status.state.signingPublicKey
+                    )
+                )
+            }
         }
     }
 
     fun persistedSigningKeyFor(noisePublicKey: ByteArray): ByteArray? {
         if (noisePublicKey.size != 32) return null
-        return store.load(fingerprint(noisePublicKey))?.signingPublicKey?.copyOf()
+        return store.load(publicKeyFingerprintHex(noisePublicKey))?.signingPublicKey?.copyOf()
     }
 
     fun isPrivateMediaPinned(peerID: String): Boolean {
         val authenticatedSession = authenticatedSessionProvider(peerID) ?: return false
-        return store.isPrivateMediaPinned(fingerprint(authenticatedSession.remoteStaticKey))
+        return store.isPrivateMediaPinned(publicKeyFingerprintHex(authenticatedSession.remoteStaticKey))
     }
 
     fun clear(peerID: String) {
-        synchronized(lock) { sessions.remove(peerID)?.timeoutJob?.cancel() }
+        synchronized(lock) {
+            core.clear(peerID)
+            timeoutJobs.remove(peerID)?.second?.cancel()
+        }
     }
-
-    private fun fingerprint(publicKey: ByteArray): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(publicKey)
-            .toHexString()
 }

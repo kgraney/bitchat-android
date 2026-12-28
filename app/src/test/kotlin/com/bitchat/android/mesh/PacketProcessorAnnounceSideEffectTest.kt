@@ -64,6 +64,20 @@ class PacketProcessorAnnounceSideEffectTest {
         assertEquals(PEER_ID, withTimeout(1_000) { delegate.lastSeen.await() })
     }
 
+    @Test
+    fun `a sync response is judged with the link it came in on`() = runBlocking {
+        val delegate = RecordingDelegate(acceptAnnounce = true, syncResponsesFrom = "solicited-link")
+        val processor = processor(delegate)
+        val announce = announce()
+
+        processor.processPacket(announce.copy(packet = announce.packet.copy(isRsr = true), relayAddress = "other-link"))
+        processor.processPacket(announce.copy(packet = announce.packet.copy(isRsr = true), relayAddress = "solicited-link"))
+
+        withTimeout(1_000) { delegate.handled.await() }
+        assertEquals(listOf("other-link", "solicited-link"), delegate.syncResponseLinks.toList())
+        assertEquals(1, delegate.announces)
+    }
+
     private fun processor(delegate: RecordingDelegate): PacketProcessor =
         PacketProcessor(MY_PEER_ID).also {
             it.delegate = delegate
@@ -98,13 +112,21 @@ class PacketProcessorAnnounceSideEffectTest {
 
     private class RecordingDelegate(
         private val acceptAnnounce: Boolean,
-        private val acceptHandshake: Boolean = false
+        private val acceptHandshake: Boolean = false,
+        private val syncResponsesFrom: String? = null
     ) : PacketProcessorDelegate {
         val handled = CompletableDeferred<Unit>()
         val handshakeHandled = CompletableDeferred<Unit>()
         val lastSeen = CompletableDeferred<String>()
         @Volatile var relayCount = 0
 
+        val syncResponseLinks = java.util.concurrent.CopyOnWriteArrayList<String?>()
+        @Volatile var announces = 0
+
+        override fun validateSyncResponse(routed: RoutedPacket): Boolean {
+            syncResponseLinks += routed.relayAddress
+            return routed.relayAddress == syncResponsesFrom
+        }
         override fun validatePacketSecurity(packet: BitchatPacket, peerID: String) = true
         override fun updatePeerLastSeen(peerID: String) {
             lastSeen.complete(peerID)
@@ -118,6 +140,7 @@ class PacketProcessorAnnounceSideEffectTest {
         }
         override suspend fun handleNoiseEncrypted(routed: RoutedPacket) = true
         override suspend fun handleAnnounce(routed: RoutedPacket): Boolean {
+            announces += 1
             handled.complete(Unit)
             return acceptAnnounce
         }

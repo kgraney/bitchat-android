@@ -33,7 +33,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.SideEffect
 import android.view.WindowManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import java.io.InputStream
 import android.os.Build
 import androidx.compose.foundation.background
@@ -51,12 +50,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Image
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.stringResource
 import com.bitchat.android.R
+import com.bitchat.android.features.media.BoundedImageDecoder
 import com.bitchat.android.core.ui.component.paper.MonoLabel
 import com.bitchat.android.core.ui.component.paper.PaperEmptyIconSize
 import com.bitchat.android.core.ui.component.paper.PaperHeroIcon
@@ -88,7 +89,13 @@ internal class ViewerPhoto(
     constructor(path: String, caption: PhotoCaption? = null) : this(
         name = File(path).name,
         caption = caption,
-        decode = { BitmapFactory.decodeFile(path) },
+        decode = {
+            BoundedImageDecoder.decodeFileToFit(
+                path,
+                BoundedImageDecoder.MAX_DECODED_DIMENSION,
+                BoundedImageDecoder.MAX_DECODED_DIMENSION
+            )
+        },
         open = { File(path).inputStream() },
         file = File(path)
     )
@@ -270,11 +277,20 @@ private fun PhotoCaptionLine(caption: PhotoCaption, modifier: Modifier = Modifie
     }
 }
 
-/** The picture of [photo], decoded off the main thread; null until that is done. */
+/** The picture of [photo], decoded within memory bounds off the main thread; null until that is done. */
 @Composable
 private fun rememberDecoded(photo: ViewerPhoto): Result<Bitmap?>? {
-    var decoded by remember(photo) { mutableStateOf<Result<Bitmap?>?>(null) }
-    LaunchedEffect(photo) { decoded = withContext(Dispatchers.IO) { runCatching(photo.decode) } }
+    val window = LocalWindowInfo.current.containerSize
+    var decoded by remember(photo, window) { mutableStateOf<Result<Bitmap?>?>(null) }
+    LaunchedEffect(photo, window) {
+        decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                photo.file?.let { file ->
+                    BoundedImageDecoder.decodeFileToFit(file.path, window.width, window.height)
+                } ?: photo.decode()
+            }
+        }
+    }
     return decoded
 }
 

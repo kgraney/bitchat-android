@@ -1,18 +1,24 @@
 package com.bitchat.android.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.bitchat.android.R
 import com.bitchat.android.bridge.BridgeUiState
 import com.bitchat.android.groups.BitchatGroup
-import java.util.Locale
+import com.bitchat.core.ComposerCommandContextFfi
+import com.bitchat.core.composerAppendMentionUtf16
+import com.bitchat.core.composerCommandSuggestions
+import com.bitchat.core.composerCompleteMentionUtf16
+import com.bitchat.core.composerMentionQueryAtUtf16
+import com.bitchat.core.composerRankMentionCandidates
 
 /*
  * What a composer offers while something is typed: people for an `@`, commands for a `/`.
  *
- * Every chat has the same composer, so all of this is a function of the text in it and of who can
- * be mentioned there. Nothing is kept outside the composer that is being typed into.
+ * Mid-string UTF-16 mention detection/completion, candidate ranking, and slash command filtering
+ * are delegated to `bitchat-core`.
  */
 
 // MARK: - Mentions
@@ -27,60 +33,46 @@ internal data class MentionQuery(val start: Int, val end: Int, val text: String)
  */
 internal fun mentionQueryAt(value: TextFieldValue): MentionQuery? {
     if (!value.selection.collapsed) return null
-    val text = value.text
-    val cursor = value.selection.start
-    var start = cursor
-    while (start > 0 && text[start - 1] != '@') {
-        if (text[start - 1].isWhitespace()) return null
-        start--
+    val start = value.selection.start.coerceAtLeast(0).toUInt()
+    val end = value.selection.end.coerceAtLeast(0).toUInt()
+    return composerMentionQueryAtUtf16(value.text, start, end)?.let {
+        MentionQuery(
+            start = it.startUtf16.toInt(),
+            end = it.endUtf16.toInt(),
+            text = it.query
+        )
     }
-    if (start == 0) return null
-    val at = start - 1
-    if (at > 0 && (text[at - 1].isLetterOrDigit() || text[at - 1] == '_')) return null
-    var end = cursor
-    while (end < text.length && (text[end].isLetterOrDigit() || text[end] == '_' || text[end] == '#')) end++
-    return MentionQuery(start = at, end = end, text = text.substring(start, cursor))
 }
 
 /** Puts [nickname] in place of what was typed of it. The rest of the message stays. */
 internal fun completeMention(value: TextFieldValue, query: MentionQuery, nickname: String): TextFieldValue {
-    val before = value.text.substring(0, query.start)
-    val after = value.text.substring(query.end)
-    val mention = "@$nickname"
-    // One space follows a mention, and the cursor goes behind it.
-    val spaced = if (after.startsWith(' ')) after else " $after"
+    val result = composerCompleteMentionUtf16(
+        text = value.text,
+        startUtf16 = query.start.coerceAtLeast(0).toUInt(),
+        endUtf16 = query.end.coerceAtLeast(0).toUInt(),
+        nickname = nickname
+    ) ?: return value
     return TextFieldValue(
-        text = before + mention + spaced,
-        selection = TextRange(before.length + mention.length + 1)
+        text = result.text,
+        selection = TextRange(result.cursorUtf16.toInt())
     )
 }
 
 /** Adds a mention to what is written so far, for a tap on a name in the conversation. */
 internal fun appendMention(value: TextFieldValue, nickname: String): TextFieldValue {
-    val separator = if (value.text.isEmpty() || value.text.last().isWhitespace()) "" else " "
-    val text = "${value.text}$separator@$nickname "
-    return TextFieldValue(text = text, selection = TextRange(text.length))
+    val result = composerAppendMentionUtf16(value.text, nickname)
+    return TextFieldValue(
+        text = result.text,
+        selection = TextRange(result.cursorUtf16.toInt())
+    )
 }
 
 /**
  * The people to offer for [query], keeping the order of [candidates] but putting names that start
  * with it before names that only contain it.
- *
- * Keeps autocomplete useful in crowded channels: a bare `anon` identity has not announced a
- * username and is not actionable. Names such as `anon1234` are announced usernames and remain
- * valid mention targets.
  */
-internal fun filterMentionCandidates(candidates: List<String>, query: String): List<String> {
-    val matching = candidates.asSequence()
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-        .filterNot(::isUnannouncedNickname)
-        .filter { nickname -> nickname.contains(query, ignoreCase = true) }
-        .distinctBy { nickname -> nickname.lowercase(Locale.ROOT) }
-        .toList()
-    val (starting, containing) = matching.partition { it.startsWith(query, ignoreCase = true) }
-    return starting + containing
-}
+internal fun filterMentionCandidates(candidates: List<String>, query: String): List<String> =
+    composerRankMentionCandidates(candidates, query)
 
 /**
  * Mesh @-mention candidates excluding self and blocked peers, adding the same
@@ -146,65 +138,45 @@ data class CommandContext(
     val isLocation: Boolean = false
 )
 
-private val Commands = listOf(
-    CommandSuggestion("/clear", description = R.string.command_clear, nextStep = R.string.command_clear_next),
-    CommandSuggestion("/hug", description = R.string.command_hug, nextStep = R.string.command_name_next),
-    CommandSuggestion(
-        "/j", listOf("/join"),
-        description = R.string.command_join, nextStep = R.string.command_join_next
-    ),
-    CommandSuggestion("/pay", description = R.string.command_pay, nextStep = R.string.command_pay_next),
-    CommandSuggestion("/slap", description = R.string.command_slap, nextStep = R.string.command_name_next),
-    CommandSuggestion("/unblock", description = R.string.command_unblock, nextStep = R.string.command_name_next),
-    CommandSuggestion(
-        "/block", listOf("/ban"),
-        description = R.string.command_block, nextStep = R.string.command_name_next, isListed = false
-    ),
-    CommandSuggestion(
-        "/channels",
-        description = R.string.command_channels, nextStep = R.string.command_channels_next, isListed = false
-    ),
-    CommandSuggestion(
-        "/group",
-        description = R.string.command_group, nextStep = R.string.command_group_next, isListed = false
-    ),
-    CommandSuggestion(
-        "/m", listOf("/msg"),
-        description = R.string.command_message, nextStep = R.string.command_message_next, isListed = false
-    ),
-    CommandSuggestion(
-        "/w",
-        description = R.string.command_who, nextStep = R.string.command_who_next, isListed = false
-    )
+private data class CommandResources(
+    @param:StringRes val description: Int,
+    @param:StringRes val nextStep: Int
 )
 
-/** Only inside a channel. */
-private val PasswordCommand = CommandSuggestion(
-    "/pass", description = R.string.command_pass, nextStep = R.string.command_pass_next
+private val CommandResourceTable: Map<String, CommandResources> = mapOf(
+    "/clear" to CommandResources(R.string.command_clear, R.string.command_clear_next),
+    "/hug" to CommandResources(R.string.command_hug, R.string.command_name_next),
+    "/j" to CommandResources(R.string.command_join, R.string.command_join_next),
+    "/pay" to CommandResources(R.string.command_pay, R.string.command_pay_next),
+    "/slap" to CommandResources(R.string.command_slap, R.string.command_name_next),
+    "/unblock" to CommandResources(R.string.command_unblock, R.string.command_name_next),
+    "/block" to CommandResources(R.string.command_block, R.string.command_name_next),
+    "/channels" to CommandResources(R.string.command_channels, R.string.command_channels_next),
+    "/group" to CommandResources(R.string.command_group, R.string.command_group_next),
+    "/m" to CommandResources(R.string.command_message, R.string.command_message_next),
+    "/w" to CommandResources(R.string.command_who, R.string.command_who_next),
+    "/pass" to CommandResources(R.string.command_pass, R.string.command_pass_next)
 )
-
-private fun availableCommands(context: CommandContext): List<CommandSuggestion> {
-    val all = if (context.isChannel) Commands + PasswordCommand else Commands
-    return all.filterNot {
-        (it.command == "/pay" && !context.isPrivate && context.isLocation) ||
-            (it.command == "/group" && context.isLocation)
-    }
-}
 
 /** The commands to offer for [input], or the chosen one with what to type next. */
 internal fun suggestCommands(input: String, context: CommandContext): List<CommandSuggestion> {
-    if (!input.startsWith("/")) return emptyList()
-    val typed = input.lowercase(Locale.ROOT)
-    val word = typed.trimEnd()
-    return if (typed != word && !word.contains(' ')) {
-        // The command is there and nothing follows it yet: say what comes next.
-        availableCommands(context).filter { it.answersTo(word) }.map { it.copy(isChosen = true) }
-    } else {
-        availableCommands(context).filter { it.isListed && it.startsWith(typed) }.sortedBy { it.command }
+    val coreSuggestions = composerCommandSuggestions(
+        input = input,
+        context = ComposerCommandContextFfi(
+            isChannel = context.isChannel,
+            isPrivate = context.isPrivate,
+            isLocation = context.isLocation
+        )
+    )
+    return coreSuggestions.mapNotNull { item ->
+        val res = CommandResourceTable[item.command] ?: return@mapNotNull null
+        CommandSuggestion(
+            command = item.command,
+            aliases = item.aliases,
+            description = res.description,
+            nextStep = res.nextStep,
+            isListed = item.isListed,
+            isChosen = item.isChosen
+        )
     }
 }
-
-private fun CommandSuggestion.answersTo(name: String) = command == name || name in aliases
-
-private fun CommandSuggestion.startsWith(input: String) =
-    command.startsWith(input) || aliases.any { it.startsWith(input) }

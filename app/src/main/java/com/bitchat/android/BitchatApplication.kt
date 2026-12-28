@@ -85,6 +85,18 @@ class BitchatApplication : LocalizedApplication() {
             com.bitchat.android.favorites.FavoritesPersistenceService.initialize(this)
         } catch (_: Exception) { }
 
+        // Initialize Geohash Registries and encrypted Nostr peer interop store for persistence
+        try {
+            com.bitchat.android.nostr.GeohashAliasRegistry.initialize(this)
+            com.bitchat.android.nostr.GeohashConversationRegistry.initialize(this)
+            com.bitchat.android.nostr.NostrPeerInteropStore.shared.initialize(this)
+        } catch (_: Exception) { }
+
+        // Queued ahead of the restore below, which then already sees the current keys.
+        try {
+            com.bitchat.android.nostr.GeohashConversationMigration.run(this)
+        } catch (_: Exception) { }
+
         // Restore private conversations before background transports can deliver new messages.
         // AppStateStore merges any in-flight arrivals by message ID, so startup cannot replace
         // newer transport state with an older database snapshot.
@@ -115,16 +127,8 @@ class BitchatApplication : LocalizedApplication() {
             com.bitchat.android.wifiaware.WifiAwareController.initialize(this, enabled)
         } catch (_: Exception) { }
 
-        // Initialize Geohash Registries and encrypted Nostr peer interop store for persistence
-        try {
-            com.bitchat.android.nostr.GeohashAliasRegistry.initialize(this)
-            com.bitchat.android.nostr.GeohashConversationRegistry.initialize(this)
-            com.bitchat.android.nostr.NostrPeerInteropStore.shared.initialize(this)
-        } catch (_: Exception) { }
-
         // Keeps notices from the mesh board, must be there before any transport delivers or syncs them
         com.bitchat.android.board.MeshBoardTraffic.store = com.bitchat.android.board.BoardStore.open(this)
-
         // Private groups must be listening before any transport delivers keys or messages
         try { com.bitchat.android.groups.GroupRuntime.getInstance(this).start() } catch (_: Exception) { }
 

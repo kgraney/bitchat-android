@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.bitchat.android.geohash.Geohash
 import com.bitchat.android.services.DataManager
+import com.bitchat.core.privacyGenerateOpaqueSubscriptionId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -163,7 +164,7 @@ class GeohashActivityMonitor(private val context: Context) {
         ).forEach { filter ->
             subscriptionIds += relayManager.subscribe(
                 filter = filter,
-                id = "globe-activity-${UUID.randomUUID()}",
+                id = privacyGenerateOpaqueSubscriptionId("globe"),
                 handler = handler,
                 targetRelayUrls = fresh,
                 observeOnly = true

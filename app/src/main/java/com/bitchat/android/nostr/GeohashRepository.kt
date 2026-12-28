@@ -4,6 +4,15 @@ import android.app.Application
 import com.bitchat.android.model.PeerNickname
 import com.bitchat.android.ui.ChatState
 import com.bitchat.android.ui.GeoPerson
+import com.bitchat.core.NamedPeerEntryFfi
+import com.bitchat.core.NicknameResolutionFfi
+import com.bitchat.core.NicknameSuffixModeFfi
+import com.bitchat.core.nicknameDisambiguatedDisplayName
+import com.bitchat.core.nicknameDuplicateBaseNames
+import com.bitchat.core.nicknameFindGeohashPubkeyForBlock
+import com.bitchat.core.nicknameFindPubkeyByShortId
+import com.bitchat.core.nicknameIdentitySuffix4
+import com.bitchat.core.nicknameResolvePeerId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -64,52 +73,42 @@ class GeohashRepository(
      */
     @Synchronized
     fun findPubkeyByNickname(targetNickname: String): String? {
-        // Same unique-or-nil rule as mesh: colliding nicks must use the
-        // people-list suffix (last four hex characters of the pubkey).
-        return com.bitchat.android.ui.uniquePeerIDForNickname(
-            targetNickname,
-            geoNicknames,
-        ) { pubkey -> "#${pubkey.takeLast(4)}" }
+        val entries = geoNicknames.entries.map { (pubkey, name) ->
+            NamedPeerEntryFfi(id = pubkey, nickname = name)
+        }
+        return (nicknameResolvePeerId(
+            query = targetNickname,
+            peers = entries,
+            mode = NicknameSuffixModeFfi.GEOHASH_SUFFIX4
+        ) as? NicknameResolutionFfi.Unique)?.id
     }
 
     /** Resolve a block command within the displayed channel, including anonymous senders. */
     fun findPubkeyForGeohashBlock(geohash: String, targetNickname: String): String? {
-        val base = targetNickname.substringBefore('#')
-        val suffix = targetNickname.substringAfter('#', missingDelimiterValue = "")
-        if (base.isEmpty() || ('#' in targetNickname && suffix.length != 4)) return null
-
-        fun matches(pubkey: String, name: String): Boolean =
-            name.substringBefore('#').equals(base, ignoreCase = true) &&
-                (suffix.isEmpty() || pubkey.endsWith(suffix, ignoreCase = true))
-
         val snapshot = participantStore.snapshots.value
-        val candidates = mutableSetOf<String>()
+        val entries = ArrayList<NamedPeerEntryFfi>()
         for (pubkey in snapshot.participants[geohash].orEmpty().keys) {
             if (dataManager.isGeohashUserBlocked(pubkey)) continue
-            if (matches(pubkey, snapshot.nicknames[pubkey] ?: "anon")) candidates.add(pubkey)
+            entries += NamedPeerEntryFfi(id = pubkey, nickname = snapshot.nicknames[pubkey] ?: "anon")
         }
         // A person can age out of presence while their message is still visible.
         for (message in state.getChannelMessagesValue()["geo:$geohash"].orEmpty()) {
             val pubkey = message.senderNostrPubkey?.lowercase() ?: continue
             if (dataManager.isGeohashUserBlocked(pubkey)) continue
-            if (matches(pubkey, message.originalSender ?: message.sender)) candidates.add(pubkey)
+            entries += NamedPeerEntryFfi(id = pubkey, nickname = message.originalSender ?: message.sender)
         }
-        return candidates.singleOrNull()
+        return (nicknameFindGeohashPubkeyForBlock(targetNickname, entries) as? NicknameResolutionFfi.Unique)?.id
     }
 
     @Synchronized
     fun findPubkeyByShortId(shortId: String): String? {
-        val needle = shortId.trim().lowercase()
-        if (needle.isEmpty()) return null
-        // An 8-hex sender id is only a prefix. Two participants can share it, and the
-        // first map hit would open a DM with the wrong person. Normalize hex case before
-        // deduplicating so the same key stored in different cases counts once.
         val keys = LinkedHashSet<String>()
         geoNicknames.keys.forEach { keys.add(it.lowercase()) }
         geohashParticipants.values.forEach { participants ->
             participants.keys.forEach { keys.add(it.lowercase()) }
         }
-        return keys.filter { it.startsWith(needle) }.singleOrNull()
+        val entries = keys.map { NamedPeerEntryFfi(id = it, nickname = "") }
+        return (nicknameFindPubkeyByShortId(shortId, entries) as? NicknameResolutionFfi.Unique)?.id
     }
 
     // peerID alias -> nostr pubkey mapping for geohash DMs and temp aliases
@@ -267,7 +266,7 @@ class GeohashRepository(
 
     @Synchronized
     fun displayNameForNostrPubkey(pubkeyHex: String): String {
-        val suffix = pubkeyHex.takeLast(4)
+        val suffix = nicknameIdentitySuffix4(pubkeyHex, NicknameSuffixModeFfi.GEOHASH_SUFFIX4)
         val lower = pubkeyHex.lowercase()
         // Self nickname if matches current identity of current geohash
         val current = currentGeohash
@@ -286,7 +285,6 @@ class GeohashRepository(
     @Synchronized
     fun displayNameForNostrPubkeyUI(pubkeyHex: String): String {
         val lower = pubkeyHex.lowercase()
-        val suffix = pubkeyHex.takeLast(4)
         val current = currentGeohash
         val base: String = try {
             if (current != null) {
@@ -297,17 +295,12 @@ class GeohashRepository(
             } else geoNicknames[lower] ?: "anon"
         } catch (_: Exception) { geoNicknames[lower] ?: "anon" }
         if (current == null) return base
-        return try {
-            val participants = geohashParticipants[current] ?: emptyMap()
-            var count = 0
-            for (k in participants.keys) {
-                if (dataManager.isGeohashUserBlocked(k)) continue
-                val name = if (k.equals(lower, true)) base else (geoNicknames[k.lowercase()] ?: "anon")
-                if (name.equals(base, true)) { count++; if (count > 1) break }
-            }
-            if (!participants.containsKey(lower)) count += 1
-            if (count > 1) "$base#$suffix" else base
-        } catch (_: Exception) { base }
+        return disambiguateGeohashDisplayName(
+            pubkeyHex = pubkeyHex,
+            lowerPubkeyHex = lower,
+            base = base,
+            geohash = current
+        )
     }
 
     /**
@@ -316,18 +309,44 @@ class GeohashRepository(
     @Synchronized
     fun displayNameForGeohashConversation(pubkeyHex: String, sourceGeohash: String): String {
         val lower = pubkeyHex.lowercase()
-        val suffix = pubkeyHex.takeLast(4)
         val base = geoNicknames[lower] ?: "anon"
-        return try {
-            val participants = geohashParticipants[sourceGeohash] ?: emptyMap()
-            var count = 0
-            for (k in participants.keys) {
-                if (dataManager.isGeohashUserBlocked(k)) continue
-                val name = if (k.equals(lower, true)) base else (geoNicknames[k.lowercase()] ?: "anon")
-                if (name.equals(base, true)) { count++; if (count > 1) break }
+        return disambiguateGeohashDisplayName(
+            pubkeyHex = pubkeyHex,
+            lowerPubkeyHex = lower,
+            base = base,
+            geohash = sourceGeohash
+        )
+    }
+
+    private fun disambiguateGeohashDisplayName(
+        pubkeyHex: String,
+        lowerPubkeyHex: String,
+        base: String,
+        geohash: String
+    ): String = try {
+        val participants = geohashParticipants[geohash] ?: emptyMap()
+        val names = ArrayList<String>(participants.size + 1)
+        var includedTarget = false
+        for (k in participants.keys) {
+            if (dataManager.isGeohashUserBlocked(k)) continue
+            if (k.equals(lowerPubkeyHex, true)) {
+                names += base
+                includedTarget = true
+            } else {
+                names += geoNicknames[k.lowercase()] ?: "anon"
             }
-            if (!participants.containsKey(lower)) count += 1
-            if (count > 1) "$base#$suffix" else base
-        } catch (_: Exception) { base }
+        }
+        if (!includedTarget) {
+            names += base
+        }
+        val duplicates = nicknameDuplicateBaseNames(names)
+        nicknameDisambiguatedDisplayName(
+            peerId = pubkeyHex,
+            rawNickname = base,
+            duplicateBases = duplicates,
+            mode = NicknameSuffixModeFfi.GEOHASH_SUFFIX4
+        )
+    } catch (_: Exception) {
+        base
     }
 }

@@ -63,7 +63,11 @@ class MeshCore(
         val leavePayloadProvider: (() -> ByteArray)? = null,
         val onPeerFavoritedUs: ((conversationID: String, senderNickname: String, isMutual: Boolean) -> Unit)? = null,
         /** The chat line about a favorite in the user's language; English without it. */
-        val favoriteNotice: ((FavoriteControlMessage, peerName: String, weFavoriteThem: Boolean) -> String)? = null
+        val favoriteNotice: ((FavoriteControlMessage, peerName: String, weFavoriteThem: Boolean) -> String)? = null,
+        /** The peer observed on the link that delivered the packet, or null while the link is unbound. */
+        val ingressPeerProvider: ((RoutedPacket) -> String?)? = null,
+        /** Whether the user blocked the peer, whose Noise key is given when it is authenticated. */
+        val isPeerBlocked: ((peerID: String, noisePublicKey: ByteArray?) -> Boolean)? = null
     )
 
     private val peerManager = PeerManager()
@@ -159,7 +163,8 @@ class MeshCore(
             },
             syncIntervalFlow = PowerManager.getInstance(context).profile
                 .map { GossipSyncManager.recommendedSyncIntervalMs(it) }
-                .distinctUntilChanged()
+                .distinctUntilChanged(),
+            activeFragmentIdsProvider = { fragmentManager.activeFragmentIds() }
         )
     private val ownsGossipManager: Boolean = sharedGossipManager == null
 
@@ -320,6 +325,7 @@ class MeshCore(
             override fun onPeerRemoved(peerID: String) {
                 directPeers.remove(peerID)
                 authenticatedPeerState.clear(peerID)
+                messageHandler.clearDeferredCiphertexts(peerID)
                 try { gossipSyncManager.removeAnnouncementForPeer(peerID) } catch (_: Exception) { }
                 try { encryptionService.removePeer(peerID) } catch (_: Exception) { }
                 try { peerManager.refreshPeerList() } catch (_: Exception) { }
@@ -340,6 +346,7 @@ class MeshCore(
                     authenticatedSessionToken
                 )
                 scope.launch {
+                    messageHandler.drainDeferredCiphertexts(peerID)
                     delay(100)
                     sendAnnouncementToPeer(peerID)
                 }
@@ -377,6 +384,9 @@ class MeshCore(
         }
 
         messageHandler.delegate = object : MessageHandlerDelegate {
+            override fun isPeerBlocked(peerID: String, noisePublicKey: ByteArray?): Boolean =
+                hooks.isPeerBlocked?.invoke(peerID, noisePublicKey) == true
+
             override fun addOrUpdatePeer(peerID: String, nickname: String): Boolean {
                 return peerManager.addOrUpdatePeer(peerID, nickname)
             }
@@ -463,6 +473,12 @@ class MeshCore(
                 return SpecialRecipients.BROADCAST
             }
 
+            override fun getLocalNoisePublicKey(): ByteArray? =
+                encryptionService.getStaticPublicKey()
+
+            override fun isNoiseMessageRateLimited(peerID: String): Boolean =
+                !securityManager.allowNoiseMessage(peerID)
+
             override fun verifySignature(packet: BitchatPacket, peerID: String): Boolean {
                 return securityManager.verifySignature(packet, peerID)
             }
@@ -478,6 +494,12 @@ class MeshCore(
                 return securityManager.decryptFromPeer(encryptedData, senderPeerID)
             }
 
+            override fun decryptFromPeerOrFailure(
+                encryptedData: ByteArray,
+                senderPeerID: String
+            ): Pair<com.bitchat.android.noise.NoiseDecryptionResult?, String?> =
+                securityManager.decryptFromPeerOrFailure(encryptedData, senderPeerID)
+
             override fun verifyEd25519Signature(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
                 return encryptionService.verifyEd25519Signature(signature, data, publicKey)
             }
@@ -488,6 +510,12 @@ class MeshCore(
             override fun hasNoiseSession(peerID: String): Boolean {
                 return encryptionService.hasEstablishedSession(peerID)
             }
+
+            override fun hasAnyNoiseSession(peerID: String): Boolean =
+                encryptionService.hasAnySession(peerID)
+
+            override fun isAwaitingResponderHandshakeCompletion(peerID: String): Boolean =
+                encryptionService.isAwaitingResponderHandshakeCompletion(peerID)
 
             override fun hasOtherTransportNoiseSession(peerID: String): Boolean =
                 TransportBridgeService.hasOtherTransportSession(transport.id, peerID)
@@ -533,7 +561,8 @@ class MeshCore(
                 try {
                     com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(
                         messageID,
-                        com.bitchat.android.model.DeliveryStatus.Delivered(peerID, java.util.Date())
+                        com.bitchat.android.model.DeliveryStatus.Delivered(peerID, java.util.Date()),
+                        receiptFrom = peerID
                     )
                 } catch (_: Exception) { }
                 delegate?.didReceiveDeliveryAck(messageID, peerID)
@@ -544,7 +573,8 @@ class MeshCore(
                 try {
                     com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(
                         messageID,
-                        com.bitchat.android.model.DeliveryStatus.Read(peerID, java.util.Date())
+                        com.bitchat.android.model.DeliveryStatus.Read(peerID, java.util.Date()),
+                        receiptFrom = peerID
                     )
                 } catch (_: Exception) { }
                 delegate?.didReceiveReadReceipt(messageID, peerID)
@@ -597,6 +627,11 @@ class MeshCore(
         packetProcessor.delegate = object : PacketProcessorDelegate {
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean {
                 return securityManager.validatePacket(packet, peerID)
+            }
+
+            override fun validateSyncResponse(routed: RoutedPacket): Boolean {
+                val responder = hooks.ingressPeerProvider?.invoke(routed) ?: routed.peerID ?: return false
+                return gossipSyncManager.validateRsr(responder, routed.packet)
             }
 
             override fun updatePeerLastSeen(peerID: String) {
@@ -703,6 +738,10 @@ class MeshCore(
 
             override fun handleRequestSync(routed: RoutedPacket) {
                 val fromPeer = routed.peerID ?: return
+                // Requests are never relayed. Answering one that names somebody else would send
+                // them traffic they did not ask for and use up their quota.
+                val linkPeer = hooks.ingressPeerProvider?.invoke(routed)
+                if (linkPeer?.equals(fromPeer, ignoreCase = true) == false) return
                 val req = RequestSyncPacket.decode(routed.packet.payload) ?: return
                 gossipSyncManager.handleRequestSync(fromPeer, req)
             }
@@ -871,15 +910,19 @@ class MeshCore(
                 val innerType = if (request.isVideo) NoisePayloadType.VIDEO_FRAME else NoisePayloadType.VOICE_FRAME
                 val plaintext = NoisePayload(innerType, request.payload).encode()
                 val ciphertext = encryptionService.encrypt(plaintext, recipientPeerID)
-                // Noise AEAD already authenticates DM live media; skip redundant outer Ed25519 signature.
-                val packet = BitchatPacket(
-                    version = 1u,
-                    type = MessageType.NOISE_ENCRYPTED.value,
-                    senderID = MeshPacketUtils.hexStringToByteArray(myPeerID),
-                    recipientID = MeshPacketUtils.hexStringToByteArray(recipientPeerID),
-                    timestamp = System.currentTimeMillis().toULong(),
-                    payload = ciphertext,
-                    ttl = if (request.isVideo) com.bitchat.android.util.AppConstants.LIVE_VIDEO_TTL_HOPS else maxTtl
+                // NOISE_ENCRYPTED frames are already authenticated by the Noise AEAD tag;
+                // omit the redundant 64-byte outer Ed25519 signature (matching iOS) so live
+                // voice/video bursts stay compact on BLE, while keeping v2 source routing if available.
+                val packet = applyRouteIfAvailable(
+                    BitchatPacket(
+                        version = 1u,
+                        type = MessageType.NOISE_ENCRYPTED.value,
+                        senderID = MeshPacketUtils.hexStringToByteArray(myPeerID),
+                        recipientID = MeshPacketUtils.hexStringToByteArray(recipientPeerID),
+                        timestamp = System.currentTimeMillis().toULong(),
+                        payload = ciphertext,
+                        ttl = if (request.isVideo) com.bitchat.android.util.AppConstants.LIVE_VIDEO_TTL_HOPS else maxTtl
+                    )
                 )
                 val routed = RoutedPacket(packet, liveMedia = true, livePriority = livePriority)
                 // Never bridge locally-originated direct DM Noise ciphertexts to other transports:
@@ -968,6 +1011,10 @@ class MeshCore(
                     dispatchGlobal(RoutedPacket(signedPacket))
                 } catch (e: Exception) {
                     Log.e("MeshCore", "Failed to encrypt private message: ${e.message}")
+                    // A session that reached its age or message limit is gone after the attempt.
+                    if (!encryptionService.hasEstablishedSession(recipientPeerID)) {
+                        initiateNoiseHandshake(recipientPeerID)
+                    }
                 }
             } else {
                 initiateNoiseHandshake(recipientPeerID)
@@ -1184,14 +1231,12 @@ class MeshCore(
     }
 
     private fun buildAnnouncementPayload(announcement: IdentityAnnouncement, nickname: String): ByteArray? {
-        var tlvPayload = announcement.encode() ?: return null
         val directPeersForGossip = getDirectPeerIDsForGossip()
+        val withNeighbors = announcement.copy(directNeighbors = directPeersForGossip.ifEmpty { null })
+        val tlvPayload = withNeighbors.encode() ?: return null
         try {
-            if (directPeersForGossip.isNotEmpty()) {
-                tlvPayload += com.bitchat.android.services.meshgraph.GossipTLV.encodeNeighbors(directPeersForGossip)
-            }
             com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
-                .updateFromAnnouncement(myPeerID, nickname, directPeersForGossip, System.currentTimeMillis().toULong())
+                .updateLocalNeighbors(myPeerID, nickname, directPeersForGossip)
         } catch (_: Exception) { }
         return tlvPayload
     }
@@ -1325,10 +1370,6 @@ class MeshCore(
     fun signData(data: ByteArray): ByteArray? =
         encryptionService.signData(data)
 
-    fun shouldShowEncryptionIcon(peerID: String): Boolean = encryptionService.hasEstablishedSession(peerID)
-
-    fun getEncryptedPeers(): List<String> = emptyList()
-
     fun getActivePeerCount(): Int = try { peerManager.getActivePeerCount() } catch (_: Exception) { 0 }
 
     fun refreshPeerList() {
@@ -1371,17 +1412,13 @@ class MeshCore(
         return try {
             val recipient = packet.recipientID
             if (recipient != null && !recipient.contentEquals(SpecialRecipients.BROADCAST)) {
-                val destination = recipient.toHexString()
-                val path = com.bitchat.android.services.meshgraph.RoutePlanner.shortestPath(
-                    myPeerID,
-                    destination
+                val hops = com.bitchat.android.services.meshgraph.RoutePlanner.planSourceRouteForPacket(
+                    packet = packet,
+                    localPeerID = myPeerID,
+                    directlyConnectedPeers = getDirectPeerIDsForGossip()
                 )
-                if (path != null && path.size >= 3) {
-                    val intermediates = path.subList(1, path.size - 1)
-                    packet.copy(
-                        route = intermediates.map { MeshPacketUtils.hexStringToByteArray(it) },
-                        version = 2u
-                    )
+                if (!hops.isNullOrEmpty()) {
+                    packet.copy(route = hops, version = 2u)
                 } else {
                     packet.copy(route = null)
                 }

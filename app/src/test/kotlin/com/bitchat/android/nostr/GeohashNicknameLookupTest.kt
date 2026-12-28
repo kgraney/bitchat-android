@@ -117,4 +117,19 @@ class GeohashNicknameLookupTest {
         assertEquals(pubkey, repo.findPubkeyForGeohashBlock("0000", "anon#A1B2"))
         assertNull(repo.findPubkeyForGeohashBlock("0001", "anon#a1b2"))
     }
+
+    @Test
+    fun `display name disambiguation strips claimed suffixes and matches NFC collisions`() {
+        val firstCafe = "e".repeat(60) + "aaaa"
+        val secondCafe = "f".repeat(60) + "bbbb"
+        store.cacheNickname(firstCafe, "café")
+        store.cacheNickname(secondCafe, "cafe\u0301#aaaa")
+        store.updateParticipant("9q8yy", firstCafe, 0)
+        store.updateParticipant("9q8yy", secondCafe, 0)
+        repo.setCurrentGeohash("9q8yy")
+
+        assertEquals("café#aaaa", repo.displayNameForNostrPubkeyUI(firstCafe))
+        assertEquals("cafe\u0301#bbbb", repo.displayNameForNostrPubkeyUI(secondCafe))
+        assertEquals("cafe\u0301#bbbb", repo.displayNameForGeohashConversation(secondCafe, "9q8yy"))
+    }
 }

@@ -106,6 +106,7 @@ internal class PlaceFeedUi(
     val autoLoadMedia: Boolean,
     val isSending: Boolean,
     val isMining: Boolean,
+    val onCancelMining: () -> Unit = {},
     val metaFor: (post: PlaceFeedPost, parentAuthor: String?) -> PlaceFeedPostMeta,
     val actionsFor: (post: PlaceFeedPost, onReply: (() -> Unit)?, openThread: Boolean) -> PlaceFeedPostActions
 )
@@ -465,6 +466,7 @@ private fun ColumnScope.FeedContent(
         placeholder = stringResource(R.string.place_feed_composer_placeholder),
         isSending = ui.isSending,
         isMining = ui.isMining,
+        onCancelMining = ui.onCancelMining,
         onSend = onSend,
         reach = placeReach(feed.place?.geohash, isReply = false),
         // The body already says it when no relay can be reached.

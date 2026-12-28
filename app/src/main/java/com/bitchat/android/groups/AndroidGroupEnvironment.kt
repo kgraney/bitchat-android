@@ -186,11 +186,7 @@ class AndroidGroupEnvironment internal constructor(
                 host.post { onResult(false) }
                 return@launch
             }
-            val format = if (NostrPeerInteropStore.shared.mode(pubkeyHex) == NostrPeerWireMode.BITCHAT_NIP44_V2) {
-                NostrProtocol.EnvelopeFormat.NIP44_V2
-            } else {
-                NostrProtocol.EnvelopeFormat.LEGACY_V2
-            }
+            val format = com.bitchat.android.nostr.AccountNostrConversations.envelopeFormatForPeer(pubkeyHex)
             val event = runCatching {
                 NostrProtocol.createBitchatPrivateMessage(
                     content = content,

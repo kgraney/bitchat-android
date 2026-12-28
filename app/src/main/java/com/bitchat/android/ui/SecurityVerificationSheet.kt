@@ -56,6 +56,7 @@ import com.bitchat.android.core.ui.component.paper.PaperSwap
 import com.bitchat.android.core.ui.component.sheet.BitchatSheetTitle
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.ui.theme.BitchatMotion
+import com.bitchat.core.contactIsMeshPeerId
 import com.bitchat.android.ui.theme.PaperPalette
 import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.ui.theme.PaperType
@@ -86,7 +87,6 @@ fun SecurityVerificationSheet(
     val peerSessionStates by viewModel.peerSessionStates.collectAsStateWithLifecycle()
 
     val palette = LocalPaperPalette.current
-    val peerHexRegex = remember { Regex("^[0-9a-fA-F]{16}$") }
 
     Column(modifier = modifier.fillMaxSize()) {
         BitchatSheetTopBar(
@@ -101,7 +101,7 @@ fun SecurityVerificationSheet(
                 modifier = Modifier.padding(top = 24.dp),
             )
         } else {
-            val selectedPeerID = peerID!!
+            val selectedPeerID = peerID
             var removing by remember { mutableStateOf<String?>(null) }
             val displayName = viewModel.resolvePeerDisplayNameForFingerprint(selectedPeerID)
             val fingerprint = viewModel.getPeerFingerprintForDisplay(selectedPeerID)
@@ -156,7 +156,7 @@ fun SecurityVerificationSheet(
                     isVerified = isVerified,
                     fingerprint = fingerprint,
                     displayName = displayName,
-                    canStartHandshake = fingerprint == null && selectedPeerID.matches(peerHexRegex),
+                    canStartHandshake = fingerprint == null && contactIsMeshPeerId(selectedPeerID),
                     onStartHandshake = { viewModel.initiateMeshHandshake(selectedPeerID) },
                     onVerify = { fp -> viewModel.verifyFingerprintValue(fp) },
                     onUnverify = { removing = it }

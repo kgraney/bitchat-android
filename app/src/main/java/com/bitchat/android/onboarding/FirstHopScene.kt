@@ -39,7 +39,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -59,7 +59,6 @@ import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.ui.theme.MessageBodyTextStyle
 import com.bitchat.android.ui.theme.PaperPalette
 import com.bitchat.android.ui.theme.PaperType
-import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.exp
@@ -190,7 +189,7 @@ private fun rememberSceneText(name: String): SceneText {
     val you = stringResource(R.string.crew_you)
     val hi = stringResource(R.string.first_hop_hi)
     val answer = stringResource(R.string.first_hop_reply)
-    val locale = LocalConfiguration.current.locales.takeUnless { it.isEmpty }?.get(0) ?: Locale.getDefault()
+    val locale = LocalLocale.current.platformLocale
     val delivered = stringResource(R.string.first_hop_hops).uppercase(locale)
     val title = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
     return remember(measurer, name, you, hi, answer, delivered, title) {

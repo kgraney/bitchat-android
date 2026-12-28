@@ -2,8 +2,8 @@ package com.bitchat.android.board
 
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
-import org.bouncycastle.crypto.signers.Ed25519Signer
+import com.bitchat.core.cryptoEd25519DerivePublicKey
+import com.bitchat.core.cryptoEd25519Sign
 
 internal const val NOW_MS = 1_700_000_000_000L
 internal const val HOUR_MS = 60 * 60 * 1000L
@@ -11,14 +11,10 @@ internal const val DAY_MS = 24 * HOUR_MS
 
 /** Someone with a synthetic signing key. */
 internal class TestAuthor(seed: Int) {
-    private val privateKey = Ed25519PrivateKeyParameters(ByteArray(32) { seed.toByte() }, 0)
-    val publicKey: ByteArray = privateKey.generatePublicKey().encoded
+    private val privateKey = ByteArray(32) { seed.toByte() }
+    val publicKey: ByteArray = cryptoEd25519DerivePublicKey(privateKey)
 
-    fun sign(message: ByteArray): ByteArray = Ed25519Signer().run {
-        init(true, privateKey)
-        update(message, 0, message.size)
-        generateSignature()
-    }
+    fun sign(message: ByteArray): ByteArray = cryptoEd25519Sign(privateKey, message)
 
     fun post(
         id: Int,

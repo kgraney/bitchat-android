@@ -212,11 +212,12 @@ class MessageHandlerTest {
             whenever(delegate.getBroadcastRecipient()).thenReturn(SpecialRecipients.BROADCAST)
             whenever(delegate.getPeerNickname(peerID)).thenReturn(nickname)
             whenever(delegate.verifySignature(any(), eq(peerID))).thenReturn(true)
+            val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
             val file = BitchatFilePacket(
                 fileName = "legacy-valid.jpg",
-                fileSize = 3,
+                fileSize = jpegBytes.size.toLong(),
                 mimeType = "image/jpeg",
-                content = byteArrayOf(1, 2, 3)
+                content = jpegBytes
             )
             val packet = BitchatPacket(
                 version = 2u,
@@ -233,17 +234,22 @@ class MessageHandlerTest {
 
             verify(delegate).verifySignature(packet, peerID)
             verify(delegate).onMessageReceived(any())
+
+            whenever(delegate.isPeerBlocked(eq(peerID), anyOrNull())).thenReturn(true)
+            handler.handleMessage(RoutedPacket(packet, peerID, "direct-link"))
+            verify(delegate, times(1)).onMessageReceived(any())
         }
     }
 
     @Test
     fun `encrypted prerelease iOS Noise 0x09 private media is delivered`() {
         runBlocking {
+            val pdfBytes = "%PDF-1.4\n".toByteArray(Charsets.US_ASCII)
             val file = BitchatFilePacket(
                 fileName = "prerelease-ios.pdf",
-                fileSize = 4,
+                fileSize = pdfBytes.size.toLong(),
                 mimeType = "application/pdf",
-                content = byteArrayOf(1, 2, 3, 4)
+                content = pdfBytes
             )
             val prereleasePlaintext = byteArrayOf(0x09) + file.encode()!!
             val ciphertext = byteArrayOf(0x41, 0x42, 0x43)
@@ -286,6 +292,41 @@ class MessageHandlerTest {
     }
 
     @Test
+    fun `nothing private from a blocked peer is stored or acknowledged`() {
+        runBlocking {
+            whenever(delegate.isPeerBlocked(peerID, noiseKey)).thenReturn(true)
+
+            receiveEncryptedPhoto(alreadyHere = false)
+            receiveEncrypted(
+                NoisePayload(
+                    NoisePayloadType.PRIVATE_MESSAGE,
+                    com.bitchat.android.model.PrivateMessagePacket("synthetic-id", "hello").encode()!!
+                ).encode()
+            )
+
+            verify(delegate, never()).onMessageReceived(any())
+            verify(delegate, never()).encryptForPeer(any(), any())
+        }
+    }
+
+    @Test
+    fun `a private message from a peer who is not blocked is stored and acknowledged`() {
+        runBlocking {
+            whenever(delegate.getPeerNickname(peerID)).thenReturn(nickname)
+            whenever(delegate.encryptForPeer(any(), eq(peerID))).thenReturn(byteArrayOf(0x55))
+            receiveEncrypted(
+                NoisePayload(
+                    NoisePayloadType.PRIVATE_MESSAGE,
+                    com.bitchat.android.model.PrivateMessagePacket("synthetic-id", "hello").encode()!!
+                ).encode()
+            )
+
+            verify(delegate).onMessageReceived(any())
+            verify(delegate).encryptForPeer(eq(deliveryAck("synthetic-id")), eq(peerID))
+        }
+    }
+
+    @Test
     fun `a resent photo that is already here is acknowledged again but not stored twice`() {
         runBlocking {
             val sharedID = receiveEncryptedPhoto(alreadyHere = true)
@@ -295,15 +336,74 @@ class MessageHandlerTest {
         }
     }
 
+    @Test
+    fun `spoofed magic bytes and disallowed MIME types are rejected before writing to disk`() = runBlocking {
+        val spoofedJpeg = BitchatFilePacket(
+            fileName = "../../evil.jpg",
+            fileSize = 18,
+            mimeType = "image/jpeg",
+            content = "<script>x</script>".toByteArray()
+        )
+        val htmlMime = BitchatFilePacket(
+            fileName = "index.html",
+            fileSize = 13,
+            mimeType = "text/html",
+            content = "<html></html>".toByteArray()
+        )
+        whenever(delegate.getPeerNickname(peerID)).thenReturn(nickname)
+        whenever(delegate.getMyNickname()).thenReturn("me")
+        whenever(delegate.getBroadcastRecipient()).thenReturn(SpecialRecipients.BROADCAST)
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
+
+        for (badFile in listOf(spoofedJpeg, htmlMime)) {
+            val ct = byteArrayOf(0x71)
+            whenever(delegate.decryptFromPeer(eq(ct), eq(peerID))).thenReturn(
+                NoiseDecryptionResult(
+                    NoisePayload(NoisePayloadType.FILE_TRANSFER, badFile.encode()!!).encode(),
+                    authenticatedSession
+                )
+            )
+            handler.handleNoiseEncrypted(
+                RoutedPacket(
+                    BitchatPacket(
+                        version = 2u,
+                        type = MessageType.NOISE_ENCRYPTED.value,
+                        senderID = peerID.hexToBytes(),
+                        recipientID = myPeerID.hexToBytes(),
+                        timestamp = System.currentTimeMillis().toULong(),
+                        payload = ct,
+                        signature = signature,
+                        ttl = 7u
+                    ),
+                    peerID,
+                    "direct-link"
+                )
+            )
+            val broadcastPkt = BitchatPacket(
+                version = 2u,
+                type = MessageType.FILE_TRANSFER.value,
+                senderID = peerID.hexToBytes(),
+                recipientID = SpecialRecipients.BROADCAST,
+                timestamp = System.currentTimeMillis().toULong(),
+                payload = badFile.encode()!!,
+                signature = signature,
+                ttl = 7u
+            )
+            assertFalse(handler.handleMessage(RoutedPacket(broadcastPkt, peerID, "direct-link")))
+        }
+        verify(delegate, never()).onMessageReceived(any())
+    }
+
     private suspend fun receiveEncryptedPhoto(alreadyHere: Boolean): String {
         val fileName = "img_20260101_000000_11111111-2222-3333-4444-555555555555.jpg"
         val sharedID = com.bitchat.android.model.PrivateMediaMessageIdentity
             .stableID(peerID, myPeerID, fileName)!!
+        val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
         val file = BitchatFilePacket(
             fileName = fileName,
-            fileSize = 4,
+            fileSize = jpegBytes.size.toLong(),
             mimeType = "image/jpeg",
-            content = byteArrayOf(1, 2, 3, 4)
+            content = jpegBytes
         )
         val ciphertext = byteArrayOf(0x41, 0x42, 0x43)
         whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
@@ -464,17 +564,29 @@ class MessageHandlerTest {
     }
 
     @Test
-    fun `repeated decrypt failures reset stale session and re-handshake`() = runBlocking {
+    fun `forged or corrupt decrypt failures never tear down an established session`() = runBlocking {
         whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
-        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(null)
+        whenever(delegate.decryptFromPeerOrFailure(any(), eq(peerID))).thenReturn(null to "DecryptionFailed")
         whenever(delegate.hasNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.hasAnyNoiseSession(peerID)).thenReturn(true)
         val packet = encryptedPacket()
 
-        repeat(2) {
+        // Even sustained forged/replayed decrypt failures against an established session are
+        // strictly DropOnly (verified by bitchat-core Kani proof), eliminating teardown DoS.
+        repeat(10) {
             assertFalse(handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link")))
         }
         verify(delegate, never()).removeNoiseSession(any())
         verify(delegate, never()).initiateNoiseHandshake(any())
+    }
+
+    @Test
+    fun `expired or exhausted session errors reset session and re-handshake`() = runBlocking {
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
+        whenever(delegate.hasNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.hasAnyNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.decryptFromPeerOrFailure(any(), eq(peerID))).thenReturn(null to "SessionExpired")
+        val packet = encryptedPacket()
 
         assertFalse(handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link")))
         verify(delegate).removeNoiseSession(peerID)
@@ -482,24 +594,32 @@ class MessageHandlerTest {
     }
 
     @Test
-    fun `successful decrypt resets the failure counter`() = runBlocking {
+    fun `early ciphertext arriving during responder handshake is buffered and drained after auth`() = runBlocking {
+        val nowMs = 1_700_000_000_000L
+        handler.clockMs = { nowMs }
+        val earlyPayload = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val ackPlaintext = NoisePayload(NoisePayloadType.DELIVERED, "early-msg-1".toByteArray()).encode()
+
         whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
-        whenever(delegate.hasNoiseSession(peerID)).thenReturn(true)
-        val plaintext = NoisePayload(NoisePayloadType.DELIVERED, "id-1".toByteArray()).encode()
-        whenever(delegate.decryptFromPeer(any(), eq(peerID)))
-            .thenReturn(null)
-            .thenReturn(null)
-            .thenReturn(NoiseDecryptionResult(plaintext, authenticatedSession))
-            .thenReturn(null)
-            .thenReturn(null)
-        val packet = encryptedPacket()
+        whenever(delegate.hasNoiseSession(peerID)).thenReturn(false)
+        whenever(delegate.hasAnyNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.isAwaitingResponderHandshakeCompletion(peerID)).thenReturn(true)
+        whenever(delegate.decryptFromPeerOrFailure(eq(earlyPayload), eq(peerID)))
+            .thenReturn(null to "NotEstablished")
 
-        repeat(5) {
-            handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link"))
-        }
-
-        verify(delegate, never()).removeNoiseSession(any())
+        val packet = encryptedPacket().copy(payload = earlyPayload)
+        assertFalse(handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link")))
         verify(delegate, never()).initiateNoiseHandshake(any())
+        verify(delegate, never()).onDeliveryAckReceived(any(), any())
+
+        // Once handshake completes, draining the early-ciphertext buffer decrypts and delivers it.
+        whenever(delegate.hasNoiseSession(peerID)).thenReturn(true)
+        whenever(delegate.isAwaitingResponderHandshakeCompletion(peerID)).thenReturn(false)
+        whenever(delegate.decryptFromPeerOrFailure(eq(earlyPayload), eq(peerID)))
+            .thenReturn(NoiseDecryptionResult(ackPlaintext, authenticatedSession) to null)
+
+        handler.drainDeferredCiphertexts(peerID)
+        verify(delegate).onDeliveryAckReceived("early-msg-1", peerID)
     }
 
     @Test
@@ -753,6 +873,25 @@ class MessageHandlerTest {
 
         assertTrue(handler.handleGroupMessage(routed(nowMs), nowMs))
         verify(delegate).onGroupMessageReceived(eq(envelope), eq(nowMs))
+    }
+
+    @Test
+    fun `a public message from a blocked peer is relayable but never shown`() = runBlocking {
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(verifiedPeerInfo())
+        whenever(delegate.isPeerBlocked(eq(peerID), anyOrNull())).thenReturn(true)
+        val packet = BitchatPacket(
+            version = 1u,
+            type = MessageType.MESSAGE.value,
+            senderID = peerID.hexToBytes(),
+            recipientID = SpecialRecipients.BROADCAST,
+            timestamp = System.currentTimeMillis().toULong(),
+            payload = "hello".toByteArray(),
+            signature = signature,
+            ttl = 7u
+        )
+
+        assertTrue(handler.handleMessage(RoutedPacket(packet, peerID)))
+        verify(delegate, never()).onMessageReceived(any())
     }
 
     @Test
@@ -1199,5 +1338,49 @@ class MessageHandlerTest {
         } finally {
             pm.shutdown()
         }
+    }
+
+    private suspend fun receiveEncrypted(plaintext: ByteArray) {
+        whenever(delegate.decryptFromPeer(any(), eq(peerID))).thenReturn(
+            NoiseDecryptionResult(plaintext, authenticatedSession)
+        )
+        val packet = BitchatPacket(
+            version = 2u,
+            type = MessageType.NOISE_ENCRYPTED.value,
+            senderID = peerID.hexToBytes(),
+            recipientID = myPeerID.hexToBytes(),
+            timestamp = System.currentTimeMillis().toULong(),
+            payload = byteArrayOf(0x41, 0x42, 0x43),
+            signature = signature,
+            ttl = 7u
+        )
+        handler.handleNoiseEncrypted(RoutedPacket(packet, peerID, "direct-link"))
+    }
+
+    @Test
+    fun `public voice from a blocked peer is relayed but not heard`() {
+        whenever(delegate.getPeerInfo(peerID)).thenReturn(
+            PeerInfo(
+                id = peerID, nickname = nickname, isConnected = true, isDirectConnection = true,
+                noisePublicKey = noiseKey, signingPublicKey = signingKey,
+                isVerifiedNickname = true, lastSeen = System.currentTimeMillis()
+            )
+        )
+        whenever(delegate.getBroadcastRecipient()).thenReturn(SpecialRecipients.BROADCAST)
+        // Not a voice frame: anybody who is heard has it refused.
+        val packet = BitchatPacket(
+            version = 1u,
+            type = MessageType.VOICE_FRAME.value,
+            senderID = peerID.hexToBytes(),
+            recipientID = SpecialRecipients.BROADCAST,
+            timestamp = System.currentTimeMillis().toULong(),
+            payload = byteArrayOf(1),
+            signature = signature,
+            ttl = 3u
+        )
+        assertFalse(handler.handlePublicVoiceFrame(RoutedPacket(packet, peerID, "direct-link")))
+
+        whenever(delegate.isPeerBlocked(eq(peerID), anyOrNull())).thenReturn(true)
+        assertTrue(handler.handlePublicVoiceFrame(RoutedPacket(packet, peerID, "direct-link")))
     }
 }

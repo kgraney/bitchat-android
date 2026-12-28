@@ -1,26 +1,35 @@
 package com.bitchat.android.ui
 
+import com.bitchat.core.cashuBareToken
+import com.bitchat.core.cashuDecodeToken
+import com.bitchat.core.cashuExtractTokens
+import com.bitchat.core.cashuWalletUri
 import com.google.gson.JsonParser
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import java.io.StringReader
+import java.math.BigDecimal
 import java.net.URI
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
-import java.math.BigDecimal
+import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.Currency
 import java.util.Locale
 
 /**
- * Bounded, display-only Cashu token decoder. Tokens are bearer instruments, so
- * this class never contacts a mint or attempts to hold/redeem funds.
+ * Bounded, display-only Cashu token decoder backed by shared Rust `bitchat-core`
+ * (strict JSON V3 + definite-length CBOR V4, formally verified with Kani), layered with
+ * upstream #1172 chip-spoof guards (display-mode duplicate JSON key rejection, canonical
+ * single-mint enforcement, and full untruncated mint host reporting).
+ *
+ * Tokens are bearer instruments, so this class never contacts a mint or attempts
+ * to hold/redeem funds.
  */
 object CashuTokenDecoder {
-    const val MAX_TOKEN_LENGTH = 60_000
+    /** Same limit as `bitchat-core` and iOS. */
+    const val MAX_TOKEN_LENGTH = 160_000
     private const val MAX_AMOUNT = 2_100_000_000_000_000L
     private const val MAX_JSON_DEPTH = 16
     private const val BITCOIN_BASE_UNIT = "sat"
@@ -60,19 +69,7 @@ object CashuTokenDecoder {
         return "$formatted $displayUnit"
     }
 
-    fun bareToken(raw: String): String? {
-        var token = raw.trim()
-        if ('%' in token) token = percentDecode(token) ?: return null
-        token = when {
-            token.startsWith("cashu://", ignoreCase = true) -> token.substring(8)
-            token.startsWith("cashu:", ignoreCase = true) -> token.substring(6)
-            else -> token
-        }
-        if (token.length !in 12..MAX_TOKEN_LENGTH) return null
-        if (!token.startsWith("cashuA") && !token.startsWith("cashuB")) return null
-        if (token.any { !it.isLetterOrDigit() && it !in "-_+/=" }) return null
-        return token
-    }
+    fun bareToken(raw: String): String? = cashuBareToken(raw)
 
     /**
      * Permissive decoding is suitable for display: unsupported but plausible
@@ -81,51 +78,55 @@ object CashuTokenDecoder {
      */
     fun decode(raw: String, strict: Boolean = false): TokenInfo? {
         val token = bareToken(raw) ?: return null
+        val coreInfo = cashuDecodeToken(token, strict) ?: return null
+        val versionChar = coreInfo.version.firstOrNull() ?: return null
         val payload = decodeBase64Url(token.substring(6)) ?: return null
-        if (payload.isEmpty()) return null
-        val info = when (token[5]) {
-            'A' -> decodeV3(payload, strict)
-            'B' -> decodeV4(payload, strict) ?: if (strict) null else TokenInfo('B', null, null, null, null)
+        return when (versionChar) {
+            'A' -> when (val check = verifyV3SecurityAndMint(payload, strict)) {
+                V3MintCheck.Rejected -> null
+                is V3MintCheck.Valid -> TokenInfo(
+                    version = 'A',
+                    amount = coreInfo.amount,
+                    unit = coreInfo.unit,
+                    mintHost = check.mintHost,
+                    memo = coreInfo.memo
+                )
+            }
+            'B' -> when (val check = verifyV4Mint(payload)) {
+                V4MintCheck.InvalidMint -> if (strict) null else TokenInfo('B', null, null, null, null)
+                V4MintCheck.UnparsedCbor -> TokenInfo(
+                    version = 'B',
+                    amount = coreInfo.amount,
+                    unit = coreInfo.unit,
+                    mintHost = coreInfo.mintHost,
+                    memo = coreInfo.memo
+                )
+                is V4MintCheck.Valid -> TokenInfo(
+                    version = 'B',
+                    amount = coreInfo.amount,
+                    unit = coreInfo.unit,
+                    mintHost = check.mintHost,
+                    memo = coreInfo.memo
+                )
+            }
             else -> null
-        } ?: return null
-        return if (!strict || (info.amount != null && info.amount > 0)) info else null
+        }
     }
 
-    fun extractTokens(text: String, max: Int = 3): List<String> {
-        if (text.isEmpty() || max <= 0) return emptyList()
-        val matches = TOKEN_REGEX.findAll(text)
-        val result = LinkedHashSet<String>()
-        for (match in matches) {
-            bareToken(match.value)?.let(result::add)
-            if (result.size == max) break
-        }
-        return result.toList()
+    fun extractTokens(text: String, max: Int = 3): List<String> =
+        if (text.isEmpty() || max <= 0) emptyList() else cashuExtractTokens(text, max.toUInt())
+
+    fun walletUri(token: String): String? = cashuWalletUri(token)
+
+    private sealed interface V3MintCheck {
+        data object Rejected : V3MintCheck
+        data class Valid(val mintHost: String?) : V3MintCheck
     }
 
-    fun walletUri(token: String): String? = bareToken(token)?.let { "cashu:${encodeUriComponent(it)}" }
-
-    private fun encodeUriComponent(value: String): String =
-        URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
-
-    /** Percent-decodes URI input without URLDecoder's form-specific '+' → space conversion. */
-    private fun percentDecode(value: String): String? {
-        val output = StringBuilder(value.length)
-        var index = 0
-        while (index < value.length) {
-            if (value[index] != '%') {
-                output.append(value[index++])
-                continue
-            }
-            val bytes = ArrayList<Byte>()
-            while (index < value.length && value[index] == '%') {
-                if (index + 2 >= value.length) return null
-                val byte = value.substring(index + 1, index + 3).toIntOrNull(16) ?: return null
-                bytes += byte.toByte()
-                index += 3
-            }
-            output.append(String(bytes.toByteArray(), StandardCharsets.UTF_8))
-        }
-        return output.toString()
+    private sealed interface V4MintCheck {
+        data object InvalidMint : V4MintCheck
+        data object UnparsedCbor : V4MintCheck
+        data class Valid(val mintHost: String?) : V4MintCheck
     }
 
     private fun decodeBase64Url(input: String): ByteArray? {
@@ -138,123 +139,82 @@ object CashuTokenDecoder {
         return runCatching { Base64.getDecoder().decode(padded) }.getOrNull()
     }
 
-    private fun decodeV3(payload: ByteArray, strict: Boolean): TokenInfo? = runCatching {
-        val json = decodeTokenUtf8(payload) ?: return null
-        if (hasDuplicateOrInvalidJson(json)) return null
-        val root = JsonParser.parseString(json).asJsonObject
-        val entries = root.getAsJsonArray("token")?.takeIf { it.size() > 0 } ?: return null
-        var total = 0L
-        var sawAmount = false
-        var canonicalMintUrl: String? = null
-        var mintHost: String? = null
-        for (entryElement in entries) {
-            val entry = entryElement.takeIf { it.isJsonObject }?.asJsonObject
-            if (entry == null) {
-                if (strict) return null
-                continue
-            }
-            val proofs = entry.get("proofs")?.takeIf { it.isJsonArray }?.asJsonArray
-            if (proofs == null || proofs.size() == 0) {
-                if (strict) return null
-                continue
-            }
-            var entryTotal = 0L
-            var entrySawAmount = false
-            for (proofElement in proofs) {
-                val amountElement = proofElement.takeIf { it.isJsonObject }?.asJsonObject?.get("amount")
-                val value = amountElement?.takeIf {
-                    it.isJsonPrimitive && it.asJsonPrimitive.isNumber
-                }?.let { runCatching { it.asBigDecimal.longValueExact() }.getOrNull() }
-                if (value == null || value <= 0 || value > MAX_AMOUNT) {
-                    if (strict) return null
+    /**
+     * Enforces upstream #1172 chip-spoof invariants on V3 tokens until `bitchat-core` carries
+     * them natively: rejects duplicate JSON keys in both strict and display modes, rejects
+     * multi-mint / mixed-mint / invalid-mint tokens, ignores proof-less entry mints, and keeps
+     * the full untruncated mint host.
+     */
+    private fun verifyV3SecurityAndMint(payload: ByteArray, strict: Boolean): V3MintCheck {
+        val json = decodeTokenUtf8(payload) ?: return V3MintCheck.Rejected
+        if (hasDuplicateOrInvalidJson(json)) return V3MintCheck.Rejected
+        return runCatching {
+            val root = JsonParser.parseString(json).asJsonObject
+            val entries = root.getAsJsonArray("token")?.takeIf { it.size() > 0 }
+                ?: return@runCatching V3MintCheck.Rejected
+            var sawProofEntry = false
+            var canonicalMintUrl: String? = null
+            var mintHost: String? = null
+            for (entryElement in entries) {
+                val entry = entryElement.takeIf { it.isJsonObject }?.asJsonObject
+                if (entry == null) {
+                    if (strict) return@runCatching V3MintCheck.Rejected
                     continue
                 }
-                if (entryTotal > MAX_AMOUNT - value) return null
-                entryTotal += value
-                entrySawAmount = true
-            }
-            if (!entrySawAmount) continue
-            val rawMint = entry.get("mint")?.takeIf { !it.isJsonNull }
-            val parsedMint = if (rawMint != null) {
-                rawMint.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
-                    ?.asString
-                    ?.let(::canonicalMint)
-                    ?: return null
-            } else {
-                null
-            }
-            if (sawAmount) {
-                if (parsedMint?.first != canonicalMintUrl) return null
-            } else {
-                canonicalMintUrl = parsedMint?.first
-                mintHost = parsedMint?.second
-            }
-            if (total > MAX_AMOUNT - entryTotal) return null
-            total += entryTotal
-            sawAmount = true
-        }
-        TokenInfo(
-            version = 'A',
-            amount = total.takeIf { sawAmount },
-            unit = sanitizeUnit(root.get("unit")?.takeIf { it.isJsonPrimitive }?.asString),
-            mintHost = mintHost,
-            memo = sanitizeMemo(root.get("memo")?.takeIf { it.isJsonPrimitive }?.asString)
-        )
-    }.getOrNull()
-
-    private fun decodeV4(payload: ByteArray, strict: Boolean): TokenInfo? {
-        val root = CborReader(payload).parseComplete() as? CborValue.MapValue ?: return null
-        var total = 0L
-        var sawAmount = false
-        var mintHost: String? = null
-        var unit: String? = null
-        var memo: String? = null
-        for ((key, value) in root.pairs) {
-            when ((key as? CborValue.Text)?.value) {
-                "m" -> mintHost = canonicalMint((value as? CborValue.Text)?.value)?.second ?: return null
-                "u" -> unit = sanitizeUnit((value as? CborValue.Text)?.value)
-                "d" -> memo = sanitizeMemo((value as? CborValue.Text)?.value)
-                "t" -> {
-                    val groups = (value as? CborValue.ArrayValue)?.values
-                    if (groups.isNullOrEmpty()) {
-                        if (strict) return null
+                val proofs = entry.get("proofs")?.takeIf { it.isJsonArray }?.asJsonArray
+                if (proofs == null || proofs.size() == 0) {
+                    if (strict) return@runCatching V3MintCheck.Rejected
+                    continue
+                }
+                var entrySawAmount = false
+                for (proofElement in proofs) {
+                    val amountElement = proofElement.takeIf { it.isJsonObject }?.asJsonObject?.get("amount")
+                    val value = amountElement?.takeIf {
+                        it.isJsonPrimitive && it.asJsonPrimitive.isNumber
+                    }?.let { runCatching { it.asBigDecimal.longValueExact() }.getOrNull() }
+                    if (value == null || value <= 0 || value > MAX_AMOUNT) {
+                        if (strict) return@runCatching V3MintCheck.Rejected
                         continue
                     }
-                    for (group in groups) {
-                        val pairs = (group as? CborValue.MapValue)?.pairs
-                        if (pairs == null) {
-                            if (strict) return null
-                            continue
-                        }
-                        var sawProofs = false
-                        for ((groupKey, groupValue) in pairs) {
-                            if ((groupKey as? CborValue.Text)?.value != "p") continue
-                            val proofs = (groupValue as? CborValue.ArrayValue)?.values
-                            if (proofs.isNullOrEmpty()) {
-                                if (strict) return null
-                                continue
-                            }
-                            sawProofs = true
-                            for (proof in proofs) {
-                                val amountField = (proof as? CborValue.MapValue)?.pairs?.firstOrNull { (key, _) ->
-                                    (key as? CborValue.Text)?.value == "a"
-                                }?.second
-                                val amount = (amountField as? CborValue.Unsigned)?.value
-                                if (amount == null || amount == 0L || amount > MAX_AMOUNT) {
-                                    if (strict) return null
-                                    continue
-                                }
-                                if (total > MAX_AMOUNT - amount) return null
-                                total += amount
-                                sawAmount = true
-                            }
-                        }
-                        if (strict && !sawProofs) return null
-                    }
+                    entrySawAmount = true
+                }
+                if (!entrySawAmount) continue
+                val rawMint = entry.get("mint")?.takeIf { !it.isJsonNull }
+                val parsedMint = if (rawMint != null) {
+                    rawMint.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                        ?.asString
+                        ?.let(::canonicalMint)
+                        ?: return@runCatching V3MintCheck.Rejected
+                } else {
+                    null
+                }
+                if (sawProofEntry) {
+                    if (parsedMint?.first != canonicalMintUrl) return@runCatching V3MintCheck.Rejected
+                } else {
+                    canonicalMintUrl = parsedMint?.first
+                    mintHost = parsedMint?.second
+                    sawProofEntry = true
                 }
             }
+            V3MintCheck.Valid(mintHost)
+        }.getOrDefault(V3MintCheck.Rejected)
+    }
+
+    /**
+     * Enforces upstream #1172 mint-identity validation on V4 CBOR tokens: rejects non-text or
+     * invalid mint URLs (e.g. userinfo, non-http/https, invalid port) and returns the full host.
+     */
+    private fun verifyV4Mint(payload: ByteArray): V4MintCheck {
+        val root = CborReader(payload).parseComplete() as? CborValue.MapValue
+            ?: return V4MintCheck.UnparsedCbor
+        var mintHost: String? = null
+        for ((key, value) in root.pairs) {
+            if ((key as? CborValue.Text)?.value == "m") {
+                mintHost = canonicalMint((value as? CborValue.Text)?.value)?.second
+                    ?: return V4MintCheck.InvalidMint
+            }
         }
-        return TokenInfo('B', total.takeIf { sawAmount }, unit, mintHost, memo)
+        return V4MintCheck.Valid(mintHost)
     }
 
     /**
@@ -329,21 +289,11 @@ object CashuTokenDecoder {
         return canonical to host
     }
 
-    private fun sanitizeUnit(value: String?): String? =
-        value?.takeIf { it.isNotEmpty() && it.length <= 12 && it.all(Char::isLetterOrDigit) }
-
-    private fun sanitizeMemo(value: String?): String? {
-        if (value == null || value.length > 512) return null
-        return value.filterNot(Char::isISOControl).trim().take(80).takeIf(String::isNotEmpty)
-    }
-
     private val platformMinorUnits: Map<String, Int> by lazy {
         Currency.getAvailableCurrencies().associate { currency ->
             currency.currencyCode to currency.defaultFractionDigits
         }
     }
-
-    private val TOKEN_REGEX = Regex("""(?i:cashu:(?://)?)?cashu[AB][A-Za-z0-9_+/%=-]{6,}""")
 }
 
 private fun decodeTokenUtf8(bytes: ByteArray): String? = runCatching {

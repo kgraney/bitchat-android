@@ -1,7 +1,10 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.PendingEventQueue
+
 /**
- * Thread-safe bounded queue of relay deliveries awaiting a usable WebSocket.
+ * Thread-safe bounded queue of relay deliveries awaiting a usable WebSocket, backed by shared
+ * Rust `bitchat-core`'s [PendingEventQueue] (including in-flight write rescue on disconnect).
  *
  * Queue entries have a local ID rather than using the Nostr event ID: the same signed event may be
  * intentionally published more than once with different relay sets or privacy provenance.
@@ -19,22 +22,30 @@ internal class NostrPendingEventQueue(
         val event: NostrEvent,
         val liveLocationToken: Long?,
         val owner: String? = null,
-        val deliveryGuard: (() -> Boolean)? = null
+        val deliveryGuard: (() -> Boolean)? = null,
+        val enqueuedAtMonoMs: Long = 0L,
+        val expiresAtMonoMs: Long? = null,
+        val retryCount: Int = 0,
+        val requiresLocationAuthorization: Boolean = liveLocationToken != null
     )
 
-    private data class Entry(
-        val queueId: Long,
-        val event: NostrEvent,
-        val pendingRelayUrls: MutableSet<String>,
+    private data class DeliveryMeta(
         val liveLocationToken: Long?,
-        val owner: String? = null,
-        val deliveryGuard: (() -> Boolean)? = null,
-        val expiresAtMonoMs: Long? = null
+        val owner: String?,
+        val deliveryGuard: (() -> Boolean)?,
+        val expiresAtMonoMs: Long?
+    )
+
+    private data class InFlightRecord(
+        val connectionId: Long,
+        val meta: DeliveryMeta
     )
 
     private val lock = Any()
-    private val entries = ArrayDeque<Entry>()
-    private var nextQueueId = 1L
+    private val core = PendingEventQueue(capacity = capacity.toUInt(), maxRetries = 3u)
+    private val metaByQueueId = HashMap<Long, DeliveryMeta>()
+    private val inFlightRecords = HashMap<Pair<String, String>, InFlightRecord>()
+    private val rescuedMeta = HashMap<Pair<String, String>, DeliveryMeta>()
 
     fun enqueue(
         event: NostrEvent,
@@ -44,74 +55,177 @@ internal class NostrPendingEventQueue(
         deliveryGuard: (() -> Boolean)? = null,
         expiresAtMonoMs: Long? = null
     ): Long? {
-        val pendingRelays = relayUrls.filterTo(linkedSetOf()) { it.isNotBlank() }
-        if (pendingRelays.isEmpty()) return null
-
         return synchronized(lock) {
-            val nowMono = monotonicClockMs()
-            pruneExpiredLocked(nowMono)
-            if (expiresAtMonoMs != null && expiresAtMonoMs <= nowMono) return null
-            if (entries.size >= capacity) entries.removeFirst()
-            val queueId = nextQueueId++
-            entries.addLast(
-                Entry(
-                    queueId = queueId,
-                    event = event,
-                    pendingRelayUrls = pendingRelays,
-                    liveLocationToken = liveLocationToken,
-                    owner = owner,
-                    deliveryGuard = deliveryGuard,
-                    expiresAtMonoMs = expiresAtMonoMs
-                )
+            val result = core.enqueue(
+                event = event.toCoreEvent(),
+                relayKeys = relayUrls.toList(),
+                encodedMessage = null,
+                liveLocationToken = liveLocationToken,
+                requiresLocationAuthorization = liveLocationToken != null,
+                owner = owner,
+                nowMs = monotonicClockMs().toOrderedULong(),
+                expiresAtMs = expiresAtMonoMs?.toOrderedULong()
+            )
+            result.droppedQueueIds.forEach { metaByQueueId.remove(it.toLong()) }
+            val queueId = result.queueId?.toLong() ?: return null
+            metaByQueueId[queueId] = DeliveryMeta(
+                liveLocationToken = liveLocationToken,
+                owner = owner,
+                deliveryGuard = deliveryGuard,
+                expiresAtMonoMs = expiresAtMonoMs
             )
             queueId
         }
     }
 
     fun pendingForRelay(relayUrl: String): List<Delivery> = synchronized(lock) {
-        pruneExpiredLocked(monotonicClockMs())
-        entries
-            .asSequence()
-            .filter { relayUrl in it.pendingRelayUrls }
-            .map {
-                Delivery(
-                    queueId = it.queueId,
-                    event = it.event,
-                    liveLocationToken = it.liveLocationToken,
-                    owner = it.owner,
-                    deliveryGuard = it.deliveryGuard
-                )
-            }
-            .toList()
+        val batch = core.pendingForRelay(relayUrl, monotonicClockMs().toOrderedULong())
+        batch.expiredQueueIds.forEach { metaByQueueId.remove(it.toLong()) }
+        batch.deliveries.map { item ->
+            val queueId = item.queueId.toLong()
+            val meta = metaByQueueId[queueId] ?: rescuedMeta[item.event.id to relayUrl]
+            val resolvedToken = item.liveLocationToken ?: meta?.liveLocationToken
+            Delivery(
+                queueId = queueId,
+                event = item.event.toAndroidEvent(),
+                liveLocationToken = resolvedToken,
+                owner = item.owner ?: meta?.owner,
+                deliveryGuard = meta?.deliveryGuard,
+                enqueuedAtMonoMs = item.enqueuedAtMs.fromOrderedULong(),
+                expiresAtMonoMs = meta?.expiresAtMonoMs,
+                retryCount = item.retryCount.toInt(),
+                requiresLocationAuthorization = item.requiresLocationAuthorization || resolvedToken != null
+            )
+        }
     }
 
     fun hasPendingFor(relayUrl: String): Boolean = synchronized(lock) {
-        pruneExpiredLocked(monotonicClockMs())
-        entries.any { relayUrl in it.pendingRelayUrls }
+        core.hasPendingFor(relayUrl, monotonicClockMs().toOrderedULong())
+    }
+
+    fun hasInFlightFor(relayUrl: String): Boolean = synchronized(lock) {
+        core.hasInFlightFor(relayUrl)
     }
 
     fun markDelivered(queueId: Long, relayUrl: String) {
         synchronized(lock) {
-            val iterator = entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                if (entry.queueId != queueId) continue
-                entry.pendingRelayUrls.remove(relayUrl)
-                if (entry.pendingRelayUrls.isEmpty()) iterator.remove()
-                return
+            if (core.markDelivered(queueId.toULong(), relayUrl)) {
+                metaByQueueId.remove(queueId)
+            }
+        }
+    }
+
+    /**
+     * Records a fire-and-forget socket write so that if the connection drops before NIP-01 `OK`
+     * arrives, [requeueInFlightForConnection] can rescue it back into the pending queue.
+     */
+    fun recordInFlightWrite(
+        event: NostrEvent,
+        encodedMessage: String,
+        relayUrl: String,
+        connectionId: Long,
+        liveLocationToken: Long? = null,
+        owner: String? = null,
+        deliveryGuard: (() -> Boolean)? = null,
+        enqueuedAtMonoMs: Long = monotonicClockMs(),
+        expiresAtMonoMs: Long? = null,
+        retryCount: Int = 0
+    ): ULong = synchronized(lock) {
+        val key = event.id to relayUrl
+        rescuedMeta.remove(key)
+        val token = core.recordInFlightWrite(
+            event = event.toCoreEvent(),
+            encodedMessage = encodedMessage,
+            relayKey = relayUrl,
+            connectionId = connectionId.toULong(),
+            requiresLocationAuthorization = liveLocationToken != null,
+            enqueuedAtMs = enqueuedAtMonoMs.toOrderedULong(),
+            expiresAtMs = expiresAtMonoMs?.toOrderedULong(),
+            retryCount = retryCount.coerceAtLeast(0).toUInt()
+        )
+        inFlightRecords[key] = InFlightRecord(
+            connectionId = connectionId,
+            meta = DeliveryMeta(
+                liveLocationToken = liveLocationToken,
+                owner = owner,
+                deliveryGuard = deliveryGuard,
+                expiresAtMonoMs = expiresAtMonoMs
+            )
+        )
+        token
+    }
+
+    fun requeueInFlightForConnection(
+        relayUrl: String,
+        connectionId: Long,
+        poolStillTracked: Boolean,
+        locationAuthorized: Boolean
+    ): Int = synchronized(lock) {
+        val requeued = core.requeueInFlightForConnection(
+            relayKey = relayUrl,
+            connectionId = connectionId.toULong(),
+            poolStillTracked = poolStillTracked,
+            locationAuthorized = locationAuthorized,
+            nowMs = monotonicClockMs().toOrderedULong()
+        ).toInt()
+        val iterator = inFlightRecords.entries.iterator()
+        while (iterator.hasNext()) {
+            val (key, record) = iterator.next()
+            if (key.second == relayUrl && record.connectionId == connectionId) {
+                iterator.remove()
+                if (requeued > 0 && poolStillTracked &&
+                    (record.meta.liveLocationToken == null || locationAuthorized)
+                ) {
+                    rescuedMeta[key] = record.meta
+                }
+            }
+        }
+        requeued
+    }
+
+    fun resolveFireAndForgetOk(eventId: String, relayUrl: String, accepted: Boolean) {
+        synchronized(lock) {
+            val key = eventId to relayUrl
+            inFlightRecords.remove(key)
+            if (accepted) {
+                rescuedMeta.remove(key)
+            }
+            core.resolveFireAndForgetOk(eventId, relayUrl, accepted).forEach { completedId ->
+                metaByQueueId.remove(completedId.toLong())
             }
         }
     }
 
     fun remove(queueId: Long) {
         synchronized(lock) {
-            entries.removeAll { it.queueId == queueId }
+            core.remove(queueId.toULong())
+            metaByQueueId.remove(queueId)
         }
     }
 
     fun removeByOwner(owner: String) {
         synchronized(lock) {
-            entries.removeAll { it.owner == owner }
+            core.removeByOwner(owner).forEach { metaByQueueId.remove(it.toLong()) }
+            val inFlightIter = inFlightRecords.entries.iterator()
+            while (inFlightIter.hasNext()) {
+                val (key, record) = inFlightIter.next()
+                if (record.meta.owner == owner) {
+                    inFlightIter.remove()
+                    core.resolveFireAndForgetOk(key.first, key.second, accepted = true).forEach {
+                        metaByQueueId.remove(it.toLong())
+                    }
+                }
+            }
+            val rescuedIter = rescuedMeta.entries.iterator()
+            while (rescuedIter.hasNext()) {
+                val (key, meta) = rescuedIter.next()
+                if (meta.owner == owner) {
+                    rescuedIter.remove()
+                    core.resolveFireAndForgetOk(key.first, key.second, accepted = true).forEach {
+                        metaByQueueId.remove(it.toLong())
+                    }
+                }
+            }
         }
     }
 
@@ -119,39 +233,63 @@ internal class NostrPendingEventQueue(
     fun removeRelayForOwners(relayUrl: String, owners: Set<String>) {
         if (owners.isEmpty()) return
         synchronized(lock) {
-            val iterator = entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                val entryOwner = entry.owner ?: ""
-                if (entryOwner in owners) {
-                    entry.pendingRelayUrls.remove(relayUrl)
-                    if (entry.pendingRelayUrls.isEmpty()) iterator.remove()
+            core.removeRelayForOwners(relayUrl, owners.toList()).forEach { metaByQueueId.remove(it.toLong()) }
+            val inFlightIter = inFlightRecords.entries.iterator()
+            while (inFlightIter.hasNext()) {
+                val (key, record) = inFlightIter.next()
+                val entryOwner = record.meta.owner ?: ""
+                if (key.second == relayUrl && entryOwner in owners) {
+                    inFlightIter.remove()
+                    core.resolveFireAndForgetOk(key.first, key.second, accepted = true).forEach {
+                        metaByQueueId.remove(it.toLong())
+                    }
+                }
+            }
+            val rescuedIter = rescuedMeta.entries.iterator()
+            while (rescuedIter.hasNext()) {
+                val (key, meta) = rescuedIter.next()
+                val entryOwner = meta.owner ?: ""
+                if (key.second == relayUrl && entryOwner in owners) {
+                    rescuedIter.remove()
+                    core.resolveFireAndForgetOk(key.first, key.second, accepted = true).forEach {
+                        metaByQueueId.remove(it.toLong())
+                    }
                 }
             }
         }
     }
 
+    fun removeRelay(relayUrl: String) {
+        synchronized(lock) {
+            core.removeRelay(relayUrl).forEach { metaByQueueId.remove(it.toLong()) }
+            inFlightRecords.entries.removeIf { it.key.second == relayUrl }
+            rescuedMeta.entries.removeIf { it.key.second == relayUrl }
+        }
+    }
+
     fun removeLiveLocationEvents() {
         synchronized(lock) {
-            entries.removeAll { it.liveLocationToken != null }
+            core.removeLiveLocationEvents().forEach { metaByQueueId.remove(it.toLong()) }
+            inFlightRecords.entries.removeIf { it.value.meta.liveLocationToken != null }
+            rescuedMeta.entries.removeIf { it.value.liveLocationToken != null }
         }
     }
 
     fun clear() {
         synchronized(lock) {
-            entries.clear()
+            core.clear()
+            metaByQueueId.clear()
+            inFlightRecords.clear()
+            rescuedMeta.clear()
         }
     }
 
     internal fun size(): Int = synchronized(lock) {
-        pruneExpiredLocked(monotonicClockMs())
-        entries.size
+        core.len(monotonicClockMs().toOrderedULong()).toInt()
     }
 
-    private fun pruneExpiredLocked(nowMonoMs: Long) {
-        entries.removeAll { entry ->
-            val expiresAt = entry.expiresAtMonoMs
-            expiresAt != null && expiresAt <= nowMonoMs
-        }
-    }
+    /** Order-preserving bijection from signed monotonic [Long] (which may be negative) to [ULong]. */
+    private fun Long.toOrderedULong(): ULong = (this xor Long.MIN_VALUE).toULong()
+
+    private fun ULong.fromOrderedULong(): Long = this.toLong() xor Long.MIN_VALUE
 }

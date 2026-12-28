@@ -428,8 +428,11 @@ fun MessagesList(
 
     VoiceNotesStayInConversation(conversationKey, messages)
 
-    val rowKeys = remember(conversationKey) { MessageRowKeys() }
-    remember(rowKeys, messages) { rowKeys.update(messages) }
+    val rowKeysStore = remember(conversationKey) { MessageRowKeys() }
+    val rowKeys = remember(rowKeysStore, messages) {
+        rowKeysStore.update(messages)
+        rowKeysStore
+    }
 
     val resolvedMentionPeerIdentities = mentionPeerIdentities
         ?: rememberMentionPeerIdentities(messages, conversationKey = conversationKey)
@@ -1022,7 +1025,13 @@ private fun MessageTextWithClickableNicknames(
     imageGallery: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
-    if (message.type != BitchatMessageType.Message) {
+    // Received remote media is never rendered as a media card in public channels.
+    val hasBlockedRemoteMedia = message.remoteMedia != null &&
+        !com.bitchat.core.privacyRemoteMediaAllowsRendering(
+            isPrivate = message.isPrivate,
+            channel = com.bitchat.android.features.media.remote.RemoteMediaService.channelKindFor(message)
+        )
+    if (message.type != BitchatMessageType.Message && !hasBlockedRemoteMedia) {
         com.bitchat.android.ui.media.MediaMessageItem(
             message = message,
             myPeerID = meshService.myPeerID,
@@ -1658,7 +1667,11 @@ private fun IncomingMessageAccessibilityAnnouncer(
 private fun messagePreviewForAccessibility(context: Context, message: BitchatMessage): String {
     return when (message.type) {
         BitchatMessageType.Message ->
-            message.content.replace('\n', ' ').trim().take(120)
+            com.bitchat.android.service.notifications.NotificationTextUtils
+                .sanitizePreview(message.content)
+                .replace('\n', ' ')
+                .trim()
+                .take(120)
         BitchatMessageType.Audio ->
             getStringOrFallback(context, R.string.a11y_incoming_voice_message, "Voice message")
         BitchatMessageType.Image ->

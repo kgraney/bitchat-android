@@ -1,5 +1,6 @@
 package com.bitchat.android.mesh
 
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
@@ -55,7 +56,9 @@ class BluetoothConnectionTracker(
         /** Timestamp of the most recent direct, non-relayed ANNOUNCE on this link (0 if none). */
         val lastObservedAt: Long = 0L,
         /** Server links only: whether the remote central enabled characteristic notifications. */
-        val isSubscribed: Boolean = false
+        val isSubscribed: Boolean = false,
+        /** Negotiated BLE GATT ATT MTU in bytes (defaults to standard 512 B until negotiated). */
+        val mtu: Int = 512
     ) {
         val freshnessAt: Long
             get() = if (lastObservedAt > 0L) lastObservedAt else connectedAt
@@ -68,6 +71,13 @@ class BluetoothConnectionTracker(
                 ConnectionRole.CLIENT -> gatt != null && characteristic != null
                 ConnectionRole.SERVER -> isSubscribed
             }
+
+        /**
+         * Maximum BLE ATT payload bytes for a single write-without-response or notification
+         * (`ATT_MTU - 3`, capped at Android's 512-byte GATT attribute value ceiling).
+         */
+        val maxAttPayloadBytes: Int
+            get() = (mtu - 3).coerceIn(20, 512)
     }
 
     private data class AddressLinks(
@@ -195,7 +205,8 @@ class BluetoothConnectionTracker(
                     device = replaced.device,
                     rssi = replaced.rssi,
                     role = ConnectionRole.SERVER,
-                    isSubscribed = subscribed
+                    isSubscribed = subscribed,
+                    mtu = replaced.mtu
                 )
             )
             replaced
@@ -463,6 +474,7 @@ class BluetoothConnectionTracker(
      * executes in `finally` even if [connectionScope] is cancelled immediately afterward.
      */
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    @SuppressLint("MissingPermission") // Connections only exist if permission was granted
     fun closeClientConnections(connections: List<DeviceConnection>, immediate: Boolean = false) {
         val gatts = connections.mapNotNull { it.takeIf { c -> c.isClient }?.gatt }
         if (gatts.isEmpty()) return
@@ -482,6 +494,7 @@ class BluetoothConnectionTracker(
         }
     }
 
+    @SuppressLint("MissingPermission") // Connections only exist if permission was granted
     private fun closeGatts(gatts: List<BluetoothGatt>) {
         gatts.forEach { gatt ->
             try {

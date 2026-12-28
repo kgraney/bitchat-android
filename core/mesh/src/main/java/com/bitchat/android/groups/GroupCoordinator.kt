@@ -1,5 +1,12 @@
 package com.bitchat.android.groups
 
+import com.bitchat.core.GroupStateTransitionDecision
+import com.bitchat.core.MemberCandidateFfi
+import com.bitchat.core.MemberSelectionResultFfi
+import com.bitchat.core.groupEvaluateStateTransition
+import com.bitchat.core.nicknameCanonical
+import com.bitchat.core.nicknameParseMemberSelector
+import com.bitchat.core.nicknameResolveMemberSelector
 
 data class GroupCommandResult(
     val success: Boolean,
@@ -111,16 +118,16 @@ class GroupCoordinator(
         asAdmin(conversationID) {
             val selector = MemberSelector.parse(rawName)
                 ?: return@asAdmin error(GroupText.USAGE_INVITE)
-            val matches = environment.contacts().filter {
-                selector.matches(it.nickname, it.fingerprint)
+            val candidates = environment.contacts().map {
+                MemberCandidateFfi(id = it.fingerprint, nickname = it.nickname, fingerprintHex = it.fingerprint)
             }
-            when (matches.size) {
-                0 -> error(GroupText.USER_NOT_FOUND, selector.nickname)
-                1 -> invite(conversationID, listOf(matches.single().fingerprint))
-                else -> error(
+            when (val resolved = nicknameResolveMemberSelector(rawName, candidates)) {
+                MemberSelectionResultFfi.None -> error(GroupText.USER_NOT_FOUND, selector.nickname)
+                is MemberSelectionResultFfi.Unique -> invite(conversationID, listOf(resolved.id))
+                is MemberSelectionResultFfi.Ambiguous -> error(
                     GroupText.NAME_AMBIGUOUS,
                     selector.nickname,
-                    MemberSelector.choices(matches.map { it.nickname to it.fingerprint })
+                    resolved.disambiguators.joinToString()
                 )
             }
         }
@@ -144,16 +151,16 @@ class GroupCoordinator(
         asAdmin(conversationID) { record ->
             val selector = MemberSelector.parse(rawName)
                 ?: return@asAdmin error(GroupText.USAGE_REMOVE)
-            val matches = record.group.members.filter {
-                selector.matches(it.nickname, it.fingerprint)
+            val candidates = record.group.members.map {
+                MemberCandidateFfi(id = it.fingerprint, nickname = it.nickname, fingerprintHex = it.fingerprint)
             }
-            when (matches.size) {
-                0 -> error(GroupText.NOT_A_MEMBER, selector.nickname)
-                1 -> remove(conversationID, matches.single().fingerprint)
-                else -> error(
+            when (val resolved = nicknameResolveMemberSelector(rawName, candidates)) {
+                MemberSelectionResultFfi.None -> error(GroupText.NOT_A_MEMBER, selector.nickname)
+                is MemberSelectionResultFfi.Unique -> remove(conversationID, resolved.id)
+                is MemberSelectionResultFfi.Ambiguous -> error(
                     GroupText.NAME_AMBIGUOUS,
                     selector.nickname,
-                    MemberSelector.choices(matches.map { it.nickname to it.fingerprint })
+                    resolved.disambiguators.joinToString()
                 )
             }
         }
@@ -264,7 +271,7 @@ class GroupCoordinator(
     }
 
     fun markSeen(conversationID: String) {
-        if (store.isReady) store.update(conversationID) { it.copy(isUnseen = false) }
+        if (store.isReady) store.markSeen(conversationID)
     }
 
     // Events
@@ -341,22 +348,16 @@ class GroupCoordinator(
         if (!state.verify(existing?.group)) return
 
         val key = GroupKey(state.key)
-        if (existing != null) {
-            // Verification alone proves that a current admin signed this. An admin still must not
-            // replace the founder, and an old state must not undo a newer one.
-            if (!existing.group.hasSameCreator(state.group)) return
-            val step = state.group.epoch - existing.group.epoch
-            if (step !in 0..BitchatGroup.MAX_EPOCH_STEP) return
-            // Two admins changed the group at once. Everyone keeps the smaller key.
-            if (step == 0L && key > existing.key) return
-        } else {
-            val departedEpoch = store.departedEpoch(conversationID)
-            if (departedEpoch != null &&
-                (kind != PendingState.INVITE || state.group.epoch <= departedEpoch)
-            ) {
-                return
-            }
-        }
+        val decision = groupEvaluateStateTransition(
+            sameCreator = existing?.group?.hasSameCreator(state.group) ?: true,
+            incomingEpoch = state.group.epoch.toUInt(),
+            incomingKey = key.bytes,
+            existingEpoch = existing?.group?.epoch?.toUInt(),
+            existingKey = existing?.key?.bytes,
+            departedEpoch = if (existing == null) store.departedEpoch(conversationID)?.toUInt() else null,
+            isInvite = kind == PendingState.INVITE
+        )
+        if (decision != GroupStateTransitionDecision.ACCEPT) return
 
         val ownFingerprint = environment.myFingerprint() ?: return
         if (!state.group.isMember(ownFingerprint)) {
@@ -384,13 +385,13 @@ class GroupCoordinator(
         ) {
             messages.discardSuperseded(conversationID)
         }
-        store.update(conversationID) {
-            // The sender evidently has this state, and only admins hand out states.
-            it.copy(
-                pending = if (it.group.isAdmin(ownFingerprint)) it.pending - senderFingerprint
-                else emptyMap()
-            )
+        // The sender evidently has this state, and only admins hand out states.
+        val toClear = if (accepted.group.isAdmin(ownFingerprint)) {
+            listOf(senderFingerprint)
+        } else {
+            accepted.pending.keys.toList()
         }
+        store.clearPendingKeyDeliveries(conversationID, toClear)
         if (existing == null) {
             announceMembership(accepted.group, senderFingerprint)
         } else {
@@ -515,21 +516,15 @@ class GroupCoordinator(
 /** `@name` or `@name#suffix`, for telling apart people who use the same name. */
 class MemberSelector private constructor(val nickname: String, private val suffix: String) {
     fun matches(nickname: String, fingerprint: String): Boolean =
-        nickname.equals(this.nickname, ignoreCase = true) && fingerprint.endsWith(suffix)
+        nicknameCanonical(nickname) == nicknameCanonical(this.nickname) &&
+            fingerprint.lowercase().endsWith(suffix)
 
     companion object {
-        private val SUFFIX = Regex("^[0-9a-f]{4,64}$")
-
         fun parse(raw: String): MemberSelector? {
-            val text = raw.trim().removePrefix("@")
-            val nickname = text.substringBeforeLast('#')
-            val suffix = text.substringAfterLast('#', "").lowercase()
-            if (nickname.isEmpty()) return null
-            if ('#' in text && !SUFFIX.matches(suffix)) return null
-            return MemberSelector(nickname, suffix)
+            val trimmed = raw.trim().removePrefix("@").trim()
+            val parsed = nicknameParseMemberSelector(raw) ?: return null
+            if ('#' in trimmed && parsed.hexSuffix == null) return null
+            return MemberSelector(parsed.baseName, parsed.hexSuffix.orEmpty())
         }
-
-        fun choices(people: List<Pair<String, String>>): String =
-            people.joinToString { (nickname, fingerprint) -> "@$nickname#${fingerprint.takeLast(8)}" }
     }
 }

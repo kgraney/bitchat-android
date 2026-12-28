@@ -1,6 +1,7 @@
 package com.bitchat.android.ui
 
 import com.bitchat.android.model.BitchatMessage
+import com.bitchat.core.contactIsNostrAlias
 
 internal enum class DirectMessageTransport {
     MESH,
@@ -88,4 +89,4 @@ internal fun buildUnreadConversationSummaries(
 }
 
 private fun isNostrConversationID(value: String): Boolean =
-    value.startsWith("nostr_") || value.startsWith("nostr:")
+    contactIsNostrAlias(value)

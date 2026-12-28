@@ -30,6 +30,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -98,7 +99,7 @@ class NostrDirectMessageHandlerTest {
             application = application,
             state = state,
             privateChatManager = privateChatManager,
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -150,6 +151,54 @@ class NostrDirectMessageHandlerTest {
     }
 
     @Test
+    fun `message received while our clock is wrong arrives once it is corrected`() {
+        val application = RuntimeEnvironment.getApplication()
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val dataManager = DataManager(application)
+        val realNow = System.currentTimeMillis() / 1000
+        var clock = realNow - 30L * 86_400L
+        val forgotten = mutableListOf<String>()
+        val handler = NostrDirectMessageHandler(
+            application = application,
+            state = state,
+            privateChatManager = PrivateChatManager(
+                state = state,
+                messageManager = MessageManager(state),
+                dataManager = dataManager,
+                noiseSessionDelegate = mock<NoiseSessionDelegate>(),
+                strings = EnglishStrings
+            ),
+            updateDeliveryStatus = { _, _, _ -> },
+            scope = scope,
+            repo = GeohashRepository(application, state, dataManager, scope),
+            dataManager = dataManager,
+            seenStoreProvider = { mock<SeenMessageStore>() },
+            nostrTransportProvider = { mock<NostrTransport>() },
+            clockSeconds = { clock },
+            forgetRelayEvent = { forgotten += it }
+        )
+        val recipient = NostrIdentity.generate()
+        val giftWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content = "hello", messageID = "clock")
+            ),
+            sender = NostrIdentity.generate(),
+            recipient = recipient,
+            rumorCreatedAt = realNow.toInt() - 60,
+            giftWrapCreatedAt = realNow.toInt() - 60
+        )
+
+        handler.onGiftWrap(giftWrap, "", recipient)
+        assertEquals(listOf(giftWrap.id), forgotten)
+        assertEquals(0, state.getPrivateChatsValue().values.sumOf { it.size })
+
+        clock = realNow
+        handler.onGiftWrap(giftWrap, "", recipient)
+        waitForMessage(state, "clock")
+        assertEquals(1, forgotten.size)
+    }
+
+    @Test
     fun `blocked geohash sender gets no delivery ack`() {
         val application = RuntimeEnvironment.getApplication()
         val state = ChatState(scope).apply { setNickname("recipient") }
@@ -166,7 +215,7 @@ class NostrDirectMessageHandlerTest {
             application = application,
             state = state,
             privateChatManager = privateChatManager,
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -221,7 +270,7 @@ class NostrDirectMessageHandlerTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -280,7 +329,7 @@ class NostrDirectMessageHandlerTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -381,7 +430,7 @@ class NostrDirectMessageHandlerTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -450,7 +499,7 @@ class NostrDirectMessageHandlerTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,
@@ -561,13 +610,13 @@ class NostrDirectMessageHandlerTest {
         waitForMessage(state, "nostr-dm-1")
 
         handler.onGiftWrap(
-            privateMessageGiftWrap(
+            NostrProtocol.createPrivateMessage(
                 content = "plain nip17 hello",
-                sender = NostrIdentity.generate(),
-                recipient = recipient,
-                rumorCreatedAt = now - 30,
-                giftWrapCreatedAt = now - 5
-            ),
+                recipientPubkey = recipient.publicKeyHex,
+                senderIdentity = NostrIdentity.generate(),
+                format = NostrProtocol.EnvelopeFormat.NIP44_V2,
+                rumorCreatedAt = now - 30
+            ).single(),
             "",
             recipient
         )
@@ -686,6 +735,301 @@ class NostrDirectMessageHandlerTest {
         }
     }
 
+    @Test
+    fun `geohash DM uses domain-separated conversation key that never collides with account DM`() {
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val handler = handlerWithContactNames(state) { "Cedar" }
+        val sender = NostrIdentity.generate()
+        val recipient = NostrIdentity.generate()
+        val now = (System.currentTimeMillis() / 1000).toInt()
+        val accountWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient("from account", "acct-iso-1")
+            ),
+            sender = sender,
+            recipient = recipient,
+            rumorCreatedAt = now - 30,
+            giftWrapCreatedAt = now - 5
+        )
+        val geoWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient("from geohash", "geo-iso-1")
+            ),
+            sender = sender,
+            recipient = recipient,
+            rumorCreatedAt = now - 25,
+            giftWrapCreatedAt = now - 4
+        )
+
+        handler.onGiftWrap(accountWrap, "", recipient)
+        handler.onGiftWrap(geoWrap, "u4pru", recipient)
+        waitForMessage(state, "acct-iso-1")
+        waitForMessage(state, "geo-iso-1")
+
+        val expectedAccountKey = "nostr_${sender.publicKeyHex.take(16)}"
+        val expectedGeoKey = NostrProtocol.geoDmConversationKey(sender.publicKeyHex, "u4pru")
+        org.junit.Assert.assertTrue(expectedAccountKey != expectedGeoKey)
+        val chats = state.getPrivateChatsValue()
+        org.junit.Assert.assertTrue("Account DM must live under account key", chats[expectedAccountKey]?.any { it.id == "acct-iso-1" } == true)
+        org.junit.Assert.assertTrue("Geohash DM must live under geohash-scoped key", chats[expectedGeoKey]?.any { it.id == "geo-iso-1" } == true)
+        assertEquals("u4pru", GeohashConversationRegistry.get(expectedGeoKey))
+        assertEquals(null, GeohashConversationRegistry.get(expectedAccountKey))
+    }
+
+    @Test
+    fun `forged outer gift wrap signature does not poison dedupe for valid event with same id`() {
+        val recipient = NostrIdentity.generate()
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val handler = handlerWithContactNames(state = state) { null }
+        val genuine = textGiftWrap("dedupe-poison-check", recipient)
+        val forged = genuine.copy(sig = "00".repeat(64))
+
+        handler.onGiftWrap(forged, "", recipient)
+        assertEquals(emptyList<String>(), state.getPrivateChatsValue().values.flatten().map { it.id })
+
+        handler.onGiftWrap(genuine, "", recipient)
+        waitForMessage(state, "dedupe-poison-check")
+        assertEquals(
+            listOf("dedupe-poison-check"),
+            state.getPrivateChatsValue().values.flatten().map { it.id }
+        )
+    }
+
+    @Test
+    fun `geohash dm favorite control is rejected and never mutates favorites`() {
+        val app = RuntimeEnvironment.getApplication()
+        val favPrefs = app.getSharedPreferences(
+            "favorites-geodm-reject-${UUID.randomUUID()}",
+            android.content.Context.MODE_PRIVATE
+        )
+        com.bitchat.android.favorites.FavoritesPersistenceService.initializeForTesting(
+            com.bitchat.android.identity.SecureIdentityStateManager(favPrefs, testOnly = true)
+        )
+        val peer = NostrIdentity.generate()
+        val recipient = NostrIdentity.generate()
+        val peerNoiseKey = ByteArray(32) { 0x33 }
+        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateFavoriteStatus(
+            peerNoiseKey, "Peer", true
+        )
+        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKey(
+            peerNoiseKey, peer.npub
+        )
+
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val dataManager = DataManager(app)
+        val nostrTransport = mock<NostrTransport>()
+        val handler = NostrDirectMessageHandler(
+            application = app,
+            state = state,
+            privateChatManager = PrivateChatManager(
+                state = state,
+                messageManager = MessageManager(state),
+                dataManager = dataManager,
+                noiseSessionDelegate = mock<NoiseSessionDelegate>(),
+                strings = EnglishStrings
+            ),
+            updateDeliveryStatus = { _, _, _ -> },
+            scope = scope,
+            repo = GeohashRepository(app, state, dataManager, scope),
+            dataManager = dataManager,
+            seenStoreProvider = { mock<SeenMessageStore>() },
+            nostrTransportProvider = { nostrTransport }
+        )
+        val now = (System.currentTimeMillis() / 1000).toInt()
+        val giftWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                    content = "[FAVORITED]:${peer.npub}",
+                    messageID = "geodm-fav-control"
+                )
+            ),
+            sender = peer,
+            recipient = recipient,
+            rumorCreatedAt = now - 30,
+            giftWrapCreatedAt = now - 5
+        )
+
+        handler.onGiftWrap(giftWrap, "u4pruy", recipient)
+
+        assertEquals(
+            false,
+            com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                .getFavoriteStatus(peerNoiseKey)?.theyFavoritedUs
+        )
+        verify(nostrTransport, never()).sendDeliveryAckGeohash(any(), any(), any())
+        verify(nostrTransport, never()).sendDeliveryAckAccount(any(), any(), any())
+    }
+
+    @Test
+    fun `spoofed unfavorite control naming another peer npub is rejected over nostr`() {
+        val app = RuntimeEnvironment.getApplication()
+        val favPrefs = app.getSharedPreferences(
+            "favorites-spoof-reject-${UUID.randomUUID()}",
+            android.content.Context.MODE_PRIVATE
+        )
+        com.bitchat.android.favorites.FavoritesPersistenceService.initializeForTesting(
+            com.bitchat.android.identity.SecureIdentityStateManager(favPrefs, testOnly = true)
+        )
+        val victim = NostrIdentity.generate()
+        val attacker = NostrIdentity.generate()
+        val recipient = NostrIdentity.generate()
+        val victimNoiseKey = ByteArray(32) { 0x44 }
+        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateFavoriteStatus(
+            victimNoiseKey, "Victim", true
+        )
+        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updatePeerFavoritedUs(
+            victimNoiseKey, true
+        )
+        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKey(
+            victimNoiseKey, victim.npub
+        )
+
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val handler = handlerWithContactNames(state = state) { null }
+        val now = (System.currentTimeMillis() / 1000).toInt()
+        val spoofed = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                    content = "[UNFAVORITED]:${victim.npub}",
+                    messageID = "spoofed-unfav"
+                )
+            ),
+            sender = attacker,
+            recipient = recipient,
+            rumorCreatedAt = now - 30,
+            giftWrapCreatedAt = now - 5
+        )
+
+        handler.onGiftWrap(spoofed, "", recipient)
+
+        assertEquals(
+            true,
+            com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                .getFavoriteStatus(victimNoiseKey)?.theyFavoritedUs
+        )
+    }
+
+    @Test
+    fun `valid account nostr favorite control updates state without sending delivery ack`() {
+        val app = RuntimeEnvironment.getApplication()
+        val favPrefs = app.getSharedPreferences(
+            "favorites-valid-noack-${UUID.randomUUID()}",
+            android.content.Context.MODE_PRIVATE
+        )
+        com.bitchat.android.favorites.FavoritesPersistenceService.initializeForTesting(
+            com.bitchat.android.identity.SecureIdentityStateManager(favPrefs, testOnly = true)
+        )
+        val peer = NostrIdentity.generate()
+        val recipient = NostrIdentity.generate()
+        val peerNoiseKey = ByteArray(32) { 0x55 }
+        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateFavoriteStatus(
+            peerNoiseKey, "Peer", true
+        )
+        com.bitchat.android.favorites.FavoritesPersistenceService.shared.updateNostrPublicKey(
+            peerNoiseKey, peer.npub
+        )
+
+        val state = ChatState(scope).apply { setNickname("recipient") }
+        val dataManager = DataManager(app)
+        val nostrTransport = mock<NostrTransport>()
+        val handler = NostrDirectMessageHandler(
+            application = app,
+            state = state,
+            privateChatManager = PrivateChatManager(
+                state = state,
+                messageManager = MessageManager(state),
+                dataManager = dataManager,
+                noiseSessionDelegate = mock<NoiseSessionDelegate>(),
+                strings = EnglishStrings
+            ),
+            updateDeliveryStatus = { _, _, _ -> },
+            scope = scope,
+            repo = GeohashRepository(app, state, dataManager, scope),
+            dataManager = dataManager,
+            seenStoreProvider = { mock<SeenMessageStore>() },
+            nostrTransportProvider = { nostrTransport }
+        )
+        val now = (System.currentTimeMillis() / 1000).toInt()
+        val giftWrap = privateMessageGiftWrap(
+            content = requireNotNull(
+                NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
+                    content = "[FAVORITED]:${peer.npub}",
+                    messageID = "valid-fav-control"
+                )
+            ),
+            sender = peer,
+            recipient = recipient,
+            rumorCreatedAt = now - 30,
+            giftWrapCreatedAt = now - 5
+        )
+
+        handler.onGiftWrap(giftWrap, "", recipient)
+
+        assertEquals(
+            true,
+            com.bitchat.android.favorites.FavoritesPersistenceService.shared
+                .getFavoriteStatus(peerNoiseKey)?.theyFavoritedUs
+        )
+        verify(nostrTransport, never()).sendDeliveryAckAccount(any(), any(), any())
+        verify(nostrTransport, never()).sendDeliveryAckGeohash(any(), any(), any())
+    }
+
+    @Test
+    fun `signed favorite naming the noise key of a peer we met does not bind the sender npub`() {
+        assertEquals(null, npubBoundAfterSignedFavorite(peerIsKnown = true))
+    }
+
+    @Test
+    fun `signed favorite from a stranger binds the sender npub`() {
+        assertNotNull(npubBoundAfterSignedFavorite(peerIsKnown = false))
+    }
+
+    /** A signed favorite control for a Noise key whose owner we met on the mesh, or never met. */
+    private fun npubBoundAfterSignedFavorite(peerIsKnown: Boolean): String? {
+        val app = RuntimeEnvironment.getApplication()
+        val identities = com.bitchat.android.identity.SecureIdentityStateManager(
+            app.getSharedPreferences("identity-${UUID.randomUUID()}", android.content.Context.MODE_PRIVATE),
+            testOnly = true
+        )
+        val favorites = com.bitchat.android.favorites.FavoritesPersistenceService
+        favorites.initializeForTesting(identities)
+        val directory = com.bitchat.android.services.ContactDirectory
+        val previousProvider = directory.identityManagerProvider
+        directory.identityManagerProvider = { identities }
+        try {
+            val noiseKey = ByteArray(32) { 0x66 }
+            if (peerIsKnown) {
+                val resolver = com.bitchat.android.services.ContactIdentityResolver
+                identities.cachePeerFingerprint(resolver.peerIdForNoiseKey(noiseKey), resolver.fingerprintHex(noiseKey))
+            }
+            val sender = NostrIdentity.generate()
+            val recipient = NostrIdentity.generate()
+            val control = requireNotNull(
+                com.bitchat.android.favorites.FavoriteControlMessage.encodeSigned(
+                    nostrPrivateKeyHex = sender.privateKeyHex,
+                    nostrNpub = sender.npub,
+                    noisePublicKey = noiseKey,
+                    signingPublicKey = ByteArray(32) { 0x67 }
+                )
+            )
+            val now = (System.currentTimeMillis() / 1000).toInt()
+            val giftWrap = privateMessageGiftWrap(
+                content = requireNotNull(
+                    NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content = control, messageID = "signed-fav")
+                ),
+                sender = sender,
+                recipient = recipient,
+                rumorCreatedAt = now - 30,
+                giftWrapCreatedAt = now - 5
+            )
+            handlerWithContactNames(state = ChatState(scope).apply { setNickname("recipient") }) { null }
+                .onGiftWrap(giftWrap, "", recipient)
+            return favorites.shared.getFavoriteStatus(noiseKey)?.peerNostrPublicKey
+        } finally {
+            directory.identityManagerProvider = previousProvider
+        }
+    }
+
     private fun handlerWithContactNames(
         state: ChatState,
         isAppInBackground: () -> Boolean = { false },
@@ -707,7 +1051,7 @@ class NostrDirectMessageHandlerTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(application, state, dataManager, scope),
             dataManager = dataManager,

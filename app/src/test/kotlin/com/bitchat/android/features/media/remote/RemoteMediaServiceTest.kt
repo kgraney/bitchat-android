@@ -16,6 +16,7 @@ import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.services.ConversationRepository
 import com.bitchat.android.services.InMemoryConversationStorageCipher
 import com.bitchat.android.services.MessageRouter
+import com.bitchat.core.PrivacyModeFfi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +76,7 @@ class RemoteMediaServiceTest {
     private val groups = mock<GroupMediaRoute>()
     private val group = GroupIds.peerID(ByteArray(16) { 7 })
     private var isTrusted = true
+    private var privacyMode = PrivacyModeFfi.EVERYDAY
     private var routeReady = CompletableDeferred(true)
     private lateinit var server: MockWebServer
     private lateinit var repository: ConversationRepository
@@ -105,7 +107,8 @@ class RemoteMediaServiceTest {
             router = { router },
             isTrustedSender = { isTrusted },
             scope = scope,
-            groups = groups
+            groups = groups,
+            privacyModeProvider = { privacyMode }
         )
     }
 
@@ -322,6 +325,32 @@ class RemoteMediaServiceTest {
     }
 
     @Test
+    fun `stealth mode blocks auto fetch even for trusted contacts`(): Unit = runBlocking {
+        isTrusted = true
+        privacyMode = PrivacyModeFfi.STEALTH
+        storeMessage(received("stealth", markerFor(jpeg(8, 8)).first))
+
+        service.loadIfTrusted(message("stealth"))
+        service.cancelAll()
+
+        assertNull(loadState("stealth"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `public messages never auto fetch remote media`(): Unit = runBlocking {
+        isTrusted = true
+        privacyMode = PrivacyModeFfi.EVERYDAY
+        val publicMsg = received("pub", markerFor(jpeg(8, 8)).first).copy(isPrivate = false)
+
+        service.loadIfTrusted(publicMsg)
+        service.cancelAll()
+
+        assertNull(loadState("pub"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
     fun `tap loads media from a stranger and can be repeated after a failure`(): Unit = runBlocking {
         isTrusted = false
         val photo = jpeg(8, 8)
@@ -395,7 +424,7 @@ class RemoteMediaServiceTest {
     fun `loadForWalkie downloads and decrypts audio for tuned group member without favorite`(): Unit =
         runBlocking {
             isTrusted = false
-            val audio = "synthetic-walkie-aac-payload".toByteArray()
+            val audio = m4a("synthetic-walkie-aac-payload")
             val (marker, blob) = audioMarkerFor(audio, "voice_0102030405060708.m4a")
             storeMessage(receivedAudio("walkie-tuned", marker), group)
             server.enqueue(MockResponse.Builder().body(Buffer().write(blob)).build())
@@ -434,7 +463,7 @@ class RemoteMediaServiceTest {
     @Test
     fun `loadForWalkie allows trusted sender even when group is not tuned`(): Unit = runBlocking {
         isTrusted = true
-        val audio = "synthetic-trusted-walkie".toByteArray()
+        val audio = m4a("synthetic-trusted-walkie")
         val (marker, blob) = audioMarkerFor(audio, "voice_aabbccddeeff0011.m4a")
         storeMessage(receivedAudio("walkie-trusted", marker), group)
         server.enqueue(MockResponse.Builder().body(Buffer().write(blob)).build())
@@ -492,7 +521,7 @@ class RemoteMediaServiceTest {
     fun `loadForWalkie joins in-progress download without double-downloading`(): Unit = runBlocking {
         isTrusted = true
         routeReady = CompletableDeferred()
-        val audio = "synthetic-shared-download".toByteArray()
+        val audio = m4a("synthetic-shared-download")
         val (marker, blob) = audioMarkerFor(audio, "voice_1122334455667788.m4a")
         storeMessage(receivedAudio("walkie-shared", marker), group)
         server.enqueue(MockResponse.Builder().body(Buffer().write(blob)).build())
@@ -624,6 +653,10 @@ class RemoteMediaServiceTest {
             sealed.referenceAt(server.url("/stored").toString(), "audio/mp4", fileName)
         return reference.encode() to sealed.blob
     }
+
+    private fun m4a(tag: String): ByteArray =
+        byteArrayOf(0, 0, 0, 12, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'M'.code.toByte(), '4'.code.toByte(), 'A'.code.toByte(), ' '.code.toByte()) +
+            tag.toByteArray()
 
     private fun jpeg(width: Int, height: Int): ByteArray = ByteArrayOutputStream().also {
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)

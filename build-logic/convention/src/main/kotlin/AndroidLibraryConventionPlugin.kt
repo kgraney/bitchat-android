@@ -29,7 +29,7 @@ class AndroidLibraryConventionPlugin : Plugin<Project> {
                 targetCompatibility = JavaVersion.VERSION_11
             }
             lint {
-                abortOnError = false
+                abortOnError = true
                 checkReleaseBuilds = false
             }
         }

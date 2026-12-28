@@ -47,7 +47,6 @@ import com.bitchat.android.geohash.GeohashChannel
 import com.bitchat.android.geohash.GeohashChannelLevel
 import com.bitchat.android.geohash.LocationChannelManager
 import com.bitchat.android.nostr.NostrProtocol
-import com.bitchat.android.nostr.PoWPreferenceManager
 import com.bitchat.android.nostr.placefeed.PlaceFeedAuthorTrust
 import com.bitchat.android.nostr.placefeed.PlaceFeedManager
 import com.bitchat.android.nostr.placefeed.PlaceFeedOrganizer
@@ -112,7 +111,7 @@ fun PlaceFeedSheetPresenter(
     val ownPlacePubkey by manager.ownPlacePubkey.collectAsStateWithLifecycle()
     val ownPublicPubkey by manager.ownPublicPubkey.collectAsStateWithLifecycle()
     val ownCellPubkeys by manager.ownCellPubkeys.collectAsStateWithLifecycle()
-    val isMining by PoWPreferenceManager.isMining.collectAsStateWithLifecycle()
+    val isMining by manager.isMining.collectAsStateWithLifecycle()
     val autoLoadMedia by PlaceFeedPreferences.autoLoadMedia.collectAsStateWithLifecycle()
     val nickname by viewModel.nickname.collectAsStateWithLifecycle()
     val blockVersion by DataManager.blockListVersionFlow.collectAsStateWithLifecycle()
@@ -332,7 +331,8 @@ fun PlaceFeedSheetPresenter(
         nowSeconds = nowSeconds,
         autoLoadMedia = autoLoadMedia,
         isSending = isSending,
-        isMining = isMining && isSending,
+        isMining = isMining,
+        onCancelMining = manager::cancelMining,
         metaFor = { post, parentAuthor ->
             PlaceFeedPostMeta(
                 isOwn = isOwn(post.pubkey),

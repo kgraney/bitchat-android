@@ -1,7 +1,6 @@
 package com.bitchat.android.board
 
-import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
-import org.bouncycastle.crypto.signers.Ed25519Signer
+import com.bitchat.core.cryptoEd25519Verify
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
@@ -36,12 +35,7 @@ sealed class BoardWire(
     abstract fun encode(): ByteArray
 
     fun hasValidSignature(): Boolean = try {
-        val message = signingBytes()
-        Ed25519Signer().run {
-            init(false, Ed25519PublicKeyParameters(authorSigningKey, 0))
-            update(message, 0, message.size)
-            verifySignature(signature)
-        }
+        cryptoEd25519Verify(authorSigningKey, signingBytes(), signature)
     } catch (_: RuntimeException) {
         false
     }

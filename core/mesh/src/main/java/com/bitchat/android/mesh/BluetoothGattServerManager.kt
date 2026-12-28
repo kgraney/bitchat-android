@@ -1,5 +1,6 @@
 package com.bitchat.android.mesh
 
+import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
@@ -58,10 +59,12 @@ class BluetoothGattServerManager(
     private var run: CoroutineScope? = null // guarded by lock
     @Volatile private var gattServer: BluetoothGattServer? = null
     @Volatile private var characteristic: BluetoothGattCharacteristic? = null
+    private val linkStreamAssemblers = java.util.concurrent.ConcurrentHashMap<String, BleStreamAssembler>()
 
     /**
      * Disconnect a specific device (used by ConnectionManager to enforce overall limits)
      */
+    @SuppressLint("MissingPermission") // Needs an open server; failures are caught
     fun disconnectDevice(device: BluetoothDevice) {
         try {
             gattServer?.cancelConnection(device)
@@ -98,20 +101,27 @@ class BluetoothGattServerManager(
     /**
      * Stop advertising and close the GATT server, disconnecting everyone on it.
      */
+    @SuppressLint("MissingPermission") // A server only exists if permission was granted
     fun stop() {
         val server = synchronized(lock) {
             run?.cancel() // also stops advertising
             run = null
             gattServer.also { gattServer = null }
-        } ?: return
-
-        // Cancel active server connections synchronously so callers can safely clear tracker
-        // state immediately after stop() returns.
-        connectionTracker.getServerConnections().forEach { connection ->
-            try { server.cancelConnection(connection.device) } catch (_: Exception) { }
         }
-        closeServer(server)
-        Log.i(TAG, "GATT server stopped")
+        if (server != null) {
+            // Cancel active server connections synchronously so callers can safely clear tracker
+            // state immediately after stop() returns.
+            connectionTracker.getServerConnections().forEach { connection ->
+                try { server.cancelConnection(connection.device) } catch (_: Exception) { }
+            }
+            closeServer(server)
+        }
+        // Release per-link stream assemblers
+        linkStreamAssemblers.values.forEach { it.close() }
+        linkStreamAssemblers.clear()
+        if (server != null) {
+            Log.i(TAG, "GATT server stopped")
+        }
     }
 
     private fun closeServer(server: BluetoothGattServer) {
@@ -148,6 +158,7 @@ class BluetoothGattServerManager(
     }
 
     @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission") // Checked in start(); failures are caught
     private fun tryOpenServer(run: CoroutineScope): Boolean {
         val serverCallback = object : BluetoothGattServerCallback() {
             override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
@@ -168,6 +179,7 @@ class BluetoothGattServerManager(
                             linkID = linkID
                         )
                         connectionTracker.addDeviceConnection(device.address, deviceConn)?.let {
+                            linkStreamAssemblers.remove(it.linkID)?.close()
                             delegate?.onDeviceDisconnected(it.device, it.linkID, it.observedPeerID)
                         }
                         if (!run.isActive) {
@@ -198,6 +210,7 @@ class BluetoothGattServerManager(
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         Log.i(TAG, "Disconnected from ${device.address} (server)")
                         val removed = connectionTracker.removeServerConnection(device.address)
+                        removed?.linkID?.let { linkStreamAssemblers.remove(it)?.close() }
                         // Notify delegate about device disconnection using ONLY this link's observed peer
                         delegate?.onDeviceDisconnected(device, removed?.linkID, removed?.observedPeerID)
                     }
@@ -238,12 +251,16 @@ class BluetoothGattServerManager(
                         }
                         return
                     }
-                    val packet = BitchatPacket.fromBinaryData(value)
-                    if (packet != null) {
-                        val peerID = packet.senderID.toHexString(8)
-                        delegate?.onPacketReceived(packet, peerID, device, linkID)
-                    } else {
-                        Log.d(TAG, "Server: Failed to parse packet from ${device.address}, size: ${value.size} bytes")
+                    val assembler = linkStreamAssemblers.computeIfAbsent(linkID) { BleStreamAssembler() }
+                    val frames = assembler.appendChunk(value)
+                    for (frame in frames) {
+                        val packet = BitchatPacket.fromBinaryData(frame)
+                        if (packet != null) {
+                            val peerID = packet.senderID.toHexString(8)
+                            delegate?.onPacketReceived(packet, peerID, device, linkID)
+                        } else {
+                            Log.d(TAG, "Server: Failed to parse packet from ${device.address}, size: ${frame.size} bytes")
+                        }
                     }
                     
                     if (responseNeeded) {
@@ -282,6 +299,7 @@ class BluetoothGattServerManager(
                     // Subscribing again on the same radio link is what a restarted peer looks like.
                     if (connectionTracker.getDeviceConnection(device.address, linkID)?.isSubscribed == true) {
                         connectionTracker.renewServerConnection(device.address, subscribed = true)?.let {
+                            linkStreamAssemblers.remove(it.linkID)?.close()
                             delegate?.onDeviceDisconnected(it.device, it.linkID, it.observedPeerID)
                         }
                         linkID = connectionTracker.getServerLinkID(device.address) ?: return
@@ -312,6 +330,20 @@ class BluetoothGattServerManager(
                     connectionTracker.getServerLinkID(device.address),
                     status
                 )
+            }
+
+            override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+                if (!run.isActive) {
+                    return
+                }
+                val negotiatedMtu = mtu.coerceIn(23, 517)
+                val linkID = connectionTracker.getServerLinkID(device.address)
+                if (linkID != null) {
+                    connectionTracker.updateDeviceConnectionIfCurrent(device.address, linkID) {
+                        it.copy(mtu = negotiatedMtu)
+                    }
+                    Log.d(TAG, "Server: MTU changed for ${device.address} -> $negotiatedMtu")
+                }
             }
         }
         
@@ -379,6 +411,7 @@ class BluetoothGattServerManager(
     /**
      * Advertise until the stack refuses or the caller is cancelled. Returns whether to try again.
      */
+    @SuppressLint("MissingPermission") // Checked in start(); SecurityException is caught
     private suspend fun advertiseUntilFailure(mode: PowerManager.PowerMode): Boolean {
         // While Bluetooth is not ready, Android also says that advertising is not supported.
         if (bluetoothAdapter == null || (bluetoothAdapter.isEnabled && !bluetoothAdapter.isMultipleAdvertisementSupported)) {
@@ -418,7 +451,6 @@ class BluetoothGattServerManager(
                 failure.complete(errorCode)
             }
         }
-
         return try {
             advertiser.startAdvertising(powerManager.getAdvertiseSettings(), data, scanResponse, callback)
             when (failure.await()) {

@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.net.Uri
 import androidx.collection.LruCache
 import androidx.exifinterface.media.ExifInterface
+import com.bitchat.android.model.OutgoingMediaFileName
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -32,7 +33,7 @@ object ImageUtils {
             val newH = (h / scale).toInt().coerceAtLeast(1)
             val scaled = if (scale > 1f) Bitmap.createScaledBitmap(oriented, newW, newH, true) else oriented
             val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
-            val outFile = File(dir, "img_${System.currentTimeMillis()}.jpg")
+            val outFile = File(dir, OutgoingMediaFileName.image())
             FileOutputStream(outFile).use { fos ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality, fos)
             }
@@ -59,7 +60,7 @@ object ImageUtils {
             val newH = (h / scale).toInt().coerceAtLeast(1)
             val scaled = if (scale > 1f) Bitmap.createScaledBitmap(oriented, newW, newH, true) else oriented
             val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
-            val outFile = File(dir, "img_${System.currentTimeMillis()}.jpg")
+            val outFile = File(dir, OutgoingMediaFileName.image())
             FileOutputStream(outFile).use { fos ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality, fos)
             }
@@ -163,7 +164,13 @@ object ImageUtils {
                 cardWidthPx,
             )
             val options = BitmapFactory.Options().apply {
-                inSampleSize = bitmapInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
+                inSampleSize = BoundedImageDecoder.boundedSampleSize(
+                    bounds.outWidth,
+                    bounds.outHeight,
+                    atLeast = bitmapInSampleSize(
+                        bounds.outWidth, bounds.outHeight, reqWidth, reqHeight
+                    )
+                )
             }
             BitmapFactory.decodeFile(path, options)
         }.getOrNull() ?: return null
@@ -174,29 +181,6 @@ object ImageUtils {
     fun clearChatThumbnailCache() {
         chatThumbnailCache.clear()
         ImageBoundsCache.clear()
-    }
-
-    fun decodeSampledFile(path: String, reqWidth: Int, reqHeight: Int): Bitmap? {
-        if (path.isBlank()) return null
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = bitmapInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
-            }
-            BitmapFactory.decodeFile(path, options)
-        }.getOrNull()
-    }
-
-    fun loadBitmapWithExifOrientation(path: String): Bitmap? {
-        return try {
-            val base = BitmapFactory.decodeFile(path) ?: return null
-            val rotation = getRotationDegreesFromExif(path)
-            if (rotation != 0) rotateBitmap(base, rotation) else base
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {

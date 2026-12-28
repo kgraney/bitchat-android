@@ -11,6 +11,7 @@ import com.bitchat.android.model.MessageReactionCodec
 import com.bitchat.android.model.ReactionHistory
 import com.bitchat.android.model.mediaFileName
 import com.bitchat.android.services.PrivateMessageArrivalOrder
+import com.bitchat.core.contactIsNostrAlias
 
 /**
  * Presence-independent presentation state for every retained private conversation, whether with
@@ -256,10 +257,13 @@ internal fun projectGeohashConversationNames(people: List<GeoPerson>): Map<Strin
 internal fun buildConnectedConversationDisplayNames(
     peerNicknames: Map<String, String>,
     connectedPeers: Collection<String>,
-    geohashConversationNames: Map<String, String>
+    geohashConversationNames: Map<String, String>,
+    geohashConversationPubkeys: Map<String, String> = emptyMap()
 ): Map<String, String> {
-    val geohashAliases = geohashConversationNames.entries.map { (pubkey, name) ->
-        "nostr_${pubkey.take(16)}" to name
+    val namesByPubkey = geohashConversationNames.mapKeys { (pubkey, _) -> pubkey.lowercase() }
+    // The key of a location chat cannot be made from the pubkey alone.
+    val geohashAliases = geohashConversationPubkeys.mapNotNull { (conversationID, pubkey) ->
+        namesByPubkey[pubkey.lowercase()]?.let { conversationID to it }
     }
     val meshNames = connectedPeers.mapNotNull { peerID ->
         peerNicknames[peerID]?.let { peerID to it }
@@ -313,13 +317,13 @@ internal fun sortConversationSummaries(
 )
 
 private fun isNostrConversationKey(value: String): Boolean =
-    value.startsWith("nostr_") || value.startsWith("nostr:")
+    contactIsNostrAlias(value)
 
 private fun BitchatMessage.conversationPreview(): String {
     val preview = when (type) {
-        // A reply previews what its author wrote, not the quote, as on iOS.
+        // A reply previews what its author wrote, not the quote, and redacts Cashu / media markers.
         BitchatMessageType.Message -> actionLineOf(this)
-            ?: com.bitchat.android.model.MessageReplyCodec.bodyOf(content)
+            ?: com.bitchat.android.service.notifications.NotificationTextUtils.sanitizePreview(content)
         else -> mediaFileName
     }
     return preview

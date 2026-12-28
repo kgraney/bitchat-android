@@ -76,32 +76,37 @@ class GroupProtocolTest {
     }
 
     @Test
-    fun `a state signed with anything but the current signature is rejected`() {
+    fun `states without any valid signature are rejected while rolling-upgrade 0x07 strips unsigned routing`() {
         val valid = state(adminGroup, author)
         assertNotNull(GroupStatePayload.decode(valid))
-        // Only the field of the older iOS signature is left.
-        assertNull(GroupStatePayload.decode(withoutField(valid, 0x0c)))
-        // The older signature itself carries no weight.
+        // Dropping both signatures is rejected.
+        assertNull(GroupStatePayload.decode(withoutField(withoutField(valid, 0x0c), 0x07)))
+        // Rolling-upgrade compatibility with iOS: a state carrying only 0x07 decodes and verifies
+        // against the legacy signature while stripping unsigned 0x08 Nostr routes.
+        val legacyFull = GroupStatePayload.decode(withoutField(state(fullGroup, founder), 0x0c))!!
+        assertTrue(legacyFull.group.members.all { it.nostrPubkeyHex == null })
+        assertTrue(legacyFull.verify(existing = null))
+        // Current 0x0c signature alone verifies without 0x07.
         val onlyCurrent = GroupStatePayload.decode(withoutField(valid, 0x07))!!
         assertTrue(onlyCurrent.verify(existing = null))
     }
 
     @Test
     fun `every part of a state is covered by its signature`() {
-        val fields = GroupTlv.parse(state(adminGroup, author))!!
-        val covered = fields.filter { it.type != 0x07 }
+        val fields = parseGroupTlv(state(adminGroup, author))!!
+        val covered = fields.filter { it.first != 0x07 }
         assertEquals(11, covered.size)
         covered.forEach { field ->
-            field.value.indices.forEach { index ->
+            field.second.indices.forEach { index ->
                 val changed = fields.map {
-                    if (it !== field) it.type to it.value
-                    else it.type to it.value.copyOf().also { bytes ->
+                    if (it !== field) it
+                    else it.first to it.second.copyOf().also { bytes ->
                         bytes[index] = (bytes[index].toInt() xor 1).toByte()
                     }
                 }
-                val decoded = GroupStatePayload.decode(GroupTlv.encode(changed))
+                val decoded = GroupStatePayload.decode(encodeGroupTlv(changed))
                 assertFalse(
-                    "field ${field.type} byte $index",
+                    "field ${field.first} byte $index",
                     decoded != null && decoded.verify(existing = null)
                 )
             }
@@ -136,22 +141,23 @@ class GroupProtocolTest {
     @Test
     fun `malformed states are rejected`() {
         val valid = state(adminGroup, author)
-        for (length in 0 until valid.size) {
-            assertNull("length $length", GroupStatePayload.decode(valid.copyOf(length)))
+        val v3Only = withoutField(valid, 0x07)
+        for (length in 0 until v3Only.size) {
+            assertNull("length $length", GroupStatePayload.decode(v3Only.copyOf(length)))
         }
-        val fields = GroupTlv.parse(valid)!!.map { it.type to it.value }
+        val fields = parseGroupTlv(valid)!!
         fields.forEach { repeated ->
-            assertNull(GroupStatePayload.decode(GroupTlv.encode(fields + repeated)))
+            assertNull(GroupStatePayload.decode(encodeGroupTlv(fields + repeated)))
         }
         // Unknown fields are left for future versions.
         assertNotNull(
-            GroupStatePayload.decode(GroupTlv.encode(fields + (0x7f to byteArrayOf(1))))
+            GroupStatePayload.decode(encodeGroupTlv(fields + (0x7f to byteArrayOf(1))))
         )
 
         val tooMany = fields.map { (type, value) ->
             if (type == 0x05) type to value.copyOf().also { it[0] = 65 } else type to value
         }
-        assertNull(GroupStatePayload.decode(GroupTlv.encode(tooMany)))
+        assertNull(GroupStatePayload.decode(encodeGroupTlv(tooMany)))
         assertNull(GroupStatePayload.decode(state(plainGroup.copy(epoch = 0), founder)))
         assertNull(GroupStatePayload.decode(state(plainGroup.copy(epoch = 0xffff_ffff), founder)))
         assertNull(GroupStatePayload.decode(state(plainGroup.copy(name = "x".repeat(41)), founder)))
@@ -359,10 +365,10 @@ class GroupProtocolTest {
         change: (List<Pair<Int, ByteArray>>) -> List<Pair<Int, ByteArray>>
     ): ByteArray {
         val envelope = GroupMessageEnvelope.decode(message())!!
-        val aad = groupID + GroupTlv.epochData(7)
+        val aad = groupID + groupEpochData(7)
         val inner = crypt(false, envelope.nonce, aad, envelope.ciphertext)
-        val fields = GroupTlv.parse(inner)!!.map { it.type to it.value }
-        val ciphertext = crypt(true, envelope.nonce, aad, GroupTlv.encode(change(fields)))
+        val fields = parseGroupTlv(inner)!!
+        val ciphertext = crypt(true, envelope.nonce, aad, encodeGroupTlv(change(fields)))
         return GroupMessageEnvelope(groupID, 7, envelope.nonce, ciphertext).encode()
     }
 
@@ -377,8 +383,8 @@ class GroupProtocolTest {
             doFinal(input)
         }
 
-    private fun withoutField(payload: ByteArray, field: Int) = GroupTlv.encode(
-        GroupTlv.parse(payload)!!.filterNot { it.type == field }.map { it.type to it.value }
+    private fun withoutField(payload: ByteArray, field: Int) = encodeGroupTlv(
+        parseGroupTlv(payload)!!.filterNot { it.first == field }
     )
 
     private fun assertDigest(expected: String, payload: ByteArray) {

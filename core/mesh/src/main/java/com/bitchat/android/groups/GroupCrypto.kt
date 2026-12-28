@@ -2,18 +2,30 @@ package com.bitchat.android.groups
 
 import com.bitchat.android.features.voice.LiveVoiceManager
 import com.bitchat.android.model.RemoteMediaReference
-import com.bitchat.android.nostr.NostrCrypto
 import com.bitchat.android.nostr.NostrKeys
 import com.bitchat.android.util.dataFromHexString
-import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.GroupCryptoException as CoreGroupCryptoException
+import com.bitchat.core.GroupMessageEnvelope as CoreGroupMessageEnvelope
+import com.bitchat.core.GroupTlvField as CoreGroupTlvField
+import com.bitchat.core.cryptoEd25519Verify
+import com.bitchat.core.groupCrewTelemetrySigningContent
+import com.bitchat.core.groupDecodeEnvelope
+import com.bitchat.core.groupEncodeEnvelope
+import com.bitchat.core.groupEncodeTlv
+import com.bitchat.core.groupMakeNostrBindingWithEd25519Sig
+import com.bitchat.core.groupMessageSigningPreimages
+import com.bitchat.core.groupNostrBindingContent
+import com.bitchat.core.groupOpenMessage
+import com.bitchat.core.groupParseTlv
+import com.bitchat.core.groupSealMessageWithSignatures
+import com.bitchat.core.groupShouldIncludeNostrBinding
+import java.nio.ByteBuffer
 import java.security.SecureRandom
-import org.bouncycastle.crypto.modes.ChaCha20Poly1305
-import org.bouncycastle.crypto.params.AEADParameters
-import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
-import org.bouncycastle.crypto.params.KeyParameter
-import org.bouncycastle.crypto.signers.Ed25519Signer
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
-/** Cleartext framing of a group message. Only the group ID, epoch and nonce are readable. */
+/** Cleartext framing of a group message, encoded/decoded via `bitchat-core`. */
 class GroupMessageEnvelope(
     val groupID: ByteArray,
     val epoch: Long,
@@ -26,36 +38,27 @@ class GroupMessageEnvelope(
      */
     val isSilentTelemetry: Boolean = false
 ) {
-    fun encode(): ByteArray = GroupTlv.encode(
-        buildList {
-            add(FIELD_GROUP_ID to groupID)
-            add(FIELD_EPOCH to GroupTlv.epochData(epoch))
-            add(FIELD_NONCE to nonce)
-            add(FIELD_CIPHERTEXT to ciphertext)
-            if (isSilentTelemetry) add(FIELD_SILENT_TELEMETRY to byteArrayOf(SILENT_TELEMETRY))
-        }
+    internal fun toCore(): CoreGroupMessageEnvelope = CoreGroupMessageEnvelope(
+        groupId = groupID,
+        epoch = epoch.toUInt(),
+        nonce = nonce,
+        ciphertext = ciphertext,
+        isSilentTelemetry = isSilentTelemetry
     )
 
-    companion object {
-        private const val FIELD_GROUP_ID = 0x01
-        private const val FIELD_EPOCH = 0x02
-        private const val FIELD_NONCE = 0x03
-        private const val FIELD_CIPHERTEXT = 0x04
-        private const val FIELD_SILENT_TELEMETRY = 0x05
-        private const val SILENT_TELEMETRY: Byte = 0x01
+    fun encode(): ByteArray = groupEncodeEnvelope(toCore())
 
-        fun decode(data: ByteArray): GroupMessageEnvelope? {
-            val values = GroupTlv.parse(data)?.associate { it.type to it.value } ?: return null
-            return GroupMessageEnvelope(
-                values[FIELD_GROUP_ID]?.takeIf { it.size == BitchatGroup.GROUP_ID_LENGTH }
-                    ?: return null,
-                values[FIELD_EPOCH]?.let(GroupTlv::epoch) ?: return null,
-                values[FIELD_NONCE]?.takeIf { it.size == 12 } ?: return null,
-                values[FIELD_CIPHERTEXT]?.takeIf { it.size > 16 } ?: return null,
-                isSilentTelemetry = values[FIELD_SILENT_TELEMETRY]
-                    ?.contentEquals(byteArrayOf(SILENT_TELEMETRY)) == true
-            )
-        }
+    companion object {
+        fun decode(data: ByteArray): GroupMessageEnvelope? =
+            groupDecodeEnvelope(data)?.let { core ->
+                GroupMessageEnvelope(
+                    groupID = core.groupId,
+                    epoch = core.epoch.toLong(),
+                    nonce = core.nonce,
+                    ciphertext = core.ciphertext,
+                    isSilentTelemetry = core.isSilentTelemetry
+                )
+            }
     }
 }
 
@@ -67,6 +70,7 @@ sealed class GroupCryptoException(message: String) : Exception(message) {
     class BadSenderSignature : GroupCryptoException("bad group sender signature")
 }
 
+/** Group message AEAD seal/open, Ed25519 signing/verification, and Nostr binding via `bitchat-core`. */
 object GroupCrypto {
     private const val FIELD_MESSAGE_ID = 0x01
     private const val FIELD_SENDER_SIGNING_KEY = 0x02
@@ -84,20 +88,9 @@ object GroupCrypto {
     private const val FIELD_WALKIE_PTT = 0x0e
     private const val FIELD_WALKIE_PTT_SIGNATURE = 0x0f
 
-    private const val MAX_MESSAGE_ID_BYTES = 128
-    private val MESSAGE_SIGNING_DOMAIN = "bitchat-group-msg-v2".toByteArray()
-    private val NOSTR_BINDING_DOMAIN = "bitchat-group-nostr-bind-v1".toByteArray()
-    private val CREW_TELEMETRY_DOMAIN = "bitchat-crew-v1".toByteArray()
     private val WALKIE_PTT_DOMAIN = "bitchat-walkie-v1".toByteArray()
     private val random = SecureRandom()
 
-    /**
-     * Encrypts a message for everyone holding [key] and signs it as its author. Returns the
-     * payload of a [com.bitchat.android.protocol.MessageType.GROUP_MESSAGE] packet.
-     *
-     * A Crew Mode pin or check-in gets a signature of its own, so that it cannot be moved to
-     * another message. A pin without text is marked as silent in the cleartext envelope.
-     */
     @Throws(GroupCryptoException::class)
     fun sealMessage(
         content: String,
@@ -114,17 +107,23 @@ object GroupCrypto {
         nonce: ByteArray = ByteArray(12).also(random::nextBytes),
         sign: (ByteArray) -> ByteArray?
     ): ByteArray {
-        if (!isValidMessageID(messageID)) throw GroupCryptoException.MalformedPayload()
-        val locationBytes = crew?.location?.encode()
-        val checkInBytes = crew?.checkIn?.encode()
-        val telemetrySignature = if (crew != null) {
-            sign(
-                crewTelemetrySigningContent(
-                    groupID, epoch, messageID, timestampMs, locationBytes, checkInBytes
-                )
-            )?.takeIf { it.size == 64 } ?: throw GroupCryptoException.SigningFailed()
-        } else {
-            null
+        val coreCrew = crew?.toCore()
+        val preimages = try {
+            groupMessageSigningPreimages(
+                groupId = groupID,
+                epoch = epoch.toUInt(),
+                messageId = messageID,
+                senderNickname = senderNickname,
+                timestampMs = timestampMs,
+                content = content,
+                crew = coreCrew
+            )
+        } catch (error: CoreGroupCryptoException) {
+            throw mapError(error)
+        }
+
+        val telemetrySignature = preimages.crewTelemetryPreimage?.let { preimage ->
+            sign(preimage)?.takeIf { it.size == 64 } ?: throw GroupCryptoException.SigningFailed()
         }
         val walkiePttBytes = walkiePtt?.encode()
         val walkiePttSignature = if (walkiePttBytes != null) {
@@ -134,43 +133,80 @@ object GroupCrypto {
         } else {
             null
         }
-        val signature = sign(
-            signingContent(groupID, epoch, messageID, senderNickname, timestampMs, content)
-        )
-        val legacySignature = sign(
-            IosLegacySignatures.messageContent(groupID, epoch, messageID, timestampMs, content)
-        )
-        if (signature?.size != 64 || legacySignature?.size != 64) {
+        val signature = sign(preimages.signatureV2Preimage)?.takeIf { it.size == 64 }
+        val legacySignature = sign(preimages.legacyV1Preimage)?.takeIf { it.size == 64 }
+        if (signature == null || legacySignature == null) {
             throw GroupCryptoException.SigningFailed()
         }
+
+        if (walkiePttBytes == null) {
+            return try {
+                groupSealMessageWithSignatures(
+                    content = content,
+                    messageId = messageID,
+                    senderNickname = senderNickname,
+                    senderSigningKey = senderSigningKey,
+                    senderNostrBinding = senderNostrBinding?.toCore(),
+                    timestampMs = timestampMs,
+                    groupId = groupID,
+                    epoch = epoch.toUInt(),
+                    key = key,
+                    crew = coreCrew,
+                    nonce = nonce,
+                    signatureV2 = signature,
+                    legacySignatureV1 = legacySignature,
+                    telemetrySignature = telemetrySignature
+                )
+            } catch (error: CoreGroupCryptoException) {
+                throw mapError(error)
+            }
+        }
+
+        // `bitchat-core` does not yet carry Walkie PTT fields 0x0E/0x0F in
+        // `groupSealMessageWithSignatures`, so assemble the inner TLV via `groupEncodeTlv`
+        // and wrap the envelope via `groupEncodeEnvelope` while keeping exact wire parity.
         return try {
             val fields = mutableListOf(
-                FIELD_MESSAGE_ID to messageID.toByteArray(),
-                FIELD_SENDER_SIGNING_KEY to senderSigningKey,
-                FIELD_SENDER_NICKNAME to senderNickname.toByteArray(),
-                FIELD_TIMESTAMP to GroupTlv.timestampData(timestampMs),
-                FIELD_CONTENT to content.toByteArray(),
-                FIELD_IOS_LEGACY_SIGNATURE to legacySignature,
-                FIELD_SIGNATURE_V2 to signature
+                CoreGroupTlvField(FIELD_MESSAGE_ID.toUByte(), messageID.toByteArray()),
+                CoreGroupTlvField(FIELD_SENDER_SIGNING_KEY.toUByte(), senderSigningKey),
+                CoreGroupTlvField(FIELD_SENDER_NICKNAME.toUByte(), senderNickname.toByteArray()),
+                CoreGroupTlvField(FIELD_TIMESTAMP.toUByte(), timestampData(timestampMs)),
+                CoreGroupTlvField(FIELD_CONTENT.toUByte(), content.toByteArray()),
+                CoreGroupTlvField(FIELD_IOS_LEGACY_SIGNATURE.toUByte(), legacySignature),
+                CoreGroupTlvField(FIELD_SIGNATURE_V2.toUByte(), signature)
             )
-            senderNostrBinding?.let {
-                fields += FIELD_NOSTR_PUBKEY to it.nostrPubkey
-                fields += FIELD_NOSTR_ED25519_SIGNATURE to it.ed25519Signature
-                fields += FIELD_NOSTR_SCHNORR_SIGNATURE to it.schnorrSignature
+            if (groupShouldIncludeNostrBinding(coreCrew)) {
+                senderNostrBinding?.let {
+                    fields += CoreGroupTlvField(FIELD_NOSTR_PUBKEY.toUByte(), it.nostrPubkey)
+                    fields += CoreGroupTlvField(FIELD_NOSTR_ED25519_SIGNATURE.toUByte(), it.ed25519Signature)
+                    fields += CoreGroupTlvField(FIELD_NOSTR_SCHNORR_SIGNATURE.toUByte(), it.schnorrSignature)
+                }
             }
-            locationBytes?.let { fields += FIELD_CREW_LOCATION to it }
-            checkInBytes?.let { fields += FIELD_CREW_CHECK_IN to it }
-            telemetrySignature?.let { fields += FIELD_CREW_TELEMETRY_SIGNATURE to it }
-            walkiePttBytes?.let { fields += FIELD_WALKIE_PTT to it }
-            walkiePttSignature?.let { fields += FIELD_WALKIE_PTT_SIGNATURE to it }
+            crew?.location?.encode()?.let {
+                fields += CoreGroupTlvField(FIELD_CREW_LOCATION.toUByte(), it)
+            }
+            crew?.checkIn?.encode()?.let {
+                fields += CoreGroupTlvField(FIELD_CREW_CHECK_IN.toUByte(), it)
+            }
+            telemetrySignature?.let {
+                fields += CoreGroupTlvField(FIELD_CREW_TELEMETRY_SIGNATURE.toUByte(), it)
+            }
+            fields += CoreGroupTlvField(FIELD_WALKIE_PTT.toUByte(), walkiePttBytes)
+            fields += CoreGroupTlvField(FIELD_WALKIE_PTT_SIGNATURE.toUByte(), requireNotNull(walkiePttSignature))
+
+            val innerTlv = groupEncodeTlv(fields)
             val ciphertext = crypt(
-                encrypt = true, key, nonce, additionalData(groupID, epoch), GroupTlv.encode(fields)
+                encrypt = true,
+                key = key,
+                nonce = nonce,
+                aad = additionalData(groupID, epoch),
+                input = innerTlv
             )
             GroupMessageEnvelope(
-                groupID,
-                epoch,
-                nonce,
-                ciphertext,
+                groupID = groupID,
+                epoch = epoch,
+                nonce = nonce,
+                ciphertext = ciphertext,
                 isSilentTelemetry = content.isBlank() && crew?.location != null && crew.checkIn == null
             ).encode()
         } catch (_: Exception) {
@@ -183,75 +219,124 @@ object GroupCrypto {
      * author is in the roster: any holder of the group key can encrypt under a key of their own.
      */
     @Throws(GroupCryptoException::class)
-    fun openMessage(envelope: GroupMessageEnvelope, key: ByteArray): GroupMessagePlaintext {
+    fun openMessage(envelope: GroupMessageEnvelope, key: ByteArray): GroupMessagePlaintext = try {
+        val opened = groupOpenMessage(envelope.toCore(), key)
+        val (walkiePtt, hasWalkiePttExtension) = extractWalkiePtt(
+            envelope = envelope,
+            key = key,
+            messageID = opened.messageId,
+            timestampMs = opened.timestampMs,
+            content = opened.content,
+            senderSigningKey = opened.senderSigningKey
+        )
+        GroupMessagePlaintext(
+            messageID = opened.messageId,
+            senderSigningKey = opened.senderSigningKey,
+            senderNickname = opened.senderNickname,
+            timestampMs = opened.timestampMs,
+            content = opened.content,
+            senderNostrPubkeyHex = opened.senderNostrPubkeyHex,
+            crew = opened.crew?.let(CrewTelemetry::fromCore),
+            walkiePtt = walkiePtt,
+            hasWalkiePttExtension = hasWalkiePttExtension
+        )
+    } catch (error: CoreGroupCryptoException) {
+        throw mapError(error)
+    }
+
+    fun makeNostrBinding(
+        signingKey: ByteArray,
+        identity: NostrKeys,
+        sign: (ByteArray) -> ByteArray?
+    ): SignedNostrBinding? {
+        val pubkey = fixedHex(identity.publicKeyHex) ?: return null
+        val privkey = fixedHex(identity.privateKeyHex) ?: return null
+        val content = groupNostrBindingContent(signingKey, pubkey) ?: return null
+        val ed25519 = sign(content)?.takeIf { it.size == 64 } ?: return null
+        return groupMakeNostrBindingWithEd25519Sig(signingKey, ed25519, privkey)
+            ?.let(SignedNostrBinding::fromCore)
+    }
+
+    fun verify(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
+        if (signature.size != 64 || publicKey.size != 32) return false
+        return cryptoEd25519Verify(publicKey, data, signature)
+    }
+
+    internal fun crewTelemetrySigningContent(
+        groupID: ByteArray,
+        epoch: Long,
+        messageID: String,
+        timestampMs: Long,
+        locationBytes: ByteArray?,
+        checkInBytes: ByteArray?
+    ): ByteArray = requireNotNull(
+        groupCrewTelemetrySigningContent(
+            groupId = groupID,
+            epoch = epoch.toUInt(),
+            messageId = messageID,
+            timestampMs = timestampMs,
+            locationBytes = locationBytes,
+            checkInBytes = checkInBytes
+        )
+    )
+
+    /** Bytes covered by a Walkie PTT v1 signature, binding the burst metadata to this message. */
+    internal fun walkiePttSigningContent(
+        groupID: ByteArray,
+        epoch: Long,
+        messageID: String,
+        timestampMs: Long,
+        pttBytes: ByteArray
+    ): ByteArray {
+        require(pttBytes.size <= 0xFF)
+        val messageIDBytes = messageID.toByteArray()
+        return ByteBuffer.allocate(
+            WALKIE_PTT_DOMAIN.size + groupID.size + 4 + 4 + messageIDBytes.size + 8 + 1 + pttBytes.size
+        ).apply {
+            put(WALKIE_PTT_DOMAIN)
+            put(groupID)
+            putInt(epoch.toInt())
+            putInt(messageIDBytes.size)
+            put(messageIDBytes)
+            putLong(timestampMs)
+            put(pttBytes.size.toByte())
+            put(pttBytes)
+        }.array()
+    }
+
+    /**
+     * Extracts and verifies optional Walkie PTT v1 extension fields (`0x0E` / `0x0F`) from an
+     * envelope already authenticated by `bitchat-core`'s [groupOpenMessage].
+     */
+    private fun extractWalkiePtt(
+        envelope: GroupMessageEnvelope,
+        key: ByteArray,
+        messageID: String,
+        timestampMs: Long,
+        content: String,
+        senderSigningKey: ByteArray
+    ): Pair<WalkiePttPayload?, Boolean> {
         val inner = try {
             crypt(
                 encrypt = false,
-                key,
-                envelope.nonce,
-                additionalData(envelope.groupID, envelope.epoch),
-                envelope.ciphertext
+                key = key,
+                nonce = envelope.nonce,
+                aad = additionalData(envelope.groupID, envelope.epoch),
+                input = envelope.ciphertext
             )
         } catch (_: Exception) {
-            throw GroupCryptoException.DecryptionFailed()
+            return null to false
         }
-        val parsed = GroupTlv.parse(inner) ?: throw GroupCryptoException.MalformedPayload()
-        val values = parsed.associate { it.type to it.value }
-        fun text(field: Int) = values[field]?.let(GroupTlv::strictUtf8)
-            ?: throw GroupCryptoException.MalformedPayload()
-        fun bytes(field: Int, size: Int) = values[field]?.takeIf { it.size == size }
-
-        val messageID = text(FIELD_MESSAGE_ID)
-        if (!isValidMessageID(messageID)) throw GroupCryptoException.MalformedPayload()
-        val nickname = text(FIELD_SENDER_NICKNAME)
-        val content = text(FIELD_CONTENT)
-        val signingKey = bytes(FIELD_SENDER_SIGNING_KEY, 32)
-            ?: throw GroupCryptoException.MalformedPayload()
-        val timestampMs = values[FIELD_TIMESTAMP]?.let(GroupTlv::timestamp)
-            ?: throw GroupCryptoException.MalformedPayload()
-        val signature = bytes(FIELD_SIGNATURE_V2, 64)
-            ?: throw GroupCryptoException.MalformedPayload()
-
-        val signed = signingContent(
-            envelope.groupID, envelope.epoch, messageID, nickname, timestampMs, content
-        )
-        if (!verify(signature, signed, signingKey)) throw GroupCryptoException.BadSenderSignature()
-
-        // An unproven Nostr key is ignored, not fatal: it only offers an additional route.
-        val nostrPubkeyHex = bytes(FIELD_NOSTR_PUBKEY, 32)?.let { pubkey ->
-            SignedNostrBinding(
-                pubkey,
-                bytes(FIELD_NOSTR_ED25519_SIGNATURE, 64) ?: return@let null,
-                bytes(FIELD_NOSTR_SCHNORR_SIGNATURE, 64) ?: return@let null
-            )
-        }?.takeIf { verifyNostrBinding(it, signingKey) }?.nostrPubkeyHex
-
-        // As on iOS, the last extension field of the right size counts and others are skipped.
-        fun lastField(field: Int, size: Int) =
-            parsed.lastOrNull { it.type == field && it.value.size == size }?.value
-        // Telemetry without a valid signature of its author is dropped. The text still counts.
-        val locationBytes = lastField(FIELD_CREW_LOCATION, CrewLocationBeacon.WIRE_SIZE)
-        val checkInBytes = lastField(FIELD_CREW_CHECK_IN, CrewCheckInPayload.WIRE_SIZE)
-        val telemetryIsSigned = (locationBytes != null || checkInBytes != null) &&
-            lastField(FIELD_CREW_TELEMETRY_SIGNATURE, 64)?.let { telemetrySignature ->
-                verify(
-                    telemetrySignature,
-                    crewTelemetrySigningContent(
-                        envelope.groupID,
-                        envelope.epoch,
-                        messageID,
-                        timestampMs,
-                        locationBytes,
-                        checkInBytes
-                    ),
-                    signingKey
-                )
-            } == true
-
-        // Walkie PTT metadata without a valid author signature or matching voice burst ID is dropped.
+        val parsed = groupParseTlv(inner) ?: return null to false
         val hasWalkiePttExtension = parsed.any {
-            it.type == FIELD_WALKIE_PTT || it.type == FIELD_WALKIE_PTT_SIGNATURE
+            val tag = it.fieldType.toInt()
+            tag == FIELD_WALKIE_PTT || tag == FIELD_WALKIE_PTT_SIGNATURE
         }
+        if (!hasWalkiePttExtension) return null to false
+
+        fun lastField(field: Int, size: Int) =
+            parsed.lastOrNull { it.fieldType.toInt() == field && it.value.size == size }?.value
+
         val walkiePttBytes = lastField(FIELD_WALKIE_PTT, WalkiePttPayload.WIRE_SIZE)
         val walkiePttSignature = lastField(FIELD_WALKIE_PTT_SIGNATURE, 64)
         val walkiePtt = if (walkiePttBytes != null && walkiePttSignature != null) {
@@ -265,7 +350,7 @@ object GroupCrypto {
                         timestampMs,
                         walkiePttBytes
                     ),
-                    signingKey
+                    senderSigningKey
                 ) && run {
                     // The local name, without any directories, is what names the burst from here on.
                     val contentBurstID = RemoteMediaReference.parse(content)?.let { ref ->
@@ -277,146 +362,15 @@ object GroupCrypto {
         } else {
             null
         }
-
-        return GroupMessagePlaintext(
-            messageID,
-            signingKey,
-            nickname,
-            timestampMs,
-            content,
-            nostrPubkeyHex,
-            crew = if (telemetryIsSigned) {
-                CrewTelemetry.of(
-                    locationBytes?.let(CrewLocationBeacon::decode),
-                    checkInBytes?.let(CrewCheckInPayload::decode)
-                )
-            } else {
-                null
-            },
-            walkiePtt = walkiePtt,
-            hasWalkiePttExtension = hasWalkiePttExtension
-        )
+        return walkiePtt to true
     }
 
-    fun makeNostrBinding(
-        signingKey: ByteArray,
-        identity: NostrKeys,
-        sign: (ByteArray) -> ByteArray?
-    ): SignedNostrBinding? {
-        val pubkey = fixedHex(identity.publicKeyHex) ?: return null
-        val content = concat(NOSTR_BINDING_DOMAIN, signingKey, pubkey)
-        val ed25519 = sign(content)?.takeIf { it.size == 64 } ?: return null
-        val schnorr = NostrCrypto.schnorrSign(sha256(content), identity.privateKeyHex)
-            .dataFromHexString()?.takeIf { it.size == 64 } ?: return null
-        return SignedNostrBinding(pubkey, ed25519, schnorr)
-    }
-
-    /** Both keys must sign, so neither a member nor a relay can claim someone else's key. */
-    fun verifyNostrBinding(binding: SignedNostrBinding, signingKey: ByteArray): Boolean {
-        val content = concat(NOSTR_BINDING_DOMAIN, signingKey, binding.nostrPubkey)
-        return verify(binding.ed25519Signature, content, signingKey) &&
-            NostrCrypto.schnorrVerify(
-                sha256(content),
-                binding.schnorrSignature.hexEncodedString(),
-                binding.nostrPubkeyHex
-            )
-    }
-
-    fun verify(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
-        if (signature.size != 64 || publicKey.size != 32) return false
-        return try {
-            Ed25519Signer().run {
-                init(false, Ed25519PublicKeyParameters(publicKey, 0))
-                update(data, 0, data.size)
-                verifySignature(signature)
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /**
-     * Bytes covered by message signature v2. Length prefixes and the nickname are what v1 lacked:
-     * without them another member could rename the author or shift text between fields.
-     */
-    internal fun signingContent(
-        groupID: ByteArray,
-        epoch: Long,
-        messageID: String,
-        senderNickname: String,
-        timestampMs: Long,
-        content: String
-    ): ByteArray {
-        fun prefixed(text: String) = text.toByteArray().let { GroupTlv.uint32(it.size) + it }
-        return concat(
-            MESSAGE_SIGNING_DOMAIN,
-            groupID,
-            GroupTlv.epochData(epoch),
-            prefixed(messageID),
-            prefixed(senderNickname),
-            GroupTlv.timestampData(timestampMs),
-            prefixed(content)
-        )
-    }
-
-    /**
-     * Bytes covered by a Crew Mode telemetry signature. Matches iOS: the message ID has no length
-     * prefix, and each telemetry field one length byte, zero when the field is absent.
-     */
-    internal fun crewTelemetrySigningContent(
-        groupID: ByteArray,
-        epoch: Long,
-        messageID: String,
-        timestampMs: Long,
-        locationBytes: ByteArray?,
-        checkInBytes: ByteArray?
-    ): ByteArray {
-        val location = locationBytes ?: ByteArray(0)
-        val checkIn = checkInBytes ?: ByteArray(0)
-        require(location.size <= 0xFF && checkIn.size <= 0xFF)
-        return concat(
-            CREW_TELEMETRY_DOMAIN,
-            groupID,
-            GroupTlv.epochData(epoch),
-            messageID.toByteArray(),
-            GroupTlv.timestampData(timestampMs),
-            byteArrayOf(location.size.toByte()),
-            location,
-            byteArrayOf(checkIn.size.toByte()),
-            checkIn
-        )
-    }
-
-    /** Bytes covered by a Walkie PTT v1 signature, binding the burst metadata to this message. */
-    internal fun walkiePttSigningContent(
-        groupID: ByteArray,
-        epoch: Long,
-        messageID: String,
-        timestampMs: Long,
-        pttBytes: ByteArray
-    ): ByteArray {
-        require(pttBytes.size <= 0xFF)
-        val messageIDBytes = messageID.toByteArray()
-        return concat(
-            WALKIE_PTT_DOMAIN,
-            groupID,
-            GroupTlv.epochData(epoch),
-            GroupTlv.uint32(messageIDBytes.size),
-            messageIDBytes,
-            GroupTlv.timestampData(timestampMs),
-            byteArrayOf(pttBytes.size.toByte()),
-            pttBytes
-        )
-    }
-
-    private fun isValidMessageID(messageID: String): Boolean =
-        messageID.isNotEmpty() &&
-            messageID.toByteArray().size <= MAX_MESSAGE_ID_BYTES &&
-            messageID.none { it.code < 0x20 || it.code == 0x7f }
+    private fun timestampData(timestampMs: Long): ByteArray =
+        ByteBuffer.allocate(8).putLong(timestampMs).array()
 
     /** Binds the readable header, so ciphertext cannot be replayed in another group or epoch. */
     private fun additionalData(groupID: ByteArray, epoch: Long): ByteArray =
-        concat(groupID, GroupTlv.epochData(epoch))
+        ByteBuffer.allocate(groupID.size + 4).put(groupID).putInt(epoch.toInt()).array()
 
     private fun crypt(
         encrypt: Boolean,
@@ -425,11 +379,27 @@ object GroupCrypto {
         aad: ByteArray,
         input: ByteArray
     ): ByteArray {
-        val cipher = ChaCha20Poly1305()
-        cipher.init(encrypt, AEADParameters(KeyParameter(key), 128, nonce, aad))
-        val output = ByteArray(cipher.getOutputSize(input.size))
-        var length = cipher.processBytes(input, 0, input.size, output, 0)
-        length += cipher.doFinal(output, length)
-        return output.copyOf(length)
+        val cipher = Cipher.getInstance("ChaCha20-Poly1305")
+        cipher.init(
+            if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE,
+            SecretKeySpec(key, "ChaCha20"),
+            IvParameterSpec(nonce)
+        )
+        cipher.updateAAD(aad)
+        return cipher.doFinal(input)
     }
+
+    private fun mapError(error: CoreGroupCryptoException): GroupCryptoException = when (error) {
+        is CoreGroupCryptoException.MalformedPayload -> GroupCryptoException.MalformedPayload()
+        is CoreGroupCryptoException.SigningFailed -> GroupCryptoException.SigningFailed()
+        is CoreGroupCryptoException.SealFailed -> GroupCryptoException.SealFailed()
+        is CoreGroupCryptoException.DecryptionFailed -> GroupCryptoException.DecryptionFailed()
+        is CoreGroupCryptoException.BadSenderSignature -> GroupCryptoException.BadSenderSignature()
+    }
+}
+
+/** Decodes exactly 32 bytes of hex, or returns null. */
+fun fixedHex(hex: String?): ByteArray? {
+    if (hex == null || hex.length != 64) return null
+    return hex.dataFromHexString()?.takeIf { it.size == 32 }
 }

@@ -3,15 +3,25 @@ package com.bitchat.android.nostr
 import android.app.Application
 import android.content.SharedPreferences
 import android.util.Log
-import java.io.BufferedReader
+import com.bitchat.core.GeoRelayEntry as CoreGeoRelayEntry
+import com.bitchat.core.HeldRelayDirectoryRecord
+import com.bitchat.core.RelayDirectoryErrorFfi
+import com.bitchat.core.RemoteRelayDirectoryDecisionFfi
+import com.bitchat.core.nostrCanonicalDirectoryRelayUrl
+import com.bitchat.core.nostrDecideRemoteRelayDirectoryCsv
+import com.bitchat.core.nostrRelayDirectoryHoldPeriodMs
+import com.bitchat.core.nostrRelayDirectoryLivePolicy
+import com.bitchat.core.nostrRelayDirectoryLocalPolicy
+import com.bitchat.core.nostrSelectClosestRelays
+import com.bitchat.core.nostrSelectClosestRelaysForGeohash
+import com.bitchat.core.nostrValidateRelayDirectoryCsv
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.io.InputStreamReader
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import kotlin.math.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,7 +41,12 @@ object RelayDirectory {
     private const val DOWNLOADED_FILE = "nostr_relays_latest.csv"
     private const val PREFS_NAME = "relay_directory_prefs"
     private const val KEY_LAST_UPDATE_MS = "last_update_ms"
+    private const val HELD_FILE = "nostr_relays_held.csv"
+    private const val KEY_HELD_SINCE_MS = "held_since_ms"
+    internal const val MAX_CSV_BYTES = 512 * 1024
     private val ONE_DAY_MS = TimeUnit.DAYS.toMillis(1)
+    /** How long a list that shares too little with ours must stay published before we adopt it. */
+    internal val HOLD_PERIOD_MS = nostrRelayDirectoryHoldPeriodMs()
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient: OkHttpClient
@@ -93,26 +108,22 @@ object RelayDirectory {
     }
 
     /**
-     * Return up to nRelays closest relay URLs to the geohash center.
+     * Return up to nRelays closest relay URLs to the geohash center via `bitchat-core`.
      */
     fun closestRelaysForGeohash(geohash: String, nRelays: Int): List<String> {
         val snapshot = synchronized(relaysLock) { relays.toList() }
-        if (snapshot.isEmpty()) return emptyList()
-        // An empty or malformed geohash decodes to (0, 0), which would pick the
-        // relays closest to the Gulf of Guinea rather than declining to choose.
-        val center = com.bitchat.android.geohash.Geohash.decodeToCenterOrNull(geohash)
-        if (center == null) {
+        if (snapshot.isEmpty() || nRelays <= 0) return emptyList()
+        val coreEntries = snapshot.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) }
+        val result = nostrSelectClosestRelaysForGeohash(coreEntries, geohash, nRelays.toUInt())
+        if (result.isEmpty() && com.bitchat.android.geohash.Geohash.decodeToCenterOrNull(geohash) == null) {
             Log.e(TAG, "Failed to decode geohash")
-            return emptyList()
         }
-
-        val (lat, lon) = center
-        return selectClosest(snapshot, lat, lon, nRelays)
+        return result
     }
 
     /**
      * Same distance order as iOS, with the host as the tie-break, after
-     * `host` and `host:443` have been collapsed to one URL.
+     * `host` and `host:443` have been collapsed to one URL, computed in `bitchat-core`.
      */
     internal fun selectClosest(
         entries: List<RelayInfo>,
@@ -121,57 +132,13 @@ object RelayDirectory {
         count: Int
     ): List<String> {
         if (entries.isEmpty() || count <= 0) return emptyList()
-        val seen = LinkedHashSet<String>()
-        entries
-            .sortedWith(
-                compareBy<RelayInfo> { haversineMeters(lat, lon, it.latitude, it.longitude) }
-                    .thenBy { relaySortKey(it.url) }
-            )
-            .forEach { entry ->
-                if (entry.url.isNotEmpty()) seen.add(entry.url)
-            }
-        return seen.take(count).toList()
-    }
-
-    private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val R = 6371000.0 // meters
-        val dLat = Math.toRadians(lat2 - lat1)
-        val dLon = Math.toRadians(lon2 - lon1)
-        val a = sin(dLat / 2).pow(2.0) + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2.0)
-        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        return R * c
+        val coreEntries = entries.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) }
+        return nostrSelectClosestRelays(coreEntries, lat, lon, count.toUInt())
     }
 
     internal fun canonicalRelayUrl(raw: String): String = normalizeRelayUrl(raw)
 
-    internal fun normalizeRelayUrl(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return trimmed
-        val withScheme = if ("://" in trimmed) trimmed else "wss://$trimmed"
-        return try {
-            val uri = java.net.URI(withScheme)
-            val scheme = (uri.scheme ?: "wss").lowercase(java.util.Locale.ROOT)
-            val rawPath = uri.rawPath ?: ""
-            val pathPart = if (rawPath == "/") "" else rawPath
-            val queryPart = uri.rawQuery?.let { "?$it" } ?: ""
-            val host = uri.host?.lowercase(java.util.Locale.ROOT)
-            if (host == null) {
-                val authority = uri.rawAuthority?.lowercase(java.util.Locale.ROOT)
-                    ?: return withScheme
-                return "$scheme://$authority$pathPart$queryPart"
-            }
-            val port = uri.port
-            val includePort = port != -1 &&
-                !((scheme == "wss" && port == 443) || (scheme == "ws" && port == 80))
-            val portPart = if (includePort) ":$port" else ""
-            "$scheme://$host$portPart$pathPart$queryPart"
-        } catch (_: Exception) {
-            withScheme
-        }
-    }
-
-    private fun relaySortKey(url: String): String =
-        url.substringAfter("://", url).substringBefore('/')
+    internal fun normalizeRelayUrl(raw: String): String = nostrCanonicalDirectoryRelayUrl(raw)
 
     // ===== Implementation details =====
 
@@ -237,18 +204,47 @@ object RelayDirectory {
                 return false
             }
 
-            val parsed = parseCsv(FileInputStream(tmpFile))
-            if (parsed.isEmpty()) {
-                Log.w(TAG, "Downloaded relay CSV parsed to 0 entries; ignoring")
+            val csvBytes = FileInputStream(tmpFile).use { readBoundedBytes(it, MAX_CSV_BYTES) }
+            if (csvBytes == null) {
+                Log.w(TAG, "Downloaded relay CSV exceeded $MAX_CSV_BYTES byte ceiling; ignoring")
                 tmpFile.delete()
                 return false
             }
+            val baseline = synchronized(relaysLock) { relays.toList() }
+            val decision = decideRemoteCsv(
+                csvBytes = csvBytes,
+                trusted = listOf(baseline, bundledRelays(application)),
+                held = loadHeldList(application),
+                nowMs = System.currentTimeMillis()
+            )
+            val parsed = when (decision) {
+                is RemoteDecision.Accept -> decision.relays
+                is RemoteDecision.Hold -> {
+                    Log.w(TAG, "Downloaded relay CSV differs too much from the current list; holding it")
+                    saveHeldList(application, csvBytes, decision.sinceMs)
+                    tmpFile.delete()
+                    return false
+                }
+                RemoteDecision.Reject -> {
+                    Log.w(TAG, "Downloaded relay CSV failed strict validation; keeping current list")
+                    tmpFile.delete()
+                    return false
+                }
+            }
 
             val dest = getDownloadedFile(application)
-            tmpFile.inputStream().use { input ->
-                FileOutputStream(dest, false).use { output ->
-                    input.copyTo(output)
+            val stagedDest = File(dest.parentFile, "$DOWNLOADED_FILE.tmp")
+            FileOutputStream(stagedDest, false).use { output ->
+                output.write(csvBytes)
+                output.fd.sync()
+            }
+            if (!stagedDest.renameTo(dest)) {
+                stagedDest.inputStream().use { input ->
+                    FileOutputStream(dest, false).use { output ->
+                        input.copyTo(output)
+                    }
                 }
+                stagedDest.delete()
             }
             tmpFile.delete()
 
@@ -260,7 +256,11 @@ object RelayDirectory {
                 relays.addAll(parsed)
             }
 
-            getPrefs(application).edit().putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
+            File(application.filesDir, HELD_FILE).delete()
+            getPrefs(application).edit()
+                .putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis())
+                .remove(KEY_HELD_SINCE_MS)
+                .apply()
 
             Log.i(TAG, "✅ Using downloaded relay list (${dest.absolutePath}), entries=$entries, sha256=$hash, updatedAtMs=${getPrefs(application).getLong(KEY_LAST_UPDATE_MS, 0L)}")
             notifyRefreshed()
@@ -279,10 +279,26 @@ object RelayDirectory {
                     Log.w(TAG, "HTTP ${'$'}{resp.code} when fetching $url")
                     return false
                 }
-                val body = resp.body ?: return false
+                val body = resp.body
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_CSV_BYTES) {
+                    Log.w(TAG, "Relay directory response Content-Length=$contentLength exceeds $MAX_CSV_BYTES bytes")
+                    return false
+                }
                 FileOutputStream(dest).use { out ->
                     body.byteStream().use { input ->
-                        input.copyTo(out)
+                        val buffer = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_CSV_BYTES) {
+                                Log.w(TAG, "Relay directory download exceeded $MAX_CSV_BYTES bytes; aborting")
+                                return false
+                            }
+                            out.write(buffer, 0, read)
+                        }
                     }
                 }
                 true
@@ -337,28 +353,134 @@ object RelayDirectory {
     }
 
     internal fun parseCsv(input: InputStream): List<RelayInfo> {
-        val result = mutableListOf<RelayInfo>()
-        val seen = mutableSetOf<String>()
-        BufferedReader(InputStreamReader(input)).use { reader ->
-            var line: String?
-            while (true) {
-                line = reader.readLine()
-                if (line == null) break
-                val trimmed = line!!.trim()
-                if (trimmed.isEmpty()) continue
-                if (trimmed.lowercase().startsWith("relay url")) continue
-                val parts = trimmed.split(",")
-                if (parts.size < 3) continue
-                val url = normalizeRelayUrl(parts[0].trim())
-                val lat = parts[1].trim().toDoubleOrNull()
-                val lon = parts[2].trim().toDoubleOrNull()
-                if (url.isEmpty() || lat == null || lon == null) continue
-                if (seen.add(url)) {
-                    result.add(RelayInfo(url = url, latitude = lat, longitude = lon))
-                }
-            }
+        val bytes = input.use { readBoundedBytes(it, MAX_CSV_BYTES) } ?: run {
+            Log.w(TAG, "Relay directory CSV exceeded $MAX_CSV_BYTES byte ceiling")
+            return emptyList()
         }
-        return result
+        return try {
+            nostrValidateRelayDirectoryCsv(
+                csvBytes = bytes,
+                policy = nostrRelayDirectoryLocalPolicy(),
+                baseline = null
+            ).map {
+                RelayInfo(url = it.url, latitude = it.latitude, longitude = it.longitude)
+            }
+        } catch (e: RelayDirectoryErrorFfi) {
+            Log.w(TAG, "Rejected local relay directory CSV: $e")
+            emptyList()
+        }
+    }
+
+    internal fun validateRemoteCsv(
+        csvBytes: ByteArray,
+        baseline: List<RelayInfo>
+    ): List<RelayInfo>? {
+        val baselineCore = baseline
+            .takeIf { it.isNotEmpty() }
+            ?.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) }
+        return try {
+            nostrValidateRelayDirectoryCsv(
+                csvBytes = csvBytes,
+                policy = nostrRelayDirectoryLivePolicy(),
+                baseline = baselineCore
+            ).map {
+                RelayInfo(url = it.url, latitude = it.latitude, longitude = it.longitude)
+            }
+        } catch (e: RelayDirectoryErrorFfi) {
+            Log.w(TAG, "Rejected remote relay directory CSV: $e")
+            null
+        }
+    }
+
+    /** A downloaded list waiting out [HOLD_PERIOD_MS], first seen at [sinceMs]. */
+    internal data class HeldList(val relays: List<RelayInfo>, val sinceMs: Long)
+
+    internal sealed interface RemoteDecision {
+        data class Accept(val relays: List<RelayInfo>) : RemoteDecision
+        data class Hold(val sinceMs: Long) : RemoteDecision
+        data object Reject : RemoteDecision
+    }
+
+    /**
+     * Relays come and go fast enough that a list a few weeks old fails the 50% anti-eclipse
+     * retention against today's, and then against every later one. So a valid list that only fails
+     * retention is held, and adopted once lists continuous with it were published for
+     * [HOLD_PERIOD_MS]. A hijacked list would have to stay up unnoticed that long, while a sudden
+     * swap still changes nothing.
+     */
+    internal fun decideRemoteCsv(
+        csvBytes: ByteArray,
+        trusted: List<List<RelayInfo>>,
+        held: HeldList?,
+        nowMs: Long
+    ): RemoteDecision {
+        val coreBaselines = trusted.map { list ->
+            list.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) }
+        }
+        val coreHeld = held?.let { h ->
+            HeldRelayDirectoryRecord(
+                relays = h.relays.map { CoreGeoRelayEntry(it.url, it.latitude, it.longitude) },
+                sinceMs = h.sinceMs
+            )
+        }
+        return when (
+            val decision = nostrDecideRemoteRelayDirectoryCsv(
+                csvBytes = csvBytes,
+                policy = nostrRelayDirectoryLivePolicy(),
+                baselines = coreBaselines,
+                held = coreHeld,
+                nowMs = nowMs,
+                holdPeriodMs = HOLD_PERIOD_MS
+            )
+        ) {
+            is RemoteRelayDirectoryDecisionFfi.Accept -> RemoteDecision.Accept(
+                decision.relays.map { RelayInfo(it.url, it.latitude, it.longitude) }
+            )
+            is RemoteRelayDirectoryDecisionFfi.Hold -> RemoteDecision.Hold(decision.sinceMs)
+            RemoteRelayDirectoryDecisionFfi.Reject -> RemoteDecision.Reject
+        }
+    }
+
+    private fun bundledRelays(application: Application): List<RelayInfo> = try {
+        parseCsv(application.assets.open(ASSET_FILE))
+    } catch (_: java.io.IOException) {
+        emptyList()
+    }
+
+    private fun loadHeldList(application: Application): HeldList? {
+        val sinceMs = getPrefs(application).getLong(KEY_HELD_SINCE_MS, -1L)
+        val file = File(application.filesDir, HELD_FILE)
+        if (sinceMs < 0 || !file.exists()) return null
+        return try {
+            HeldList(parseCsv(FileInputStream(file)), sinceMs)
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
+
+    private fun saveHeldList(application: Application, csvBytes: ByteArray, sinceMs: Long) {
+        // Forget an earlier start first, so that a crash never pairs it with a list that does not
+        // continue the one it was recorded for.
+        val prefs = getPrefs(application)
+        if (prefs.getLong(KEY_HELD_SINCE_MS, -1L) != sinceMs) {
+            prefs.edit().remove(KEY_HELD_SINCE_MS).commit()
+        }
+        File(application.filesDir, HELD_FILE).writeBytes(csvBytes)
+        prefs.edit().putLong(KEY_HELD_SINCE_MS, sinceMs).apply()
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun fileSha256Hex(file: File): String = try {

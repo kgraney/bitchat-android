@@ -165,7 +165,7 @@ class NostrNip17InteropSimulationTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -234,7 +234,7 @@ class NostrNip17InteropSimulationTest {
         )
 
         // Damus client decrypts the standard NIP-17 reply and sees plain UTF-8 (no bitchat1: wrapper).
-        assertTrue(Nip44v2.isLikelyNip44v2Payload(replyWrap.content))
+        assertTrue(isLikelyNip44v2Payload(replyWrap.content))
         val damusOpened = NostrProtocol.decryptPrivateMessageDetailed(replyWrap, damusClient)
         assertNotNull(damusOpened)
         assertEquals(NostrProtocol.EnvelopeFormat.NIP44_V2, damusOpened!!.format)
@@ -331,7 +331,7 @@ class NostrNip17InteropSimulationTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -362,7 +362,7 @@ class NostrNip17InteropSimulationTest {
         // Delivery ACK sent back to iOS peer must ALSO be NIP-44 v2!
         assertEquals(2, accountOutbound.size)
         val iosAckEvent = accountOutbound[1].first
-        assertTrue(Nip44v2.isLikelyNip44v2Payload(iosAckEvent.content))
+        assertTrue(isLikelyNip44v2Payload(iosAckEvent.content))
         val openedAck = NostrProtocol.decryptPrivateMessageDetailed(iosAckEvent, iosPeer)
         assertNotNull(openedAck)
         assertEquals(NostrProtocol.EnvelopeFormat.NIP44_V2, openedAck!!.format)
@@ -448,7 +448,7 @@ class NostrNip17InteropSimulationTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -478,13 +478,16 @@ class NostrNip17InteropSimulationTest {
         ).single()
         handler.onGiftWrap(geoBitChatWrap, geohash = "zzzzzz", identity = geoIdentity)
 
-        val convKey = "nostr_${geoSender.publicKeyHex.take(16)}"
+        val convKey = NostrProtocol.geoDmConversationKey(geoSender.publicKeyHex, "zzzzzz")
+        val unscopedKey = "nostr_${geoSender.publicKeyHex.take(16)}"
         assertEquals("zzzzzz", GeohashConversationRegistry.get(convKey))
         assertEquals(geoSender.publicKeyHex, GeohashAliasRegistry.get(convKey))
         assertEquals("hello geo nip44", state.getPrivateChatsValue()[convKey]?.single()?.content)
-        // Account interop store must remain completely untouched!
+        // Account interop store and un-scoped account DM key must remain completely untouched!
+        assertNull(GeohashConversationRegistry.get(unscopedKey))
         assertNull(NostrPeerInteropStore.shared.mode(geoSender.publicKeyHex))
         assertNull(NostrPeerInteropStore.shared.accountDmPubkey(convKey))
+        assertNull(NostrPeerInteropStore.shared.accountDmPubkey(unscopedKey))
     }
 
     @Test
@@ -506,7 +509,7 @@ class NostrNip17InteropSimulationTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -613,7 +616,7 @@ class NostrNip17InteropSimulationTest {
                 },
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -688,7 +691,7 @@ class NostrNip17InteropSimulationTest {
                 noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                 strings = EnglishStrings
             ),
-            updateDeliveryStatus = { _, _ -> },
+            updateDeliveryStatus = { _, _, _ -> },
             scope = scope,
             repo = GeohashRepository(app, state, dataManager, scope),
             dataManager = dataManager,
@@ -919,7 +922,7 @@ class NostrNip17InteropSimulationTest {
                     noiseSessionDelegate = mock<NoiseSessionDelegate>(),
                     strings = EnglishStrings
                 ),
-                updateDeliveryStatus = { _, _ -> },
+                updateDeliveryStatus = { _, _, _ -> },
                 scope = scope,
                 repo = GeohashRepository(app, state, dataManager, scope),
                 dataManager = dataManager,
@@ -980,4 +983,11 @@ class NostrNip17InteropSimulationTest {
             FavoritesPersistenceService.resetForTesting()
         }
     }
+
+    private fun isLikelyNip44v2Payload(ciphertext: String): Boolean =
+        !ciphertext.startsWith("v2:") &&
+            !ciphertext.startsWith("#") &&
+            ciphertext.length in 132..87_472 &&
+            ciphertext[0] == 'A' &&
+            ciphertext[1] in 'g'..'v'
 }

@@ -120,6 +120,14 @@ class RemoteMediaReferenceTest {
         assertEquals("photo.jpg", loaded.mediaFileName)
     }
 
+    @Test
+    fun `parseStrictHttps accepts public https and rejects cleartext or private hosts`() {
+        assertEquals(reference, RemoteMediaReference.parseStrictHttps(reference.encode()))
+        assertNull(RemoteMediaReference.parseStrictHttps(reference.copy(url = "http://media.example.com/stored").encode()))
+        assertNull(RemoteMediaReference.parseStrictHttps(reference.copy(url = "https://127.0.0.1/stored").encode()))
+        assertNull(RemoteMediaReference.parseStrictHttps(reference.copy(url = "https://10.0.0.1/stored").encode()))
+    }
+
     private fun marker(json: String): String =
         "[bitchat-media:v1:" +
             Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray()) + "]"

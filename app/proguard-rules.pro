@@ -3,8 +3,6 @@
 # proguardFiles setting in build.gradle.
 -keep class com.bitchat.android.protocol.** { *; }
 -keep class com.bitchat.android.crypto.** { *; }
--dontwarn org.bouncycastle.**
--keep class org.bouncycastle.** { *; }
 
 # Keep SecureIdentityStateManager from being obfuscated to prevent reflection issues
 -keep class com.bitchat.android.identity.SecureIdentityStateManager {
@@ -31,9 +29,6 @@
 -keepclassmembers class * implements com.google.firebase.components.ComponentRegistrar {
     public <init>();
 }
-
-# Keep Tor implementation (always included)
--keep class com.bitchat.android.net.RealTorProvider { *; }
 
 # Arti (Custom Tor implementation in Rust) ProGuard rules
 -keep class info.guardianproject.arti.** { *; }

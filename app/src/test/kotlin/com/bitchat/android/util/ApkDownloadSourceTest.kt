@@ -247,4 +247,13 @@ class ApkDownloadSourceTest {
             nowMillis = now
         )
     }
+
+    @Test
+    fun `only the published application downloads the published APK`() {
+        assertEquals(
+            DefaultApkDownloadSources.all,
+            DefaultApkDownloadSources.forApplication("com.bitchat.droid")
+        )
+        assertTrue(DefaultApkDownloadSources.forApplication("com.bitchat.droid.core").isEmpty())
+    }
 }

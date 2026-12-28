@@ -48,4 +48,42 @@ class NostrIdentityWipeRobolectricTest {
             NostrIdentityBridge.clearAllAssociations(app)
         }
     }
+
+    @Test
+    fun `geohash and bridge identity derivation matches bitchat-core and separates domains`() {
+        NostrIdentityBridge.clearAllAssociations(app)
+        try {
+            val lower = NostrIdentityBridge.deriveIdentity("u4pruy", app)
+            val upper = NostrIdentityBridge.deriveIdentity("U4PRUY", app)
+            assertEquals(lower.privateKeyHex, upper.privateKeyHex)
+            assertEquals(lower.publicKeyHex, upper.publicKeyHex)
+            assertEquals(lower.npub, upper.npub)
+
+            val bridge = NostrIdentityBridge.deriveBridgeIdentity("U4PRUY", app)
+            assertNotEquals(lower.privateKeyHex, bridge.privateKeyHex)
+            assertNotEquals(lower.publicKeyHex, bridge.publicKeyHex)
+
+            val bridgeExplicit = NostrIdentityBridge.deriveIdentity("bridge|u4pruy", app)
+            assertEquals(bridge.privateKeyHex, bridgeExplicit.privateKeyHex)
+        } finally {
+            NostrIdentityBridge.clearAllAssociations(app)
+        }
+    }
+
+    @Test
+    fun `a key that cannot be read is neither replaced nor overwritten`() {
+        val saved = mutableListOf<String>()
+
+        assertNull(
+            NostrIdentityBridge.loadOrCreateAccountIdentity(
+                load = { throw SecurityException("synthetic keystore failure") },
+                save = saved::add
+            )
+        )
+        assertNull(NostrIdentityBridge.loadOrCreateAccountIdentity({ "damaged" }, saved::add))
+        assertTrue(saved.isEmpty())
+
+        val created = NostrIdentityBridge.loadOrCreateAccountIdentity({ null }, saved::add)
+        assertEquals(listOf(created!!.privateKeyHex), saved)
+    }
 }

@@ -1,6 +1,9 @@
 package com.bitchat.android.nostr
 
+import com.bitchat.core.nostrNip44ConversationKey
+import com.bitchat.core.nostrNip44Encrypt
 import com.google.gson.Gson
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -50,7 +53,7 @@ class NostrProtocolTest {
         )
 
         assertFalse(giftWrap.content.startsWith("v2:"))
-        assertTrue(Nip44v2.isLikelyNip44v2Payload(giftWrap.content))
+        assertTrue(isLikelyNip44v2Payload(giftWrap.content))
         assertTrue(NostrProtocol.isGiftWrapAddressed(giftWrap, bob.publicKeyHex))
         assertFalse(NostrProtocol.isGiftWrapAddressed(giftWrap, alice.publicKeyHex))
 
@@ -87,7 +90,7 @@ class NostrProtocolTest {
             format = NostrProtocol.EnvelopeFormat.NIP44_V2
         ).single()
 
-        assertTrue(Nip44v2.isLikelyNip44v2Payload(wrap.content))
+        assertTrue(isLikelyNip44v2Payload(wrap.content))
         val detailed = NostrProtocol.decryptPrivateMessageDetailed(wrap, bob)
         assertNotNull(detailed)
         assertEquals("bitchat1:payload", detailed!!.content)
@@ -197,13 +200,13 @@ class NostrProtocolTest {
             content = legacySealContent
         ).sign(sender.privateKeyHex)
         val (wrapPriv, wrapPub) = NostrCrypto.generateKeyPair()
-        val convKey = Nip44v2.conversationKey(wrapPriv, recipient.publicKeyHex)
+        val convKey = nostrNip44ConversationKey(wrapPriv.hexToByteArray(), recipient.publicKeyHex.hexToByteArray())
         val mixedWrap = NostrEvent(
             pubkey = wrapPub,
             createdAt = NostrCrypto.randomizeTimestampUpToPast(),
             kind = NostrKind.GIFT_WRAP,
             tags = listOf(listOf("p", recipient.publicKeyHex)),
-            content = Nip44v2.encrypt(gson.toJson(legacySeal), convKey)
+            content = nostrNip44Encrypt(gson.toJson(legacySeal), convKey)
         ).sign(wrapPriv)
         assertNull(NostrProtocol.decryptPrivateMessageDetailed(mixedWrap, recipient))
 
@@ -249,7 +252,7 @@ class NostrProtocolTest {
         assertEquals(
             listOf(
                 "wss://relay.example.com",
-                "wss://relay-two.example.org/nostr",
+                "wss://relay-two.example.org/nostr/",
                 "wss://relay-three.example.net:8443/ws"
             ),
             parsed
@@ -273,6 +276,32 @@ class NostrProtocolTest {
             content = ""
         ).sign(alice.privateKeyHex)
         assertEquals(emptyList<String>(), NostrProtocol.parseDmRelayList(wrongKind))
+    }
+
+    @Test
+    fun geohashPresenceAndEphemeralEvents_signAndVerifyViaCore() = runBlocking {
+        val alice = NostrIdentity.generate()
+        val presence = NostrProtocol.createGeohashPresenceEvent("u4pru", alice)
+        assertEquals(NostrKind.GEOHASH_PRESENCE, presence.kind)
+        assertEquals("", presence.content)
+        assertEquals(listOf(listOf("g", "u4pru")), presence.tags)
+        assertEquals(alice.publicKeyHex, presence.pubkey)
+        assertTrue(presence.isValidSignature())
+
+        val chat = NostrProtocol.createEphemeralGeohashEvent(
+            content = "hello world",
+            geohash = "u4pru",
+            senderIdentity = alice,
+            nickname = "Alice",
+            teleported = true
+        )
+        assertEquals(NostrKind.EPHEMERAL_EVENT, chat.kind)
+        assertEquals("hello world", chat.content)
+        assertEquals(
+            listOf(listOf("g", "u4pru"), listOf("n", "Alice"), listOf("t", "teleport")),
+            chat.tags
+        )
+        assertTrue(chat.isValidSignature())
     }
 
     @Test
@@ -305,6 +334,54 @@ class NostrProtocolTest {
         }
     }
 
+    @Test
+    fun geoDmConversationKeyAndFallbackIdAndSelfCopyWireHint_delegateToCore() {
+        val alice = NostrIdentity.generate()
+        val bob = NostrIdentity.generate()
+
+        // GeoDM key is domain-separated by geohash and never collides across geohashes or with account DMs.
+        val keyA = NostrProtocol.geoDmConversationKey(bob.publicKeyHex, "u4pru")
+        val keyB = NostrProtocol.geoDmConversationKey(bob.publicKeyHex, "9q8yy")
+        assertTrue(keyA.startsWith("nostr_"))
+        assertEquals(22, keyA.length)
+        assertEquals(keyA, NostrProtocol.geoDmConversationKey(bob.publicKeyHex.uppercase(), " U4PRU "))
+        assertNotEquals(keyA, keyB)
+        assertNotEquals("nostr_${bob.publicKeyHex.take(16)}", keyA)
+
+        // Fallback ID is deterministic 64-char hex.
+        val fallback = NostrProtocol.nip17FallbackMessageId(alice.publicKeyHex, 1_700_000_000, "hello")
+        assertEquals(64, fallback.length)
+        assertEquals(fallback, NostrProtocol.nip17FallbackMessageId(alice.publicKeyHex.uppercase(), 1_700_000_000, "hello"))
+
+        // Single-rumor paired self-copy shares canonical rumorId.
+        val pair = NostrProtocol.createNip17PrivateMessageWithSelfCopy(
+            content = "paired message",
+            recipientPubkey = bob.publicKeyHex,
+            senderIdentity = alice,
+            rumorCreatedAt = 1_700_000_555
+        )
+        val decryptedRecipient = requireNotNull(NostrProtocol.decryptPrivateMessageDetailed(pair.toRecipient, bob))
+        val decryptedSelf = requireNotNull(NostrProtocol.decryptPrivateMessageDetailed(pair.selfCopy, alice))
+        assertEquals(pair.rumorId, decryptedRecipient.rumorId)
+        assertEquals(pair.rumorId, decryptedSelf.rumorId)
+
+        // iOS linked-device self-copy tags (`bitchat-mid` & `bitchat-wire`) are surfaced cleanly.
+        val iosSelfCopy = NostrProtocol.createNip17PrivateMessage(
+            content = "hello from ios",
+            recipientPubkey = bob.publicKeyHex,
+            senderIdentity = alice,
+            extraRumorTags = listOf(
+                listOf("bitchat-mid", "orig-msg-42"),
+                listOf("bitchat-wire", "bitchatNIP44v2")
+            ),
+            wrapRecipientPubkey = alice.publicKeyHex,
+            rumorCreatedAt = 1_700_000_666
+        )
+        val decodedSelf = requireNotNull(NostrProtocol.decryptPrivateMessageDetailed(iosSelfCopy, alice))
+        assertEquals("orig-msg-42", decodedSelf.originalMessageId)
+        assertEquals("bitchatNIP44v2", decodedSelf.wireModeHint)
+    }
+
     private fun unsignedRumor(
         sender: NostrIdentity,
         recipient: NostrIdentity,
@@ -328,27 +405,40 @@ class NostrProtocolTest {
         sealTags: List<List<String>> = emptyList(),
         corruptSealSig: Boolean = false
     ): NostrEvent {
-        val sealConv = Nip44v2.conversationKey(sender.privateKeyHex, recipient.publicKeyHex)
+        val sealConv = nostrNip44ConversationKey(
+            sender.privateKeyHex.hexToByteArray(),
+            recipient.publicKeyHex.hexToByteArray()
+        )
         var seal = NostrEvent(
             pubkey = sender.publicKeyHex,
             createdAt = NostrCrypto.randomizeTimestampUpToPast(),
             kind = NostrKind.SEAL,
             tags = sealTags,
-            content = Nip44v2.encrypt(gson.toJson(rumor), sealConv)
+            content = nostrNip44Encrypt(gson.toJson(rumor), sealConv)
         ).sign(sender.privateKeyHex)
         if (corruptSealSig) {
             seal = seal.copy(sig = "0".repeat(128))
         }
         val (wrapPriv, wrapPub) = NostrCrypto.generateKeyPair()
-        val wrapConv = Nip44v2.conversationKey(wrapPriv, recipient.publicKeyHex)
+        val wrapConv = nostrNip44ConversationKey(
+            wrapPriv.hexToByteArray(),
+            recipient.publicKeyHex.hexToByteArray()
+        )
         return NostrEvent(
             pubkey = wrapPub,
             createdAt = NostrCrypto.randomizeTimestampUpToPast(),
             kind = NostrKind.GIFT_WRAP,
             tags = listOf(listOf("p", recipient.publicKeyHex)),
-            content = Nip44v2.encrypt(gson.toJson(seal), wrapConv)
+            content = nostrNip44Encrypt(gson.toJson(seal), wrapConv)
         ).sign(wrapPriv)
     }
+
+    private fun isLikelyNip44v2Payload(ciphertext: String): Boolean =
+        !ciphertext.startsWith("v2:") &&
+            !ciphertext.startsWith("#") &&
+            ciphertext.length in 132..87_472 &&
+            ciphertext[0] == 'A' &&
+            ciphertext[1] in 'g'..'v'
 
     private fun assertTimestampWithinIosLookback(
         envelope: String,

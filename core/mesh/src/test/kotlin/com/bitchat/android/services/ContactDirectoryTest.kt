@@ -1,5 +1,6 @@
 package com.bitchat.android.services
 
+import com.bitchat.android.nostr.GeohashAliasRegistry
 import android.content.Context
 import android.os.Build
 import com.bitchat.android.identity.SecureIdentityStateManager
@@ -80,5 +81,22 @@ class ContactDirectoryTest {
         val resolution = ContactDirectory.resolve("contact_$fingerprint")
 
         assertNull(resolution.displayName)
+    }
+
+    @Test
+    fun `chats with one person in two areas share no alias with each other or outside`() {
+        val pubkey = "ab".repeat(32)
+        val outside = "nostr_${pubkey.take(16)}"
+        val chats = listOf("nostr_1111111111111111", "nostr_2222222222222222", outside)
+        GeohashAliasRegistry.clear()
+        try {
+            chats.forEach { GeohashAliasRegistry.put(it, pubkey) }
+            chats.forEach { chat ->
+                assertEquals(setOf(chat), ContactDirectory.aliasesForConversation(chat))
+                assertEquals(pubkey, ContactDirectory.resolve(chat).nostrPubkey)
+            }
+        } finally {
+            GeohashAliasRegistry.clear()
+        }
     }
 }

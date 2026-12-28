@@ -6,9 +6,14 @@ import com.bitchat.android.nostr.NostrCrypto
 import com.bitchat.android.nostr.NostrKeys
 import com.bitchat.android.util.dataFromHexString
 import com.bitchat.android.util.hexEncodedString
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import com.bitchat.core.GroupTlvField as CoreGroupTlvField
+import com.bitchat.core.cryptoEd25519DerivePublicKey
+import com.bitchat.core.cryptoEd25519Sign
+import com.bitchat.core.groupEncodeTlv
+import com.bitchat.core.groupParseTlv
 import kotlinx.coroutines.test.TestScope
-import org.bouncycastle.crypto.signers.Ed25519Signer
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 
 private class TestNostrKeys(
     override val privateKeyHex: String,
@@ -17,8 +22,8 @@ private class TestNostrKeys(
 
 /** Synthetic person with keys derived from a small number, the same way as in the iOS vectors. */
 internal class TestPerson(val number: Int) {
-    private val privateKey = Ed25519PrivateKeyParameters(ByteArray(32) { number.toByte() }, 0)
-    val signingKey: ByteArray = privateKey.generatePublicKey().encoded
+    private val signingSeed = ByteArray(32) { number.toByte() }
+    val signingKey: ByteArray = cryptoEd25519DerivePublicKey(signingSeed)
     val fingerprint: String = sha256(ByteArray(32) { (number + 0x80).toByte() }).hexEncodedString()
     val nickname = "member-$number"
     val nostr: NostrKeys = ByteArray(32) { (number + 0x10).toByte() }.hexEncodedString().let {
@@ -29,11 +34,7 @@ internal class TestPerson(val number: Int) {
         fingerprint, signingKey, nickname, nostr.publicKeyHex.takeIf { withRoute }
     )
 
-    fun sign(data: ByteArray): ByteArray = Ed25519Signer().run {
-        init(true, privateKey)
-        update(data, 0, data.size)
-        generateSignature()
-    }
+    fun sign(data: ByteArray): ByteArray = cryptoEd25519Sign(signingSeed, data)
 }
 
 internal fun iosVector(name: String): ByteArray = requireNotNull(
@@ -75,6 +76,9 @@ internal class TestNetwork {
     private val links = mutableSetOf<Set<TestPhone>>()
     val phones = mutableListOf<TestPhone>()
 
+    var timersFired = 0
+        private set
+
     /** Phones whose mesh session went stale: what is sent to them over it is lost. */
     val staleSessions = mutableSetOf<TestPhone>()
 
@@ -110,6 +114,8 @@ internal class TestNetwork {
             val next = timers.filter { it.first <= endMs }.minByOrNull { it.first } ?: break
             timers.remove(next)
             nowMs = next.first
+            timersFired += 1
+            check(timersFired < 10_000) { "A timer keeps firing" }
             next.second()
             run()
         }
@@ -460,3 +466,15 @@ internal fun CrewRadarStore.activePins(conversationID: String): List<CrewMemberP
     pruneExpired()
     return CrewRadarStore.byRecency(pins.value[conversationID])
 }
+
+internal fun sha256(data: ByteArray): ByteArray =
+    MessageDigest.getInstance("SHA-256").digest(data)
+
+internal fun encodeGroupTlv(fields: List<Pair<Int, ByteArray>>): ByteArray =
+    groupEncodeTlv(fields.map { (type, value) -> CoreGroupTlvField(type.toUByte(), value) })
+
+internal fun parseGroupTlv(data: ByteArray): List<Pair<Int, ByteArray>>? =
+    groupParseTlv(data)?.map { it.fieldType.toInt() to it.value }
+
+internal fun groupEpochData(epoch: Long): ByteArray =
+    ByteBuffer.allocate(4).putInt(epoch.toInt()).array()

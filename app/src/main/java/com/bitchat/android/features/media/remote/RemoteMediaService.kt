@@ -19,10 +19,20 @@ import com.bitchat.android.model.BitchatMessageType
 import com.bitchat.android.model.DeliveryStatus
 import com.bitchat.android.model.RemoteMediaReference
 import com.bitchat.android.model.remoteMedia
+import com.bitchat.android.nostr.GeohashConversationRegistry
+import com.bitchat.android.privacy.PrivacyModeManager
 import com.bitchat.android.services.AppStateStore
 import com.bitchat.android.services.ContactDirectory
 import com.bitchat.android.services.ContactIdentityResolver
 import com.bitchat.android.services.MessageRouter
+import com.bitchat.core.MediaCategory
+import com.bitchat.core.PrivacyModeFfi
+import com.bitchat.core.RemoteMediaChannelKindFfi
+import com.bitchat.core.RemoteMediaKind
+import com.bitchat.core.mediaMimeCategory
+import com.bitchat.core.mediaMimeMatchesMagicBytes
+import com.bitchat.core.mediaParseAllowedMime
+import com.bitchat.core.privacyRemoteMediaAllowsAutoFetch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -83,7 +93,8 @@ class RemoteMediaService internal constructor(
     private val router: () -> MessageRouter?,
     private val isTrustedSender: (peerID: String) -> Boolean,
     private val scope: CoroutineScope,
-    private val groups: GroupMediaRoute
+    private val groups: GroupMediaRoute,
+    private val privacyModeProvider: () -> PrivacyModeFfi = { PrivacyModeManager.currentMode }
 ) : InternetMediaSender {
 
     private val uploads = ConcurrentHashMap<String, Job>()
@@ -99,8 +110,8 @@ class RemoteMediaService internal constructor(
         if (GroupIds.isGroup(peerID)) groups.isMember(peerID) else runCatching { router()?.canReachOverInternet(peerID) }.getOrNull() == true
 
     override fun rejectionReason(file: BitchatFilePacket): String? {
-        val isSupportedType = file.mimeType.startsWith("image/", ignoreCase = true) ||
-            file.mimeType.startsWith("audio/", ignoreCase = true)
+        val category = mediaParseAllowedMime(file.mimeType)?.let(::mediaMimeCategory)
+        val isSupportedType = category == MediaCategory.IMAGE || category == MediaCategory.AUDIO
         val reason = when {
             !isSupportedType -> Reason.UNSUPPORTED_TYPE
             file.content.size > RemoteMediaReference.MAX_PLAINTEXT_BYTES -> Reason.TOO_LARGE
@@ -227,7 +238,14 @@ class RemoteMediaService internal constructor(
      * downloads are not repeated.
      */
     fun loadIfTrusted(message: BitchatMessage) {
-        if (message.remoteMedia == null || message.id in _loads.value) return
+        val reference = message.remoteMedia ?: return
+        if (message.id in _loads.value) return
+        val channel = channelKindFor(message)
+        val mediaKind = when (reference.messageType) {
+            BitchatMessageType.Image -> RemoteMediaKind.IMAGE
+            BitchatMessageType.Audio -> RemoteMediaKind.AUDIO
+            else -> RemoteMediaKind.FILE
+        }
         scope.launch {
             val sender = message.senderPeerID ?: return@launch
             val isTrusted = try {
@@ -236,7 +254,15 @@ class RemoteMediaService internal constructor(
                 Log.w(TAG, "Could not check sender trust: ${error.javaClass.simpleName}")
                 false
             }
-            if (isTrusted) load(message)
+            val allowed = privacyRemoteMediaAllowsAutoFetch(
+                isPrivate = message.isPrivate,
+                channel = channel,
+                mediaKind = mediaKind,
+                isSentByCurrentUser = false,
+                isTrustedPeer = isTrusted,
+                mode = privacyModeProvider()
+            )
+            if (allowed) load(message)
         }
     }
 
@@ -363,6 +389,11 @@ class RemoteMediaService internal constructor(
             maxBytes = reference.sizeBytes + RemoteMediaCipher.OVERHEAD_BYTES
         )
         val content = RemoteMediaCipher.open(blob, reference)
+        val allowedMime = mediaParseAllowedMime(reference.mimeType)
+            ?: throw RemoteMediaException(Reason.UNSUPPORTED_TYPE)
+        if (!mediaMimeMatchesMagicBytes(allowedMime, content)) {
+            throw RemoteMediaException(Reason.FAILED_SAFETY_CHECK)
+        }
         if (reference.messageType == BitchatMessageType.Image) requireSafeImage(content)
 
         // A saved file must end up either owned by its message or deleted, even during a panic wipe.
@@ -404,6 +435,7 @@ class RemoteMediaService internal constructor(
     suspend fun cancelAll() {
         uploads.clear()
         downloads.clear()
+        blossom.resetForPanic()
         scope.coroutineContext.job.cancelChildren()
         scope.coroutineContext.job.children.toList().joinAll()
         _loads.value = emptyMap()
@@ -465,6 +497,27 @@ class RemoteMediaService internal constructor(
                     )
                 }.also { instance = it }
             }
+
+        internal fun channelKindFor(message: BitchatMessage): RemoteMediaChannelKindFfi {
+            if (!message.isPrivate) {
+                return if (message.channel != null) {
+                    RemoteMediaChannelKindFfi.PUBLIC_GEOHASH
+                } else {
+                    RemoteMediaChannelKindFfi.PUBLIC_MESH
+                }
+            }
+            val senderPeer = message.senderPeerID
+            if (senderPeer != null && GroupIds.isGroup(senderPeer)) {
+                return RemoteMediaChannelKindFfi.PRIVATE_GROUP
+            }
+            if (senderPeer != null &&
+                ContactIdentityResolver.isNostrAlias(senderPeer) &&
+                GeohashConversationRegistry.get(senderPeer) != null
+            ) {
+                return RemoteMediaChannelKindFfi.GEOHASH_DM
+            }
+            return RemoteMediaChannelKindFfi.PRIVATE_DM
+        }
 
         /** Geohash DMs use throwaway identities that never resolve to a contact, so they fail this. */
         private fun isFavoriteOrVerified(context: Context, peerID: String): Boolean {

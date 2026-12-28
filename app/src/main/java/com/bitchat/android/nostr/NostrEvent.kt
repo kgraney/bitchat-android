@@ -1,10 +1,14 @@
 package com.bitchat.android.nostr
 
 import com.bitchat.android.util.toHexString as utilToHexString
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
+import com.bitchat.core.NostrEvent as CoreNostrEvent
+import com.bitchat.core.NostrException
+import com.bitchat.core.nostrComputeEventId
+import com.bitchat.core.nostrEventFromJson
+import com.bitchat.core.nostrEventToJson
+import com.bitchat.core.nostrSignEvent
+import com.bitchat.core.nostrVerifyEventSignature
 import com.google.gson.annotations.SerializedName
-import java.security.MessageDigest
 
 /**
  * Nostr Event structure following NIP-01
@@ -21,191 +25,75 @@ data class NostrEvent(
 ) {
     
     companion object {
-        private val defaultGson = Gson()
-        private val compactGson = GsonBuilder().disableHtmlEscaping().create()
-        private val sha256ThreadLocal = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
-
         /**
-         * Create from JSON dictionary
+         * Create from JSON string via `bitchat-core` (strict bounded NIP-01 parser).
          */
-        fun fromJson(json: Map<String, Any>): NostrEvent? {
-            return try {
-                NostrEvent(
-                    id = json["id"] as? String ?: "",
-                    pubkey = json["pubkey"] as? String ?: return null,
-                    createdAt = (json["created_at"] as? Number)?.toInt() ?: return null,
-                    kind = (json["kind"] as? Number)?.toInt() ?: return null,
-                    tags = (json["tags"] as? List<List<String>>) ?: return null,
-                    content = json["content"] as? String ?: return null,
-                    sig = json["sig"] as? String?
-                )
-            } catch (e: Exception) {
-                null
-            }
-        }
-        
-        /**
-         * Create from JSON string
-         */
-        fun fromJsonString(jsonString: String): NostrEvent? {
-            return try {
-                defaultGson.fromJson(jsonString, NostrEvent::class.java)
-            } catch (e: Exception) {
-                null
-            }
-        }
-        
-        /**
-         * Create a new text note event
-         */
-        fun createTextNote(
-            content: String,
-            publicKeyHex: String,
-            privateKeyHex: String,
-            tags: List<List<String>> = emptyList(),
-            createdAt: Int = (System.currentTimeMillis() / 1000).toInt()
-        ): NostrEvent {
-            val event = NostrEvent(
-                pubkey = publicKeyHex,
-                createdAt = createdAt,
-                kind = NostrKind.TEXT_NOTE,
-                tags = tags,
-                content = content
-            )
-            return event.sign(privateKeyHex)
-        }
-        
-        /**
-         * Create a new metadata event (kind 0)
-         */
-        fun createMetadata(
-            metadata: String,
-            publicKeyHex: String,
-            privateKeyHex: String,
-            createdAt: Int = (System.currentTimeMillis() / 1000).toInt()
-        ): NostrEvent {
-            val event = NostrEvent(
-                pubkey = publicKeyHex,
-                createdAt = createdAt,
-                kind = NostrKind.METADATA,
-                tags = emptyList(),
-                content = metadata
-            )
-            return event.sign(privateKeyHex)
+        fun fromJsonString(jsonString: String): NostrEvent? = try {
+            nostrEventFromJson(jsonString).toAndroidEvent()
+        } catch (_: Exception) {
+            null
         }
     }
     
+    internal fun toCoreEvent(): CoreNostrEvent = CoreNostrEvent(
+        id = id,
+        pubkey = pubkey,
+        createdAt = createdAt.toLong(),
+        kind = kind.toUInt(),
+        tags = tags,
+        content = content,
+        sig = sig
+    )
+
     /**
-     * Sign event with secp256k1 private key
-     * Returns signed event with id and signature set
+     * Sign event with secp256k1 private key via `bitchat-core` (BIP-340 Schnorr).
+     * Returns signed event with id and signature set.
      */
     fun sign(privateKeyHex: String): NostrEvent {
-        val (eventId, eventIdHash) = calculateEventId()
-        
-        // Create signature using secp256k1
-        val signature = signHash(eventIdHash, privateKeyHex)
-        
-        return this.copy(
-            id = eventId,
-            sig = signature
-        )
-    }
-    
-    /**
-     * Compute event ID (NIP-01) without signing
-     */
-    fun computeEventIdHex(): String {
-        val (eventId, _) = calculateEventId()
-        return eventId
-    }
-    
-    /**
-     * Calculate event ID according to NIP-01
-     * Returns (hex_id, hash_bytes)
-     */
-    private fun calculateEventId(): Pair<String, ByteArray> {
-        // Create serialized array for hashing according to NIP-01
-        val serialized = listOf(
-            0,
-            pubkey,
-            createdAt,
-            kind,
-            tags,
-            content
-        )
-        
-        // Convert to JSON without escaping slashes (compact format)
-        val jsonString = compactGson.toJson(serialized)
-        
-        // SHA256 hash of the JSON string
-        val digest = sha256ThreadLocal.get()!!
-        digest.reset()
-        val jsonBytes = jsonString.toByteArray(Charsets.UTF_8)
-        val hash = digest.digest(jsonBytes)
-        
-        // Convert to hex
-        val hexId = hash.toHexString()
-        
-        return Pair(hexId, hash)
-    }
-    
-    /**
-     * Sign hash using BIP-340 Schnorr signatures
-     */
-    private fun signHash(hash: ByteArray, privateKeyHex: String): String {
         return try {
-            // Use the real BIP-340 Schnorr signature from NostrCrypto
-            NostrCrypto.schnorrSign(hash, privateKeyHex)
-        } catch (e: Exception) {
+            val signed = nostrSignEvent(toCoreEvent(), privateKeyHex)
+            this.copy(
+                id = signed.id,
+                sig = signed.sig
+            )
+        } catch (e: NostrException) {
             throw RuntimeException("Failed to sign event: ${e.message}", e)
         }
     }
-    
+
     /**
-     * Convert to JSON string
+     * Compute event ID (NIP-01) without signing via `bitchat-core`.
      */
-    fun toJsonString(): String {
-        return defaultGson.toJson(this)
-    }
-    
+    fun computeEventIdHex(): String = nostrComputeEventId(toCoreEvent())
+
     /**
-     * Validate event signature using BIP-340 Schnorr verification
+     * Convert to canonical JSON string via `bitchat-core`.
+     */
+    fun toJsonString(): String = nostrEventToJson(toCoreEvent())
+
+    /**
+     * Validate event signature using BIP-340 Schnorr verification via `bitchat-core`.
      */
     fun isValidSignature(): Boolean {
-        return try {
-            val signatureHex = sig ?: return false
-            if (id.isEmpty() || pubkey.isEmpty()) return false
-            
-            // Recalculate the event ID hash for verification
-            val (calculatedId, messageHash) = calculateEventId()
-            
-            // Check if the calculated ID matches the stored ID
-            if (calculatedId != id) return false
-            
-            // Verify the Schnorr signature
-            NostrCrypto.schnorrVerify(messageHash, signatureHex, pubkey)
-        } catch (e: Exception) {
-            false
-        }
-    }
-    
-    /**
-     * Validate event structure and signature
-     */
-    fun isValid(): Boolean {
-        return try {
-            // Basic field validation
-            if (pubkey.isEmpty() || content.isEmpty()) return false
-            if (createdAt <= 0 || kind < 0) return false
-            if (!NostrCrypto.isValidPublicKey(pubkey)) return false
-            
-            // Signature validation
-            isValidSignature()
-        } catch (e: Exception) {
-            false
-        }
+        if (kind < 0 || sig == null || id.isEmpty() || pubkey.isEmpty()) return false
+        return nostrVerifyEventSignature(toCoreEvent())
     }
 }
+
+/**
+ * Throws [ArithmeticException] when `created_at` does not fit in [NostrEvent.createdAt]. The event ID
+ * covers the timestamp, so truncating it would turn a validly signed event into a forged one, and
+ * the relay that delivered it would be quarantined for the forgery.
+ */
+internal fun com.bitchat.core.NostrEvent.toAndroidEvent(): NostrEvent = NostrEvent(
+    id = id,
+    pubkey = pubkey,
+    createdAt = Math.toIntExact(createdAt),
+    kind = kind.toInt(),
+    tags = tags,
+    content = content,
+    sig = sig
+)
 
 /**
  * Nostr event kinds
@@ -216,7 +104,6 @@ object NostrKind {
     const val DELETION = 5           // NIP-09 event deletion request
     const val REACTION = 7           // NIP-25 emoji reaction
     const val DIRECT_MESSAGE = 14     // NIP-17 direct message (unsigned)
-    const val FILE_MESSAGE = 15       // NIP-17 file message (unsigned)
     const val SEAL = 13              // NIP-17 sealed event
     const val GIFT_WRAP = 1059       // NIP-17 gift wrap
     const val DM_RELAY_LIST = 10050  // NIP-17 user's preferred DM relay list

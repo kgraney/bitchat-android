@@ -2,31 +2,29 @@ package com.bitchat.android.sync
 
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.util.toHexString
-import java.security.MessageDigest
+import com.bitchat.core.BitchatPacket as CoreBitchatPacket
+import com.bitchat.core.computePacketId
 
 /**
- * Deterministic packet ID helper for sync purposes.
- * Uses SHA-256 over a canonical subset of packet fields:
- * [type | senderID | timestamp | payload] to generate a stable ID.
- * Returns a 16-byte (128-bit) truncated hash for compactness.
+ * Deterministic packet ID helper for sync purposes backed by shared Rust `bitchat-core`.
+ * Uses SHA-256 over `[type | senderID | timestamp | payload]` truncated to 16 bytes.
  */
 object PacketIdUtil {
-    private val sha256ThreadLocal = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
-
-    fun computeIdBytes(packet: BitchatPacket): ByteArray {
-        val md = sha256ThreadLocal.get()!!
-        md.reset()
-        md.update(packet.type.toByte())
-        md.update(packet.senderID)
-        // Timestamp as 8 bytes big-endian
-        val ts = packet.timestamp.toLong()
-        for (i in 7 downTo 0) {
-            md.update(((ts ushr (i * 8)) and 0xFF).toByte())
-        }
-        md.update(packet.payload)
-        val digest = md.digest()
-        return digest.copyOf(16) // 128-bit ID
-    }
+    fun computeIdBytes(packet: BitchatPacket): ByteArray = computePacketId(
+        CoreBitchatPacket(
+            version = packet.version,
+            packetType = packet.type,
+            senderId = packet.senderID,
+            recipientId = packet.recipientID,
+            timestamp = packet.timestamp,
+            payload = packet.payload,
+            signature = packet.signature,
+            ttl = packet.ttl,
+            route = packet.route,
+            isRsr = false,
+            wirePayload = null
+        )
+    )
 
     fun computeIdHex(packet: BitchatPacket): String {
         return computeIdBytes(packet).toHexString()

@@ -43,6 +43,12 @@ data class ApkDownloadSource(
 internal object DefaultApkDownloadSources {
     const val GITHUB_ID = "github-releases"
 
+    /** What these sources publish. Android would install it beside any other app, not over it. */
+    private const val PUBLISHED_APPLICATION_ID = "com.bitchat.droid"
+
+    fun forApplication(applicationId: String): List<ApkDownloadSource> =
+        if (applicationId == PUBLISHED_APPLICATION_ID) all else emptyList()
+
     val all = listOf(
         ApkDownloadSource(
             id = GITHUB_ID,

@@ -36,6 +36,7 @@ import com.bitchat.android.ui.GeoPerson
 import com.bitchat.android.ui.MessageManager
 import com.bitchat.android.service.notifications.NotificationManager
 import com.bitchat.android.ui.PeerIdentity
+import com.bitchat.core.privacyGenerateOpaqueSubscriptionId
 import dagger.Lazy
 import dagger.hilt.android.scopes.ActivityRetainedScoped
 import kotlinx.coroutines.CancellationException
@@ -346,10 +347,15 @@ class GeohashSession @Inject constructor(
     fun isPersonTeleported(pubkeyHex: String): Boolean = repo.isPersonTeleported(pubkeyHex)
 
     fun startGeohashDM(pubkeyHex: String, onStartPrivateChat: (String) -> Unit) {
-        val convKey = "nostr_${pubkeyHex.take(16)}"
-        repo.putNostrKeyMapping(convKey, pubkeyHex)
         val current = state.selectedLocationChannel.value
         val gh = (current as? ChannelID.Location)?.channel?.geohash
+        val convKey = if (!gh.isNullOrEmpty()) {
+            com.bitchat.android.nostr.NostrProtocol.geoDmConversationKey(pubkeyHex, gh)
+        } else {
+            "nostr_${pubkeyHex.take(16)}"
+        }
+        repo.putNostrKeyMapping(convKey, pubkeyHex)
+        GeohashAliasRegistry.put(convKey, pubkeyHex)
         if (!gh.isNullOrEmpty()) {
             repo.setConversationGeohash(convKey, gh)
             GeohashConversationRegistry.set(convKey, gh)
@@ -387,6 +393,11 @@ class GeohashSession @Inject constructor(
             com.bitchat.android.services.MessageRouter.tryGetInstance()?.let { router ->
                 router.cancelOutboxFor(pubkey)
                 router.cancelOutboxFor("nostr_${pubkey.take(16)}")
+                GeohashAliasRegistry.snapshot().forEach { (alias, mappedPubkey) ->
+                    if (mappedPubkey.equals(pubkey, ignoreCase = true)) {
+                        router.cancelOutboxFor(alias)
+                    }
+                }
             }
         }
         messageManager.removeGeohashMessagesFromSender(pubkey)
@@ -534,7 +545,7 @@ class GeohashSession @Inject constructor(
     }
 
     private fun subscribeChannelPresence(geohash: String, liveLocationToken: Long?) {
-        val subId = "geohash-presence-${UUID.randomUUID()}"
+        val subId = privacyGenerateOpaqueSubscriptionId("geo")
         currentGeohashPresenceSubId = subId
         subscriptionManager.subscribeGeohashPresence(
             geohash = geohash,
@@ -602,7 +613,7 @@ class GeohashSession @Inject constructor(
 
     private fun performSubscribeSampling(geohash: String) {
         val subscriptionId = samplingSubscriptionIds.getOrPut(geohash) {
-            "sampling-${UUID.randomUUID()}"
+            privacyGenerateOpaqueSubscriptionId("samp")
         }
         val subscribe = {
             liveSamplingSubscriptionGeohashes.remove(geohash)

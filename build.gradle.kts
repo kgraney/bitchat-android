@@ -28,6 +28,21 @@ subprojects {
             "robolectric.dependency.repo.url",
             "https://repo.maven.apache.org/maven2"
         )
+        val osName = System.getProperty("os.name").lowercase()
+        val osArch = System.getProperty("os.arch").lowercase()
+        val hostDirName = when {
+            osName.contains("linux") && (osArch == "amd64" || osArch == "x86_64") -> "linux-x86-64"
+            osName.contains("linux") && (osArch == "aarch64" || osArch == "arm64") -> "linux-aarch64"
+            osName.contains("mac") && (osArch == "aarch64" || osArch == "arm64") -> "darwin-aarch64"
+            osName.contains("mac") && (osArch == "amd64" || osArch == "x86_64") -> "darwin-x86-64"
+            else -> null
+        }
+        val nativeDir = hostDirName?.let {
+            rootProject.file("core/bitchat-core/test-native/$it")
+        }
+        if (nativeDir != null && nativeDir.isDirectory) {
+            systemProperty("jna.library.path", nativeDir.absolutePath)
+        }
     }
 
     pluginManager.withPlugin("com.android.application") {

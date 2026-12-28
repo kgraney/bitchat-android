@@ -455,7 +455,7 @@ class MediaSendingManager(
         }
         val recipient = PrivateMediaRecipientResolver.resolve(toPeerID, meshService)
         if (!isOnMesh(recipient?.meshPeerID) &&
-            AccountNostrConversations.isStandardNip17Plaintext(toPeerID)
+            !AccountNostrConversations.allowsPrivateMedia(toPeerID)
         ) {
             addPrivateMediaSystemMessage(
                 toPeerID,
@@ -1055,16 +1055,6 @@ class MediaSendingManager(
             list.firstOrNull { it.id == messageId }?.content?.let { return it }
         }
         return null
-    }
-
-    /**
-     * Update progress for a transfer
-     */
-    fun updateTransferProgress(transferId: String, messageId: String) {
-        synchronized(transferMessageMap) {
-            transferMessageMap[transferId] = messageId
-            messageTransferMap[messageId] = transferId
-        }
     }
 
     /**

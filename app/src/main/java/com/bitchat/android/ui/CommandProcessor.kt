@@ -8,6 +8,9 @@ import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.MessageAuthor
 import com.bitchat.android.ui.session.launchSend
 import com.bitchat.android.util.RtlBidiHelper.isolateLtr
+import com.bitchat.core.ParsedSlashCommand
+import com.bitchat.core.protocolIsGeohashCommandContext
+import com.bitchat.core.protocolParseSlashCommand
 import java.util.Date
 import kotlinx.coroutines.CoroutineScope
 
@@ -55,60 +58,83 @@ class CommandProcessor(
         host: CommandHost? = null,
         onAccepted: (Boolean) -> Unit = {}
     ): Boolean {
-        if (!command.startsWith("/")) return false
-        val trimmed = command.trim()
-        val cmd = trimmed.split(Regex("\\s+"), limit = 2).first().lowercase()
-        val parts = when (cmd) {
-            "/m", "/msg" -> trimmed.split(Regex("\\s+"), limit = 3)
-            else -> trimmed.split(Regex("\\s+"))
-        }
-        when (cmd) {
-            "/m", "/msg" -> {
-                handleMessageCommand(parts, meshService, host, onAccepted)
+        val parsed = protocolParseSlashCommand(command) ?: return false
+        when (parsed) {
+            is ParsedSlashCommand.Message -> {
+                handleMessageCommand(parsed.target, parsed.message, meshService, host, onAccepted)
                 return true
             }
-            "/pay" -> {
-                handlePayCommand(command, meshService, myPeerID, onSendMessage, host, onAccepted)
+            is ParsedSlashCommand.Pay -> {
+                handlePayCommand(
+                    parsed.rawToken,
+                    parsed.publicConfirmed,
+                    meshService,
+                    myPeerID,
+                    onSendMessage,
+                    host,
+                    onAccepted
+                )
                 return true
             }
-            "/hug" -> {
-                handleActionCommand(parts, "gives", "a warm hug 🫂", meshService, myPeerID, onSendMessage, host, onAccepted)
+            is ParsedSlashCommand.Hug -> {
+                handleActionCommand(
+                    "hug",
+                    parsed.target,
+                    "gives",
+                    "a warm hug 🫂",
+                    meshService,
+                    myPeerID,
+                    onSendMessage,
+                    host,
+                    onAccepted
+                )
                 return true
             }
-            "/slap" -> {
-                handleActionCommand(parts, "slaps", "around a bit with a large trout 🐟", meshService, myPeerID, onSendMessage, host, onAccepted)
+            is ParsedSlashCommand.Slap -> {
+                handleActionCommand(
+                    "slap",
+                    parsed.target,
+                    "slaps",
+                    "around a bit with a large trout 🐟",
+                    meshService,
+                    myPeerID,
+                    onSendMessage,
+                    host,
+                    onAccepted
+                )
                 return true
             }
-            "/j", "/join" -> handleJoinCommand(parts, myPeerID)
-            "/w" -> handleWhoCommand(meshService)
-            "/clear" -> handleClearCommand()
-            "/pass" -> handlePassCommand(parts, myPeerID)
-            "/block", "/ban" -> handleBlockCommand(parts, meshService, host)
-            "/unblock" -> handleUnblockCommand(parts, meshService, host)
-            "/channels" -> handleChannelsCommand()
-            "/group" -> handleGroupCommand(parts, host)
-            else -> handleUnknownCommand(cmd)
+            is ParsedSlashCommand.Join -> handleJoinCommand(parsed.channel, parsed.password, myPeerID)
+            ParsedSlashCommand.Who -> handleWhoCommand(meshService)
+            ParsedSlashCommand.Clear -> handleClearCommand()
+            is ParsedSlashCommand.Pass -> handlePassCommand(parsed.password, myPeerID)
+            is ParsedSlashCommand.Block -> handleBlockCommand(parsed.target, meshService, host)
+            is ParsedSlashCommand.Unblock -> handleUnblockCommand(parsed.target, meshService, host)
+            ParsedSlashCommand.Channels -> handleChannelsCommand()
+            is ParsedSlashCommand.Group -> handleGroupCommand(parsed.arguments, host)
+            is ParsedSlashCommand.Unknown -> handleUnknownCommand(parsed.command)
         }
 
         onAccepted(true)
         return true
     }
 
-    private fun handleGroupCommand(parts: List<String>, host: CommandHost?) {
+    private fun handleGroupCommand(arguments: List<String>, host: CommandHost?) {
         if (host == null) {
             addCommandOutput(strings.get(R.string.group_still_loading))
             return
         }
         val selectedPeer = state.getSelectedPrivateChatPeerValue()
-        if (state.selectedLocationChannel.value is ChannelID.Location ||
-            selectedPeer?.startsWith("nostr_") == true ||
-            selectedPeer?.startsWith("nostr:") == true
+        if (protocolIsGeohashCommandContext(
+                state.selectedLocationChannel.value is ChannelID.Location,
+                selectedPeer
+            )
         ) {
             addCommandOutput(host.groupCommandsMeshOnlyMessage())
             return
         }
         host.handleGroupCommand(
-            parts.drop(1).filter(String::isNotBlank),
+            arguments,
             onResult = ::addCommandOutput
         )
     }
@@ -128,11 +154,8 @@ class CommandProcessor(
         }
     }
     
-    private fun handleJoinCommand(parts: List<String>, myPeerID: String) {
-        if (parts.size > 1) {
-            val channelName = parts[1]
-            val channel = if (channelName.startsWith("#")) channelName else "#$channelName"
-            val password = if (parts.size > 2) parts[2] else null
+    private fun handleJoinCommand(channel: String?, password: String?, myPeerID: String) {
+        if (channel != null) {
             val success = channelManager.joinChannel(channel, password, myPeerID)
             if (success) {
                 reply(strings.get(R.string.cmd_joined_channel, isolateLtr(channel)))
@@ -141,16 +164,15 @@ class CommandProcessor(
             reply(usage("/join <channel> [password]"))
         }
     }
-    
     private fun handleMessageCommand(
-        parts: List<String>,
+        targetName: String?,
+        messageContent: String?,
         meshService: MeshService,
         host: CommandHost?,
         onAccepted: (Boolean) -> Unit
     ) {
-        val hasMessage = parts.size > 2
-        if (parts.size > 1) {
-            val targetName = parts[1].removePrefix("@")
+        val hasMessage = messageContent != null
+        if (targetName != null) {
             when (val resolved = resolvePeerIDForNickname(targetName, meshService.getPeerNicknames())) {
                 is NicknameResolution.Unique -> {
                     val peerID = resolved.peerID
@@ -162,8 +184,7 @@ class CommandProcessor(
                         // visible on their destination, so notify the host to open it.
                         state.setPrivateChatSheetPeer(selectedPeer)
                         host?.onOpenPrivateChat(selectedPeer)
-                        if (hasMessage) {
-                            val messageContent = parts.drop(2).joinToString(" ")
+                        if (messageContent != null) {
                             val recipientNickname = getPeerNickname(peerID, meshService)
                             sendPrivateMessage(
                                 messageContent,
@@ -250,7 +271,7 @@ class CommandProcessor(
         }
     }
 
-    private fun handlePassCommand(parts: List<String>, peerID: String) {
+    private fun handlePassCommand(newPassword: String?, peerID: String) {
         val currentChannel = state.getCurrentChannelValue()
 
         if (currentChannel == null) {
@@ -258,22 +279,19 @@ class CommandProcessor(
             return
         }
 
-        if (parts.size == 2){
-            if(!channelManager.isChannelCreator(channel = currentChannel, peerID = peerID)){
+        if (newPassword != null) {
+            if (!channelManager.isChannelCreator(channel = currentChannel, peerID = peerID)) {
                 reply(strings.get(R.string.cmd_pass_not_creator))
                 return
             }
-            val newPassword = parts[1]
             channelManager.setChannelPassword(currentChannel, newPassword)
             reply(strings.get(R.string.cmd_pass_changed, isolateLtr(currentChannel)))
-        }
-        else{
+        } else {
             reply(usage("/pass <password>"))
         }
     }
-    
-    private fun handleBlockCommand(parts: List<String>, meshService: MeshService, host: CommandHost?) {
-        val targetName = parts.drop(1).joinToString(" ").trim().removePrefix("@").takeIf { it.isNotEmpty() }
+
+    private fun handleBlockCommand(targetName: String?, meshService: MeshService, host: CommandHost?) {
         if (!targetName.isNullOrEmpty()) {
             if (state.selectedLocationChannel.value is com.bitchat.android.geohash.ChannelID.Location &&
                 state.getSelectedPrivateChatPeerValue() == null &&
@@ -291,10 +309,8 @@ class CommandProcessor(
             reply(blockedInfo)
         }
     }
-    
-    private fun handleUnblockCommand(parts: List<String>, meshService: MeshService, host: CommandHost?) {
-        if (parts.size > 1) {
-            val targetName = parts[1].removePrefix("@")
+    private fun handleUnblockCommand(targetName: String?, meshService: MeshService, host: CommandHost?) {
+        if (targetName != null) {
             if (host != null) {
                 privateChatManager.unblockPeerByNickname(targetName, meshService, host::unblockPerson)
             }
@@ -302,9 +318,10 @@ class CommandProcessor(
             reply(usage("/unblock <nickname>"))
         }
     }
-    
+
     private fun handleActionCommand(
-        parts: List<String>,
+        commandName: String,
+        targetName: String?,
         verb: String,
         object_: String,
         meshService: MeshService,
@@ -313,8 +330,7 @@ class CommandProcessor(
         host: CommandHost?,
         onAccepted: (Boolean) -> Unit
     ) {
-        if (parts.size > 1) {
-            val targetName = parts[1].removePrefix("@")
+        if (targetName != null) {
             val actionMessage = "* ${state.getNicknameValue() ?: "someone"} $verb $targetName $object_ *"
 
             // If we're in a geohash location channel, don't add a local echo here.
@@ -363,7 +379,7 @@ class CommandProcessor(
                 }
             }
         } else {
-            reply(usage("/${parts[0].removePrefix("/")} <nickname>"))
+            reply(usage("/$commandName <nickname>"))
             onAccepted(true)
         }
     }
@@ -380,22 +396,20 @@ class CommandProcessor(
     }
 
     private fun handlePayCommand(
-        command: String,
+        rawToken: String?,
+        publicConfirmed: Boolean,
         meshService: MeshService,
         myPeerID: String,
         onSendMessage: CommandMessageSender,
         host: CommandHost?,
         onAccepted: (Boolean) -> Unit
     ) {
-        val args = command.trim().split(Regex("\\s+")).drop(1)
-        if (args.isEmpty()) {
+        if (rawToken == null) {
             reply(usage("/pay <cashu token> [public]"))
             onAccepted(true)
             return
         }
 
-        val publicConfirmed = args.lastOrNull()?.equals("public", ignoreCase = true) == true
-        val rawToken = if (publicConfirmed) args.dropLast(1).joinToString(" ") else args.joinToString(" ")
         val token = CashuTokenDecoder.bareToken(rawToken)
         val info = token?.let { CashuTokenDecoder.decode(it, strict = true) }
         if (token == null || info == null) {
@@ -469,10 +483,6 @@ class CommandProcessor(
     }
     
     // MARK: - Utility Functions
-    
-    private fun getPeerIDForNickname(nickname: String, meshService: MeshService): String? {
-        return uniquePeerIDForNickname(nickname, meshService.getPeerNicknames())
-    }
     
     private fun getPeerNickname(peerID: String, meshService: MeshService): String {
         return meshService.getPeerNicknames()[peerID]

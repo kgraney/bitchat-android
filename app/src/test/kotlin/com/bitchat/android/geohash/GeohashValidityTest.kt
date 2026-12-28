@@ -29,6 +29,9 @@ class GeohashValidityTest {
         assertFalse(Geohash.isValid("hello"))
         assertFalse(Geohash.isValid("u4pr!"))
         assertFalse(Geohash.isValid("café"))
+        // Exceeding bitchat-core MAX_LENGTH (12) is rejected.
+        assertTrue(Geohash.isValid("u4pruydqqvj0"))
+        assertFalse(Geohash.isValid("u4pruydqqvj01"))
     }
 
     @Test

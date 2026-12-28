@@ -1,64 +1,93 @@
 package com.bitchat.android.services.meshgraph
 
 import android.util.Log
-import java.util.ArrayDeque
+import com.bitchat.android.protocol.BitchatPacket
+import com.bitchat.android.util.toHexString
+import com.bitchat.core.BleTransportPolicyEngine
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 
 /**
- * Computes shortest paths on the current mesh graph snapshot using BFS
- * (optimal for unit edge weights without PriorityQueue / Pair boxing).
+ * Computes shortest paths and v2 source-route plans on the current mesh graph via shared Rust
+ * `bitchat-core` (`MeshTopologyGraph` deterministic BFS over confirmed bidirectional edges plus
+ * `BleTransportPolicyEngine` passive source-route black-hole suppression).
  */
 object RoutePlanner {
     private const val TAG = "RoutePlanner"
 
+    private val passiveRoutePolicy = BleTransportPolicyEngine()
+
     /**
-     * Return full path [src, ..., dst] if reachable, else null.
+     * Return full confirmed bidirectional path `[src, ..., dst]` if reachable, else null.
      */
     fun shortestPath(src: String, dst: String): List<String>? {
-        if (src == dst) return listOf(src)
-        val snapshot = MeshGraphService.getInstance().graphState.value
-        val neighbors = HashMap<String, MutableList<String>>(snapshot.nodes.size.coerceAtLeast(4))
-
-        // Only consider confirmed edges for routing
-        for (e in snapshot.edges) {
-            if (!e.isConfirmed) continue
-            neighbors.getOrPut(e.a) { ArrayList(4) }.add(e.b)
-            neighbors.getOrPut(e.b) { ArrayList(4) }.add(e.a)
+        val path = MeshGraphService.getInstance().shortestPath(src, dst)
+        if (path != null) {
+            Log.d(TAG, "Computed path $path")
         }
-
-        if (!neighbors.containsKey(src) || !neighbors.containsKey(dst)) return null
-
-        val prev = HashMap<String, String?>()
-        val queue = ArrayDeque<String>()
-        prev[src] = null
-        queue.addLast(src)
-
-        var found = false
-        while (queue.isNotEmpty()) {
-            val u = queue.removeFirst()
-            val adj = neighbors[u] ?: continue
-            for (v in adj) {
-                if (!prev.containsKey(v)) {
-                    prev[v] = u
-                    if (v == dst) {
-                        found = true
-                        break
-                    }
-                    queue.addLast(v)
-                }
-            }
-            if (found) break
-        }
-
-        if (!found) return null
-
-        val path = ArrayList<String>()
-        var cur: String? = dst
-        while (cur != null) {
-            path.add(cur)
-            cur = prev[cur]
-        }
-        path.reverse()
-        Log.d(TAG, "Computed path $path")
         return path
+    }
+
+    /**
+     * Records inbound traffic from [peerID] so passive source-route black-hole suppression clears.
+     */
+    fun noteInboundActivity(peerID: String, nowMs: Long = System.currentTimeMillis()) {
+        runCatching {
+            val req = JsonObject().apply {
+                addProperty("peer_id", peerID.lowercase())
+                addProperty("now_ms", nowMs.coerceAtLeast(0L))
+            }
+            passiveRoutePolicy.commandJson("route_note_inbound", req.toString())
+        }
+    }
+
+    internal fun isPassivelySuppressed(peerID: String, nowMs: Long): Boolean = runCatching {
+        val req = JsonObject().apply {
+            addProperty("peer_id", peerID.lowercase())
+            addProperty("now_ms", nowMs.coerceAtLeast(0L))
+        }
+        JsonParser.parseString(
+            passiveRoutePolicy.commandJson("route_is_suppressed", req.toString())
+        ).asJsonObject.get("suppressed")?.asBoolean == true
+    }.getOrDefault(false)
+
+    internal fun noteRoutedSend(peerID: String, nowMs: Long) {
+        runCatching {
+            val req = JsonObject().apply {
+                addProperty("peer_id", peerID.lowercase())
+                addProperty("now_ms", nowMs.coerceAtLeast(0L))
+            }
+            passiveRoutePolicy.commandJson("route_note_send", req.toString())
+        }
+    }
+
+    /**
+     * Plan intermediate v2 source-route hops for [packet] enforcing all `SOURCE_ROUTING.md` §8
+     * gates (v2-capable hops & destination, `<= 4` intermediate hops, 60 s topology TTL,
+     * route-failure cooldown, and passive black-hole suppression).
+     */
+    fun planSourceRouteForPacket(
+        packet: BitchatPacket,
+        localPeerID: String,
+        directlyConnectedPeers: List<String>
+    ): List<ByteArray>? {
+        val nowMs = System.currentTimeMillis()
+        val recipientHex = packet.recipientID?.toHexString()?.lowercase()
+        if (recipientHex != null && isPassivelySuppressed(recipientHex, nowMs)) {
+            Log.d(TAG, "Suppressing v2 source route to ${recipientHex.take(8)} (passive failure cache)")
+            return null
+        }
+        val hops = MeshGraphService.getInstance().planSourceRouteForPacket(
+            packet = packet,
+            localPeerID = localPeerID,
+            directlyConnectedPeers = directlyConnectedPeers
+        )
+        if (!hops.isNullOrEmpty()) {
+            if (recipientHex != null) {
+                noteRoutedSend(recipientHex, nowMs)
+            }
+            Log.d(TAG, "Planned v2 source route with ${hops.size} intermediate hop(s)")
+        }
+        return hops
     }
 }

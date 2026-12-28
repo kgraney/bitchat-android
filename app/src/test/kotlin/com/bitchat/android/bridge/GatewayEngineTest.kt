@@ -20,7 +20,6 @@ class GatewayEngineTest {
         var currentGeohash: String? = "u4pruy",
         var activePlaceFeedGeohashes: Set<String> = emptySet(),
         var gatewayPeers: List<String> = listOf("aabbccdd11223344"),
-        var signatureValid: (NostrEvent) -> Boolean = { true },
         var publishSucceeds: Boolean = true,
         var activeLiveLocationTokens: MutableSet<Long> = mutableSetOf(42L),
         var revokeTokenAtTransmissionBoundary: Boolean = false
@@ -72,7 +71,6 @@ class GatewayEngineTest {
                 }
             },
             nowMs = { nowMs },
-            verifySignature = { signatureValid(it) },
             scheduleTimer = { delayMs, action -> scheduledTimers += delayMs to action }
         )
 
@@ -83,15 +81,18 @@ class GatewayEngineTest {
             createdAtSec: Int = (nowMs / 1000L).toInt(),
             content: String = "hello synthetic",
             extraTags: List<List<String>> = emptyList()
-        ): NostrEvent = NostrEvent(
-            id = id,
-            pubkey = "11".repeat(32),
-            createdAt = createdAtSec,
-            kind = kind,
-            tags = listOf(listOf("g", geohash)) + extraTags,
-            content = content,
-            sig = "22".repeat(64)
-        )
+        ): NostrEvent {
+            val signer = NostrIdentity.fromSeed("gw-test-$id")
+            return NostrEvent(
+                pubkey = signer.publicKeyHex,
+                createdAt = createdAtSec,
+                kind = kind,
+                tags = listOf(listOf("g", geohash)) + extraTags,
+                content = content
+            ).sign(signer.privateKeyHex)
+        }
+
+        fun forgedCopy(event: NostrEvent): NostrEvent = event.copy(sig = "00".repeat(64))
 
         fun fireTimers() {
             val pending = scheduledTimers.toList()
@@ -112,7 +113,7 @@ class GatewayEngineTest {
         val decoded = requireNotNull(NostrCarrierPacket.decode(h.directedSends.first().second))
         assertEquals(NostrCarrierPacket.Direction.TO_GATEWAY, decoded.direction)
         assertEquals("u4pruy", decoded.geohash)
-        assertEquals("evt-uplink-1", decoded.toNostrEvent()?.id)
+        assertEquals(event.id, decoded.toNostrEvent()?.id)
     }
 
     @Test
@@ -139,7 +140,7 @@ class GatewayEngineTest {
         assertEquals(1, h.broadcasts.size)
         val decodedDownlink = requireNotNull(NostrCarrierPacket.decode(h.broadcasts.single()))
         assertEquals(NostrCarrierPacket.Direction.FROM_GATEWAY, decodedDownlink.direction)
-        assertEquals("evt-deposit-1", decodedDownlink.toNostrEvent()?.id)
+        assertEquals(event.id, decodedDownlink.toNostrEvent()?.id)
 
         // Relay echoes our own uplink back: loop suppression must NOT broadcast a second time.
         h.engine.rebroadcastRelayEvent(event, "u4pruy")
@@ -180,7 +181,7 @@ class GatewayEngineTest {
         assertEquals(0, h.engine.pendingDownlinkCount)
         val drained = requireNotNull(NostrCarrierPacket.decode(h.broadcasts.last()))
         assertEquals(NostrCarrierPacket.Direction.FROM_GATEWAY, drained.direction)
-        assertEquals("evt-deposit-queued", drained.toNostrEvent()?.id)
+        assertEquals(deposit.id, drained.toNostrEvent()?.id)
 
         // Subsequent relay echo after drain is still suppressed.
         h.engine.rebroadcastRelayEvent(deposit, "u4pruy")
@@ -237,21 +238,22 @@ class GatewayEngineTest {
 
     @Test
     fun passiveFromGatewayReceivesWhenDisabledAndRejectsForgedPoisoning() {
-        var allowSig = false
-        val h = Harness(relaysConnected = false, currentGeohash = "u4pruy", signatureValid = { allowSig })
+        val h = Harness(relaysConnected = false, currentGeohash = "u4pruy")
         assertFalse(h.engine.isEnabled)
 
         val event = h.makeEvent("evt-downlink-1")
+        val forgedCarrier = requireNotNull(
+            NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.FROM_GATEWAY, "u4pruy", h.forgedCopy(event))
+        )
         val carrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.FROM_GATEWAY, "u4pruy", event)
         )
 
         // Forged copy fails signature and must NOT poison meshBroadcastEventIds.
-        assertFalse(h.engine.handleMeshCarrier(carrier, "gw-1", directedToUs = false))
+        assertFalse(h.engine.handleMeshCarrier(forgedCarrier, "gw-1", directedToUs = false))
         assertTrue(h.injected.isEmpty())
 
         // Genuine copy arrives later and is accepted.
-        allowSig = true
         assertTrue(h.engine.handleMeshCarrier(carrier, "gw-1", directedToUs = false))
         assertEquals(1, h.injected.size)
 
@@ -322,9 +324,10 @@ class GatewayEngineTest {
         assertFalse(h.engine.handleMeshCarrier(wrongTagCarrier, "peer-a", directedToUs = true))
 
         // Invalid Schnorr signature on TO_GATEWAY must return false.
-        val badSigHarness = Harness(relaysConnected = true, signatureValid = { false })
-        badSigHarness.engine.setEnabled(true)
-        assertFalse(badSigHarness.engine.handleMeshCarrier(toGw, "peer-a", directedToUs = true))
+        val forgedToGw = requireNotNull(
+            NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_GATEWAY, "u4pruy", h.forgedCopy(good))
+        )
+        assertFalse(h.engine.handleMeshCarrier(forgedToGw, "peer-a", directedToUs = true))
 
         // Disabled gateway returns false for TO_GATEWAY.
         h.engine.setEnabled(false)
@@ -383,7 +386,7 @@ class GatewayEngineTest {
         h.publishSucceeds = true
         h.engine.flushQueuedUplinks()
         assertEquals(1, h.published.size)
-        assertEquals("evt-retry-1", h.published.first().first.id)
+        assertEquals(event.id, h.published.first().first.id)
         assertEquals(0, h.engine.queuedUplinkCount)
     }
 
@@ -445,8 +448,7 @@ class GatewayEngineTest {
                     announce: Boolean
                 ) {}
             },
-            nowMs = { h.nowMs },
-            verifySignature = { true }
+            nowMs = { h.nowMs }
         )
         bridgeEngine.setEnabled(true)
 
@@ -492,13 +494,12 @@ class GatewayEngineTest {
 
     @Test
     fun forgedUplinksWithVictimSenderIdDoNotExhaustVictimRateBudget() {
-        var sigValid = false
-        val h = Harness(relaysConnected = true, signatureValid = { sigValid })
+        val h = Harness(relaysConnected = true)
         h.engine.setEnabled(true)
 
         // Attacker floods 20 forged TO_GATEWAY packets claiming victim's unsigned senderID.
         repeat(20) { i ->
-            val forged = h.makeEvent("evt-forged-$i")
+            val forged = h.forgedCopy(h.makeEvent("evt-forged-$i"))
             val carrier = requireNotNull(
                 NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_GATEWAY, "u4pruy", forged)
             )
@@ -507,7 +508,6 @@ class GatewayEngineTest {
         assertTrue(h.published.isEmpty())
 
         // Legitimate victim still has their full 10/min uplink quota intact.
-        sigValid = true
         repeat(10) { i ->
             val legit = h.makeEvent("evt-legit-$i")
             val carrier = requireNotNull(
@@ -528,8 +528,7 @@ class GatewayEngineTest {
 
     @Test
     fun verifyDirectedCarrierForRelayVerifiesWithoutDepositingEvenWhenDisabled() {
-        var sigValid = true
-        val h = Harness(relaysConnected = true, signatureValid = { sigValid })
+        val h = Harness(relaysConnected = true)
         assertFalse(h.engine.isEnabled)
 
         val validEvent = h.makeEvent("evt-relay-ok")
@@ -546,12 +545,13 @@ class GatewayEngineTest {
 
         // Invalid signature on a fresh event fails closed without poisoning dedup state.
         val badSigEvent = h.makeEvent("evt-relay-bad-sig")
+        val forgedSigCarrier = requireNotNull(
+            NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_GATEWAY, "u4pruy", h.forgedCopy(badSigEvent))
+        )
         val badSigCarrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_GATEWAY, "u4pruy", badSigEvent)
         )
-        sigValid = false
-        assertFalse(h.engine.verifyDirectedCarrierForRelay(badSigCarrier))
-        sigValid = true
+        assertFalse(h.engine.verifyDirectedCarrierForRelay(forgedSigCarrier))
         assertTrue(h.engine.verifyDirectedCarrierForRelay(badSigCarrier))
 
         // Broadcast direction (FROM_GATEWAY) fails closed.
@@ -591,20 +591,20 @@ class GatewayEngineTest {
 
     @Test
     fun verifyDirectedCarrierForRelayDeduplicatesReplaysAndRejectsSeenMeshOrPublishedEvents() {
-        var sigValid = true
-        val h = Harness(relaysConnected = true, signatureValid = { sigValid })
+        val h = Harness(relaysConnected = true)
         h.engine.setEnabled(true)
 
         // 1. Forged carrier fails signature and does NOT poison relayedDirectedEventIds.
         val replayEvent = h.makeEvent("evt-gw-replay")
+        val forgedReplayCarrier = requireNotNull(
+            NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_GATEWAY, "u4pruy", h.forgedCopy(replayEvent))
+        )
         val replayCarrier = requireNotNull(
             NostrCarrierPacket.fromNostrEvent(NostrCarrierPacket.Direction.TO_GATEWAY, "u4pruy", replayEvent)
         )
-        sigValid = false
-        assertFalse(h.engine.verifyDirectedCarrierForRelay(replayCarrier))
+        assertFalse(h.engine.verifyDirectedCarrierForRelay(forgedReplayCarrier))
 
         // 2. Genuine carrier relays ONCE; subsequent replay is rejected.
-        sigValid = true
         assertTrue(h.engine.verifyDirectedCarrierForRelay(replayCarrier))
         assertFalse(h.engine.verifyDirectedCarrierForRelay(replayCarrier))
 
@@ -670,11 +670,11 @@ class GatewayEngineTest {
             assertTrue(h.engine.handleMeshCarrier(carrier, "peer-a", directedToUs = true))
         }
 
-        assertEquals(listOf("pf-post-1", "pf-react-1", "pf-del-1"), h.published.map { it.first.id })
+        assertEquals(listOf(post.id, reaction.id, deletion.id), h.published.map { it.first.id })
         assertEquals(listOf("u4pruydq", "u4pruydr", "u4pruydq"), h.published.map { it.second })
         // Injected into Place Feed (never geohash chat), even though currentGeohash == null.
         assertTrue(h.injected.isEmpty())
-        assertEquals(listOf("pf-post-1", "pf-react-1", "pf-del-1"), h.injectedPlaceFeed.map { it.first.id })
+        assertEquals(listOf(post.id, reaction.id, deletion.id), h.injectedPlaceFeed.map { it.first.id })
         assertEquals(3, h.broadcasts.size)
 
         // Relay echoes of all three published events are suppressed by loop rules.
@@ -712,7 +712,7 @@ class GatewayEngineTest {
         val receivedBeforeReplay = h.engine.downlinksReceived
         assertTrue(h.engine.handleMeshCarrier(closedCarrier, "gw-2", directedToUs = false))
         assertEquals(receivedBeforeReplay, h.engine.downlinksReceived)
-        assertEquals(listOf("pf-closed-1" to "u4pruydq"), h.injectedPlaceFeed.map { it.first.id to it.second })
+        assertEquals(listOf(closedPost.id to "u4pruydq"), h.injectedPlaceFeed.map { it.first.id to it.second })
 
         val neighborReaction = h.makeEvent(
             id = "pf-open-react-1",
@@ -726,7 +726,7 @@ class GatewayEngineTest {
         )
         assertTrue(h.engine.handleMeshCarrier(reactionCarrier, "gw-1", directedToUs = false))
         assertEquals(
-            listOf("pf-closed-1" to "u4pruydq", "pf-open-react-1" to "u4pruydr"),
+            listOf(closedPost.id to "u4pruydq", neighborReaction.id to "u4pruydr"),
             h.injectedPlaceFeed.map { it.first.id to it.second }
         )
 
@@ -851,7 +851,7 @@ class GatewayEngineTest {
         assertFalse(h.engine.handleMeshCarrier(expiredCarrier, "gw-1", directedToUs = false))
         assertFalse(h.engine.handleMeshCarrier(tooOldCarrier, "gw-1", directedToUs = false))
         assertTrue(h.engine.handleMeshCarrier(twoHourCarrier, "gw-1", directedToUs = false))
-        assertEquals(listOf("pf-2h-old"), h.injectedPlaceFeed.map { it.first.id })
+        assertEquals(listOf(twoHourOldPost.id), h.injectedPlaceFeed.map { it.first.id })
     }
 
     @Test

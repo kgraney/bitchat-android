@@ -1,6 +1,8 @@
 package com.bitchat.android.model
 
 import android.os.Parcelable
+import com.bitchat.core.decodePeerCapabilities
+import com.bitchat.core.encodePeerCapabilities
 import kotlinx.parcelize.Parcelize
 
 /**
@@ -29,15 +31,7 @@ data class PeerCapabilities(val rawValue: Long) : Parcelable {
         return PeerCapabilities(staticBits or dynamicBits)
     }
 
-    fun encoded(): ByteArray {
-        var remaining = rawValue
-        val bytes = mutableListOf<Byte>()
-        do {
-            bytes += remaining.toByte()
-            remaining = remaining ushr 8
-        } while (remaining != 0L)
-        return bytes.toByteArray()
-    }
+    fun encoded(): ByteArray = encodePeerCapabilities(rawValue.toULong())
 
     companion object {
         val NONE = PeerCapabilities(0)
@@ -73,13 +67,8 @@ data class PeerCapabilities(val rawValue: Long) : Parcelable {
          * Decode the low 64 bits and ignore any future extension bytes, which
          * is the same forward-compatible behavior used by iOS.
          */
-        fun decode(data: ByteArray): PeerCapabilities {
-            var rawValue = 0L
-            data.take(8).forEachIndexed { index, byte ->
-                rawValue = rawValue or ((byte.toLong() and 0xFF) shl (8 * index))
-            }
-            return PeerCapabilities(rawValue)
-        }
+        fun decode(data: ByteArray): PeerCapabilities =
+            PeerCapabilities(decodePeerCapabilities(data).toLong())
     }
 }
 

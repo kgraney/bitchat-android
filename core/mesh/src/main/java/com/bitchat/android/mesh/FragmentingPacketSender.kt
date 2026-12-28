@@ -12,7 +12,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -30,8 +29,16 @@ class FragmentingPacketSender(
     fun send(
         routed: RoutedPacket,
         description: String,
+        maxLinkPayloadBytes: Int? = null,
         sendSingle: (RoutedPacket) -> Boolean
-    ): Boolean = start(routed, description, { delay(interFragmentDelayMs) }, {}, sendSingle)
+    ): Boolean = start(
+        routed = routed,
+        description = description,
+        maxLinkPayloadBytes = maxLinkPayloadBytes,
+        beforeNextFragment = { delay(interFragmentDelayMs) },
+        onTransfer = {},
+        sendSingle = sendSingle
+    )
 
     /**
      * Like [send], but calls [awaitRoom] before every single frame and returns only after the last
@@ -41,11 +48,19 @@ class FragmentingPacketSender(
         routed: RoutedPacket,
         description: String,
         awaitRoom: suspend () -> Unit,
+        maxLinkPayloadBytes: Int? = null,
         sendSingle: (RoutedPacket) -> Boolean
     ): Boolean {
         awaitRoom()
         var transfer: Job? = null
-        val accepted = start(routed, description, awaitRoom, { transfer = it }, sendSingle)
+        val accepted = start(
+            routed = routed,
+            description = description,
+            maxLinkPayloadBytes = maxLinkPayloadBytes,
+            beforeNextFragment = awaitRoom,
+            onTransfer = { transfer = it },
+            sendSingle = sendSingle
+        )
         try {
             transfer?.join()
         } catch (e: CancellationException) {
@@ -58,12 +73,13 @@ class FragmentingPacketSender(
     private fun start(
         routed: RoutedPacket,
         description: String,
+        maxLinkPayloadBytes: Int?,
         beforeNextFragment: suspend () -> Unit,
         onTransfer: (Job) -> Unit,
         sendSingle: (RoutedPacket) -> Boolean
     ): Boolean {
         val transferId = transferIdFor(routed)
-        val packets = packetsForTransport(routed)
+        val packets = packetsForTransport(routed, maxLinkPayloadBytes)
         if (packets == null) {
             if (transferId != null) {
                 TransferProgressManager.fail(transferId)
@@ -152,7 +168,10 @@ class FragmentingPacketSender(
         return true
     }
 
-    private fun packetsForTransport(routed: RoutedPacket): List<BitchatPacket>? {
+    private fun packetsForTransport(
+        routed: RoutedPacket,
+        maxLinkPayloadBytes: Int?
+    ): List<BitchatPacket>? {
         routed.preparedPackets?.let { prepared ->
             if (prepared.isEmpty() ||
                 prepared.size > com.bitchat.android.util.AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS) {
@@ -169,12 +188,14 @@ class FragmentingPacketSender(
 
         val manager = fragmentManager ?: return listOf(packet)
         return try {
-            // Bound outbound fragmentation by the receiver's count and per-type frame caps
-            // so undeliverable transfers fail immediately rather than burning airtime.
+            // Bound outbound fragmentation by the receiver's count, per-type frame caps, and
+            // negotiated link ATT payload limit so undeliverable transfers fail immediately
+            // rather than burning airtime or overflowing lower-MTU BLE links.
             val fragments = manager.createFragments(
                 packet = packet,
                 maxFragments = com.bitchat.android.util.AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS,
-                maxFrameBytes = PacketPayloadLimits.maxFrameBytes(packet.type)
+                maxFrameBytes = PacketPayloadLimits.maxFrameBytes(packet.type),
+                maxLinkPayloadBytes = maxLinkPayloadBytes
             )
             if (fragments.isEmpty()) {
                 Log.e(logTag, "Fragment manager returned no packets for packet type ${packet.type}")

@@ -21,6 +21,9 @@ class GroupRuntime private constructor(context: Context) :
         makeEnvironment = { host -> AndroidGroupEnvironment(context, host) }
     ) {
 
+    /** False until the saved groups have been read. */
+    val isReady: Boolean get() = areGroupsLoaded.value
+
     override fun onStarted() {
         watchRelays()
         runCatching { FavoritesPersistenceService.shared.addListener(favoritesListener) }

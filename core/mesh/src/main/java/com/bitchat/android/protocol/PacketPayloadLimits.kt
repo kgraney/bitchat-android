@@ -1,5 +1,10 @@
 package com.bitchat.android.protocol
 
+import com.bitchat.core.androidCompatDecodeLimits
+import com.bitchat.core.maxDeflateRatioForType
+import com.bitchat.core.maxFrameBytesForType
+import com.bitchat.core.maxPayloadBytesForType
+
 /**
  * Receive-side ceilings on how large a packet's payload may be, per type.
  *
@@ -48,16 +53,7 @@ object PacketPayloadLimits {
     const val MAX_MEDIA_DEFLATE_RATIO = 32
 
     /** Largest deflate expansion accepted for a packet of [type]. */
-    fun maxDeflateRatio(type: UByte): Int = when (MessageType.fromValue(type)) {
-        MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED -> MAX_MEDIA_DEFLATE_RATIO
-        else -> MAX_DEFLATE_RATIO
-    }
-
-    private const val FRAGMENT_BYTES = 1_280
-    private const val CONTROL_BYTES = 4 * 1024
-    private const val REQUEST_SYNC_BYTES = 8 * 1024
-    private const val ENVELOPE_BYTES = 64 * 1024
-    private const val TWICE_V1_FRAME_BYTES = 128 * 1024
+    fun maxDeflateRatio(type: UByte): Int = maxDeflateRatioForType(type).toInt()
 
     /**
      * Worst-case framed file payload size matching iOS `FileTransferLimits.maxFramedFileBytes`:
@@ -74,32 +70,14 @@ object PacketPayloadLimits {
      */
     const val MAX_FRAME_OVERHEAD_BYTES = 16 + 8 + 8 + (1 + 255 * 8) + 4 + 64 + 255
 
-    // iOS-only types this client does not decode yet; capped the same way iOS caps them
-    // so they stay relayable without becoming a memory amplifier.
-    private const val COURIER_ENVELOPE: UByte = 0x04u
-    private const val PREKEY_BUNDLE: UByte = 0x24u
-    private const val PING: UByte = 0x26u
-    private const val PONG: UByte = 0x27u
-
     /** Largest decoded payload accepted for a packet of [type], whether it arrived compressed or not. */
-    fun maxPayloadBytes(type: UByte): Int {
-        when (MessageType.fromValue(type)) {
-            MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED ->
-                return com.bitchat.android.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
-            MessageType.MESSAGE, MessageType.GROUP_MESSAGE -> return TWICE_V1_FRAME_BYTES
-            MessageType.NOSTR_CARRIER -> return ENVELOPE_BYTES
-            MessageType.REQUEST_SYNC -> return REQUEST_SYNC_BYTES
-            MessageType.FRAGMENT -> return FRAGMENT_BYTES
-            MessageType.ANNOUNCE, MessageType.LEAVE, MessageType.NOISE_HANDSHAKE,
-            MessageType.VOICE_FRAME, MessageType.VIDEO_FRAME,
-            MessageType.BOARD_POST -> return CONTROL_BYTES
-            null -> Unit
-        }
-        return when (type) {
-            COURIER_ENVELOPE -> ENVELOPE_BYTES
-            PREKEY_BUNDLE, PING, PONG -> CONTROL_BYTES
-            else -> TWICE_V1_FRAME_BYTES
-        }
+    fun maxPayloadBytes(type: UByte): Int = when (MessageType.fromValue(type)) {
+        MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED ->
+            androidCompatDecodeLimits().maxMediaPayloadBytes.toInt()
+        // `bitchat-core` does not yet have a `VideoFrame` (0x2D) variant in `MessageType`,
+        // so map it to `VOICE_FRAME`'s 4 KiB control cap until core adds it.
+        MessageType.VIDEO_FRAME -> maxPayloadBytesForType(MessageType.VOICE_FRAME.value).toInt()
+        else -> maxPayloadBytesForType(type).toInt()
     }
 
     /**
@@ -110,11 +88,8 @@ object PacketPayloadLimits {
      * ceiling (`MAX_FRAMED_FILE_BYTES + MAX_FRAME_OVERHEAD_BYTES = 1,182,156 B`)
      * so mesh reassembly stays bounded and interoperable with iOS.
      */
-    fun maxFrameBytes(type: UByte): Int {
-        val payloadCap = when (MessageType.fromValue(type)) {
-            MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED -> MAX_FRAMED_FILE_BYTES
-            else -> maxPayloadBytes(type)
-        }
-        return payloadCap + MAX_FRAME_OVERHEAD_BYTES
+    fun maxFrameBytes(type: UByte): Int = when (MessageType.fromValue(type)) {
+        MessageType.VIDEO_FRAME -> maxFrameBytesForType(MessageType.VOICE_FRAME.value).toInt()
+        else -> maxFrameBytesForType(type).toInt()
     }
 }

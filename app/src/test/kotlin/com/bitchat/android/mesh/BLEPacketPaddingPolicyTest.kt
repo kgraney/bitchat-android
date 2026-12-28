@@ -2,8 +2,8 @@ package com.bitchat.android.mesh
 
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessagePadding
 import com.bitchat.android.protocol.MessageType
+import com.bitchat.core.unpadPkcs7
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,7 +97,7 @@ class BLEPacketPaddingPolicyTest {
             assertArrayEquals(
                 "${type.name} padding should strip back to the raw frame",
                 raw,
-                MessagePadding.unpad(encodedForBLE)
+                unpadPkcs7(encodedForBLE)
             )
             assertNotNull(
                 "${type.name} padded BLE frame must remain decodable",

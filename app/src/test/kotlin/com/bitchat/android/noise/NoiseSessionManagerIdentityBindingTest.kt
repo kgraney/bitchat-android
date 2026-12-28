@@ -1,6 +1,7 @@
 package com.bitchat.android.noise
 
-import com.bitchat.android.noise.southernstorm.protocol.Noise
+import com.bitchat.core.cryptoGenerateX25519Keypair
+import com.bitchat.core.cryptoX25519DerivePublicKey
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
@@ -60,6 +61,7 @@ class NoiseSessionManagerIdentityBindingTest {
         val victim = identity()
         val aliceManager = manager(alice)
         val bobManager = manager(bob)
+        val victimManager = manager(victim)
         var authenticatedCallbacks = 0
         aliceManager.onSessionEstablished = { _, _ -> authenticatedCallbacks += 1 }
 
@@ -71,8 +73,14 @@ class NoiseSessionManagerIdentityBindingTest {
         }
 
         assertFalse(aliceManager.hasEstablishedSession(victim.peerID))
-        assertNull(aliceManager.getSession(victim.peerID))
         assertTrue("No authenticated callback may escape a mismatched initiator", authenticatedCallbacks == 0)
+
+        // Anybody in range can send a forged reply, so it must not end the handshake.
+        val genuineReply = victimManager.processHandshakeMessage(alice.peerID, message1)!!
+        val message3 = aliceManager.processHandshakeMessage(victim.peerID, genuineReply)!!
+        victimManager.processHandshakeMessage(alice.peerID, message3)
+        assertTrue(aliceManager.hasEstablishedSession(victim.peerID))
+        assertArrayEquals(victim.publicKey, aliceManager.getRemoteStaticKey(victim.peerID))
     }
 
     @Test
@@ -94,7 +102,7 @@ class NoiseSessionManagerIdentityBindingTest {
         }
 
         assertFalse(bobManager.hasEstablishedSession(victim.peerID))
-        assertNull(bobManager.getSession(victim.peerID))
+        assertNull(bobManager.getRemoteStaticKey(victim.peerID))
         assertTrue("No authenticated callback may escape a mismatched responder", authenticatedCallbacks == 0)
     }
 
@@ -416,31 +424,15 @@ class NoiseSessionManagerIdentityBindingTest {
     ).also { managers += it }
 
     private fun identity(): TestIdentity {
-        val dh = Noise.createDH("25519")
-        return try {
-            dh.generateKeyPair()
-            val privateKey = ByteArray(32)
-            val publicKey = ByteArray(32)
-            dh.getPrivateKey(privateKey, 0)
-            dh.getPublicKey(publicKey, 0)
-            TestIdentity(privateKey, publicKey, NoisePeerIdentity.derivePeerID(publicKey)!!)
-        } finally {
-            dh.destroy()
-        }
+        val kp = cryptoGenerateX25519Keypair()
+        return TestIdentity(kp.privateKey, kp.publicKey, NoisePeerIdentity.derivePeerID(kp.publicKey)!!)
     }
 
     private fun identity(privateKeyHex: String): TestIdentity {
         val privateKey = privateKeyHex.chunked(2)
             .map { it.toInt(16).toByte() }
             .toByteArray()
-        val dh = Noise.createDH("25519")
-        return try {
-            dh.setPrivateKey(privateKey, 0)
-            val publicKey = ByteArray(32)
-            dh.getPublicKey(publicKey, 0)
-            TestIdentity(privateKey, publicKey, NoisePeerIdentity.derivePeerID(publicKey)!!)
-        } finally {
-            dh.destroy()
-        }
+        val publicKey = cryptoX25519DerivePublicKey(privateKey)
+        return TestIdentity(privateKey, publicKey, NoisePeerIdentity.derivePeerID(publicKey)!!)
     }
 }

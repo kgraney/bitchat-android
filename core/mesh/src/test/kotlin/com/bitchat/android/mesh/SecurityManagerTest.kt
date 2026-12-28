@@ -11,7 +11,6 @@ import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.protocol.SpecialRecipients
 import kotlinx.coroutines.runBlocking
-import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -106,71 +105,107 @@ class SecurityManagerTest {
 
     @Test
     fun `cleanup serializes timestamp traversal with concurrent packet tracking`() {
-        assertCleanupSerializesWrites("messageTimestamps")
+        val baseNow = 1_700_000_000_000L
+        securityManager.clockMs = { baseNow }
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
+        val writer = executor.submit {
+            check(start.await(5, TimeUnit.SECONDS))
+            repeat(200) { idx ->
+                val pkt = BitchatPacket(
+                    version = 1u,
+                    type = MessageType.NOISE_ENCRYPTED.value,
+                    senderID = otherPeerID.hexToByteArrayForTest(),
+                    recipientID = myPeerID.hexToByteArrayForTest(),
+                    timestamp = baseNow.toULong(),
+                    payload = byteArrayOf((idx ushr 8).toByte(), idx.toByte(), 0x55),
+                    ttl = 7u
+                )
+                assertTrue(securityManager.validatePacket(pkt, otherPeerID))
+            }
+        }
+        val cleaner = executor.submit {
+            check(start.await(5, TimeUnit.SECONDS))
+            repeat(200) { idx ->
+                securityManager.cleanupOldData(baseNow + idx)
+            }
+        }
+        try {
+            start.countDown()
+            writer.get(10, TimeUnit.SECONDS)
+            cleaner.get(10, TimeUnit.SECONDS)
+            // Fresh entries remain deduplicated after concurrent cleanup within TTL.
+            val replay = BitchatPacket(
+                version = 1u,
+                type = MessageType.NOISE_ENCRYPTED.value,
+                senderID = otherPeerID.hexToByteArrayForTest(),
+                recipientID = myPeerID.hexToByteArrayForTest(),
+                timestamp = baseNow.toULong(),
+                payload = byteArrayOf(0, 0, 0x55),
+                ttl = 7u
+            )
+            assertFalse(securityManager.validatePacket(replay, otherPeerID))
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     @Test
     fun `cleanup serializes timestamp traversal with concurrent handshake tracking`() {
-        assertCleanupSerializesWrites("keyExchangeTimestamps")
-    }
-
-    private fun assertCleanupSerializesWrites(fieldName: String) {
-        val allowWrite = CountDownLatch(1)
-        val writeFinished = CountDownLatch(1)
-        lateinit var timestamps: MutableMap<String, Long>
-        val backing = object : LinkedHashMap<String, Long>() {
-            override val entries: MutableSet<MutableMap.MutableEntry<String, Long>>
-                get() {
-                    val original = super.entries
-                    return object : AbstractMutableSet<MutableMap.MutableEntry<String, Long>>() {
-                        override val size get() = original.size
-                        override fun add(element: MutableMap.MutableEntry<String, Long>) =
-                            error("Not used")
-                        override fun iterator(): MutableIterator<MutableMap.MutableEntry<String, Long>> {
-                            val iterator = original.iterator()
-                            var first = true
-                            return object : MutableIterator<MutableMap.MutableEntry<String, Long>> {
-                                override fun hasNext() = iterator.hasNext()
-                                override fun remove() = iterator.remove()
-                                override fun next(): MutableMap.MutableEntry<String, Long> {
-                                    if (first) {
-                                        first = false
-                                        allowWrite.countDown()
-                                        // A correct synchronized traversal blocks the writer. An
-                                        // unguarded traversal deterministically exposes the CME.
-                                        if (!Thread.holdsLock(timestamps)) {
-                                            assertTrue(writeFinished.await(5, TimeUnit.SECONDS))
-                                        }
-                                    }
-                                    return iterator.next()
-                                }
-                            }
-                        }
-                    }
-                }
-        }
-        timestamps = Collections.synchronizedMap(backing)
-        timestamps["expired-a"] = 1L
-        timestamps["expired-b"] = 2L
-        SecurityManager::class.java.getDeclaredField(fieldName).apply {
-            isAccessible = true
-            set(securityManager, timestamps)
-        }
-        val now = 10_000_000L
-        val executor = Executors.newSingleThreadExecutor()
+        val baseNow = 1_700_000_000_000L
+        securityManager.clockMs = { baseNow }
+        // Disable rate limiting for this 100-handshake single-peer dedup concurrency stress test.
+        securityManager.noiseRateLimiter = null
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
         val writer = executor.submit {
-            check(allowWrite.await(5, TimeUnit.SECONDS))
-            timestamps["fresh"] = now
-            writeFinished.countDown()
+            check(start.await(5, TimeUnit.SECONDS))
+            runBlocking {
+                repeat(100) { idx ->
+                    val routed = handshakePacket(
+                        payload = ByteArray(20) { i -> if (i < 16) 0x42 else (idx + i).toByte() }
+                    )
+                    assertTrue(securityManager.handleNoiseHandshake(routed))
+                }
+            }
+        }
+        val cleaner = executor.submit {
+            check(start.await(5, TimeUnit.SECONDS))
+            repeat(100) { idx ->
+                securityManager.cleanupOldData(baseNow + idx)
+            }
         }
         try {
-            securityManager.cleanupOldData(now)
-            writer.get(5, TimeUnit.SECONDS)
-            assertTrue(timestamps.keys == setOf("fresh"))
+            start.countDown()
+            writer.get(10, TimeUnit.SECONDS)
+            cleaner.get(10, TimeUnit.SECONDS)
+            // Handshake payloads sharing the first 16 bytes but differing after byte 16 must NOT collide.
+            val distinctTail = handshakePacket(
+                payload = ByteArray(20) { i -> if (i < 16) 0x42 else (0xFE - i).toByte() }
+            )
+            assertTrue(runBlocking { securityManager.handleNoiseHandshake(distinctTail) })
+            assertFalse(runBlocking { securityManager.handleNoiseHandshake(distinctTail) })
         } finally {
-            allowWrite.countDown()
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun `handleNoiseHandshake enforces per-peer NoiseRateLimiter window via bitchat-core`() = runBlocking {
+        var now = 1_700_000_000_000L
+        securityManager.clockMs = { now }
+
+        repeat(10) { idx ->
+            val pkt = handshakePacket(payload = byteArrayOf(0x01, idx.toByte(), 0x22, 0x33))
+            assertTrue("Handshake #$idx within 10/min budget should be allowed", securityManager.handleNoiseHandshake(pkt))
+        }
+
+        val eleventh = handshakePacket(payload = byteArrayOf(0x01, 0x0A, 0x22, 0x33))
+        assertFalse("11th handshake from same peer within 60s must be rate-limited", securityManager.handleNoiseHandshake(eleventh))
+
+        // Advancing past the 60s sliding window restores handshake budget.
+        now += 61_000L
+        assertTrue("Handshake after 60s window expiry must succeed", securityManager.handleNoiseHandshake(eleventh))
     }
 
     @Test
@@ -948,6 +983,64 @@ class SecurityManagerTest {
             "Authenticated Noise PEER_STATE signing key must supersede stale historicalPeers entry",
             securityManager.validatePacket(realAnnouncePacket, unknownPeerID)
         )
+    }
+
+    @Test
+    fun `verifySignature accepts both legacy and optimal-block-size signing preimages`() {
+        setupKnownPeer(otherPeerID, otherSigningKey)
+        // Incompressible 500-byte payload produces an unsigned frame in [497..768] where
+        // optimal_block_size differs from legacy signing_block_size, yielding two distinct preimages.
+        val incompressible = ByteArray(500).also { java.util.Random(42L).nextBytes(it) }
+        val packet = BitchatPacket(
+            type = MessageType.MESSAGE.value,
+            ttl = 7u,
+            senderID = otherPeerID,
+            payload = incompressible
+        ).also { it.signature = validSignature }
+
+        val preimages = com.bitchat.android.protocol.BinaryProtocol.signingPreimagesForVerification(packet)
+        assertTrue("Expected dual signing preimages for 241..256 byte band", preimages.size == 2)
+        assertFalse(preimages[0].contentEquals(preimages[1]))
+
+        // Verify SecurityManager accepts a signature valid only over the second (optimal) preimage.
+        val altSig = ByteArray(64) { 0x55 }
+        val customEncryption = object : FakeEncryptionService() {
+            override fun verifyEd25519Signature(signature: ByteArray, data: ByteArray, publicKeyBytes: ByteArray): Boolean {
+                return signature.contentEquals(altSig) && data.contentEquals(preimages[1])
+            }
+        }
+        val altManager = SecurityManager(customEncryption, myPeerID).also { it.delegate = mockDelegate }
+        packet.signature = altSig
+        assertTrue(
+            "Packet signed with iOS optimal-block preimage must verify on Android",
+            altManager.verifySignature(packet, otherPeerID)
+        )
+        altManager.shutdown()
+    }
+
+    @Test
+    fun `allowNoiseMessage enforces per-peer sliding window rate limit`() {
+        var now = 1_700_000_000_000L
+        securityManager.clockMs = { now }
+        repeat(100) {
+            assertTrue("Message #$it within per-peer 1s budget must be allowed", securityManager.allowNoiseMessage(otherPeerID))
+        }
+        assertFalse("101st message within 1s must be rate-limited", securityManager.allowNoiseMessage(otherPeerID))
+        now += 1_001L
+        assertTrue("Window reset after 1s must allow traffic again", securityManager.allowNoiseMessage(otherPeerID))
+    }
+
+    @Test
+    fun `SecureIdentityStateManager rejects RFC 7748 low-order X25519 public keys`() {
+        val prefs = org.mockito.kotlin.mock<android.content.SharedPreferences>()
+        val mgr = com.bitchat.android.identity.SecureIdentityStateManager(prefs, testOnly = true)
+        // RFC 7748 low-order point: u = 1 (0x01, 0x00, ..., 0x00)
+        val lowOrderOne = ByteArray(32).also { it[0] = 0x01 }
+        assertFalse("Low-order X25519 point u=1 must be rejected", mgr.validatePublicKey(lowOrderOne))
+        assertFalse("All-zero private key must be rejected", mgr.validatePrivateKey(ByteArray(32)))
+        val kp = com.bitchat.core.cryptoGenerateX25519Keypair()
+        assertTrue("Valid generated public key must be accepted", mgr.validatePublicKey(kp.publicKey))
+        assertTrue("Valid generated private key must be accepted", mgr.validatePrivateKey(kp.privateKey))
     }
 
     private fun String.hexToByteArrayForTest(): ByteArray =

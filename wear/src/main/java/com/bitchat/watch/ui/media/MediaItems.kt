@@ -1,6 +1,6 @@
 package com.bitchat.watch.ui.media
 
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -32,7 +32,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,6 +64,7 @@ import com.bitchat.android.features.voice.AudioWaveformExtractor
 import com.bitchat.android.features.voice.VoiceWaveformCache
 import com.bitchat.android.features.voice.resampleWave
 import com.bitchat.android.ui.theme.BitchatMotion
+import com.bitchat.android.features.media.BoundedImageDecoder
 import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.watch.ui.WearReveal
 import com.bitchat.watch.ui.WearSwap
@@ -69,17 +72,44 @@ import com.bitchat.watch.ui.roundFitSize
 import com.bitchat.watch.ui.theme.ChatVisualTokens
 import com.bitchat.watch.ui.wearTween
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private sealed interface WatchImage {
+    data object Loading : WatchImage
+    data object Unavailable : WatchImage
+    data class Ready(val bitmap: Bitmap) : WatchImage
+}
+
+/** Decodes off the main thread, at about the size of the screen. */
+@Composable
+private fun rememberWatchImage(path: String): State<WatchImage> {
+    val screen = LocalContext.current.resources.displayMetrics
+    return produceState<WatchImage>(WatchImage.Loading, path) {
+        value = withContext(Dispatchers.IO) {
+            BoundedImageDecoder.decodeFileToFit(path, screen.widthPixels, screen.heightPixels)
+        }?.let(WatchImage::Ready) ?: WatchImage.Unavailable
+    }
+}
 
 /**
  * Compact inline image thumbnail; tap opens the full-screen viewer.
  */
 @Composable
 fun ImageMessageItem(path: String, onOpen: (String) -> Unit) {
-    val bitmap = remember(path) { BitmapFactory.decodeFile(path) }
-    if (bitmap == null) {
-        FileMessageChip(name = File(path).name, sizeBytes = File(path).length())
-        return
+    val image by rememberWatchImage(path)
+    val bitmap = when (val current = image) {
+        // Holds the place of the picture, so the chat does not jump when it appears.
+        WatchImage.Loading -> {
+            Box(modifier = Modifier.padding(top = 2.dp).size(120.dp))
+            return
+        }
+        WatchImage.Unavailable -> {
+            FileMessageChip(name = File(path).name, sizeBytes = File(path).length())
+            return
+        }
+        is WatchImage.Ready -> current.bitmap
     }
     Image(
         painter = BitmapPainter(bitmap.asImageBitmap()),
@@ -119,7 +149,8 @@ fun FullScreenImageViewer(path: String, onClose: () -> Unit) {
                 .clickable(onClickLabel = "Close") { onClose() },
             contentAlignment = Alignment.Center
         ) {
-            val bitmap = remember(path) { BitmapFactory.decodeFile(path) }
+            val image by rememberWatchImage(path)
+            val bitmap = (image as? WatchImage.Ready)?.bitmap
             if (bitmap != null) {
                 val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
                 // On a round display, the largest rectangle of the image's own shape that fits

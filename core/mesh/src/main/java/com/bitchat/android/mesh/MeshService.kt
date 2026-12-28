@@ -75,12 +75,9 @@ interface MeshService : GroupMesh {
         isVerified: Boolean
     ): Boolean
     fun getStaticNoisePublicKey(): ByteArray?
-    fun shouldShowEncryptionIcon(peerID: String): Boolean
-    fun getEncryptedPeers(): List<String>
 
     fun getDeviceAddressForPeer(peerID: String): String?
     fun getDeviceAddressToPeerMapping(): Map<String, String>
-    fun printDeviceAddressesForPeers(): String
     fun getDebugStatus(): String
 
     fun clearAllInternalData()

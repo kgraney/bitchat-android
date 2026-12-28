@@ -222,9 +222,9 @@ class CrewModeProtocolTest {
 
     @Test
     fun `only exactly 0x01 marks an envelope silent`() {
-        val plain = GroupTlv.parse(seal("hello"))!!.map { it.type to it.value }
+        val plain = parseGroupTlv(seal("hello"))!!
         fun marked(value: ByteArray) =
-            GroupMessageEnvelope.decode(GroupTlv.encode(plain + (0x05 to value)))!!.isSilentTelemetry
+            GroupMessageEnvelope.decode(encodeGroupTlv(plain + (0x05 to value)))!!.isSilentTelemetry
         assertTrue(marked(byteArrayOf(1)))
         assertFalse(marked(byteArrayOf(2)))
         assertFalse(marked(byteArrayOf(1, 1)))
@@ -327,8 +327,8 @@ class CrewModeProtocolTest {
         GroupCrypto.openMessage(GroupMessageEnvelope.decode(payload)!!, key)
 
     private fun innerFields(envelope: GroupMessageEnvelope): Map<Int, ByteArray> =
-        GroupTlv.parse(crypt(false, envelope.nonce, aad(envelope.epoch), envelope.ciphertext))!!
-            .associate { it.type to it.value }
+        parseGroupTlv(crypt(false, envelope.nonce, aad(envelope.epoch), envelope.ciphertext))!!
+            .toMap()
 
     /** What another holder of the group key could make out of [payload]. */
     private fun reseal(
@@ -338,12 +338,12 @@ class CrewModeProtocolTest {
         val envelope = GroupMessageEnvelope.decode(payload)!!
         val fields = innerFields(envelope).toList()
         val ciphertext = crypt(
-            true, envelope.nonce, aad(envelope.epoch), GroupTlv.encode(change(fields))
+            true, envelope.nonce, aad(envelope.epoch), encodeGroupTlv(change(fields))
         )
         return GroupMessageEnvelope(groupID, envelope.epoch, envelope.nonce, ciphertext).encode()
     }
 
-    private fun aad(epoch: Long) = groupID + GroupTlv.epochData(epoch)
+    private fun aad(epoch: Long) = groupID + groupEpochData(epoch)
 
     private fun crypt(encrypt: Boolean, nonce: ByteArray, aad: ByteArray, input: ByteArray) =
         javax.crypto.Cipher.getInstance("ChaCha20-Poly1305").run {

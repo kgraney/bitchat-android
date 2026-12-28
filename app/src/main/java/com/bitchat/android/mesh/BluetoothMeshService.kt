@@ -11,7 +11,6 @@ import com.bitchat.android.crypto.EncryptionService
 import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.AuthenticatedPeerState
 import com.bitchat.android.model.PeerCapabilities
-import com.bitchat.android.protocol.MessagePadding
 import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.model.IdentityAnnouncement
 import com.bitchat.android.model.NoisePayload
@@ -30,8 +29,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.channels.Channel
 import java.util.*
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.sign
-import kotlin.random.Random
 
 /**
  * Bluetooth mesh service - REFACTORED to use component-based architecture
@@ -266,14 +263,14 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                         }
                     }
                 },
-                verifyEd25519 = encryptionService::verifyEd25519Signature,
                 authenticatedSigningKeyProvider = authenticatedPeerState::persistedSigningKeyFor,
                 blockedFingerprintsProvider = {
                     com.bitchat.android.sync.GossipArchiveRestoreCoordinator
                         .loadBlockedFingerprints(context)
                 }
             ),
-            boardPacketsProvider = { MeshBoardTraffic.store?.syncCandidates().orEmpty() }
+            boardPacketsProvider = { MeshBoardTraffic.store?.syncCandidates().orEmpty() },
+            activeFragmentIdsProvider = { fragmentManager.activeFragmentIds() }
         )
 
         com.bitchat.android.service.MeshServiceHolder.setGossipManager(gossipSyncManager) { packet ->
@@ -377,6 +374,7 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             override fun onPeerRemoved(peerID: String) {
                 noiseDirectLink.onPeerRemoved(peerID)
                 authenticatedPeerState.clear(peerID)
+                messageHandler.clearDeferredCiphertexts(peerID)
                 try { gossipSyncManager.removeAnnouncementForPeer(peerID) } catch (_: Exception) { }
                 // Remove from mesh graph topology to prevent routing through stale peers
                 try { com.bitchat.android.services.meshgraph.MeshGraphService.getInstance().removePeer(peerID) } catch (_: Exception) { }
@@ -405,8 +403,9 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                     authenticatedSessionToken
                 )
                 noiseDirectLink.onKeyExchangeCompleted(peerID, directRelayAddress, ingressLinkID)
-                // Send announcement after key exchange
+                // Drain early ciphertexts buffered during handshake, then send announcement
                 serviceScope.launch {
+                    messageHandler.drainDeferredCiphertexts(peerID)
                     delay(100)
                     sendAnnouncementToPeer(peerID)
                 }
@@ -450,6 +449,10 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         
         // MessageHandler delegates
         messageHandler.delegate = object : MessageHandlerDelegate {
+            override fun isPeerBlocked(peerID: String, noisePublicKey: ByteArray?): Boolean =
+                com.bitchat.android.services.MessageRouter
+                    .isBlockedByUser(context, peerID, noisePublicKey)
+
             // Peer management
             override fun addOrUpdatePeer(peerID: String, nickname: String): Boolean {
                 return peerManager.addOrUpdatePeer(peerID, nickname)
@@ -540,6 +543,12 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             }
             
             // Cryptographic operations
+            override fun getLocalNoisePublicKey(): ByteArray? =
+                encryptionService.getStaticPublicKey()
+
+            override fun isNoiseMessageRateLimited(peerID: String): Boolean =
+                !securityManager.allowNoiseMessage(peerID)
+
             override fun verifySignature(packet: BitchatPacket, peerID: String): Boolean {
                 return securityManager.verifySignature(packet, peerID)
             }
@@ -554,6 +563,12 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             ): com.bitchat.android.noise.NoiseDecryptionResult? {
                 return securityManager.decryptFromPeer(encryptedData, senderPeerID)
             }
+
+            override fun decryptFromPeerOrFailure(
+                encryptedData: ByteArray,
+                senderPeerID: String
+            ): Pair<com.bitchat.android.noise.NoiseDecryptionResult?, String?> =
+                securityManager.decryptFromPeerOrFailure(encryptedData, senderPeerID)
             
             override fun verifyEd25519Signature(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean {
                 return encryptionService.verifyEd25519Signature(signature, data, publicKey)
@@ -566,6 +581,12 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             override fun hasNoiseSession(peerID: String): Boolean {
                 return encryptionService.hasEstablishedSession(peerID)
             }
+
+            override fun hasAnyNoiseSession(peerID: String): Boolean =
+                encryptionService.hasAnySession(peerID)
+
+            override fun isAwaitingResponderHandshakeCompletion(peerID: String): Boolean =
+                encryptionService.isAwaitingResponderHandshakeCompletion(peerID)
 
             override fun hasOtherTransportNoiseSession(peerID: String): Boolean =
                 TransportBridgeService.hasOtherTransportSession("BLE", peerID)
@@ -675,7 +696,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 try {
                     com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(
                         messageID,
-                        com.bitchat.android.model.DeliveryStatus.Delivered(peerID, Date())
+                        com.bitchat.android.model.DeliveryStatus.Delivered(peerID, Date()),
+                        receiptFrom = peerID
                     )
                 } catch (_: Exception) { }
                 delegate?.didReceiveDeliveryAck(messageID, peerID)
@@ -690,7 +712,8 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 try {
                     com.bitchat.android.services.AppStateStore.updatePrivateMessageStatus(
                         messageID,
-                        com.bitchat.android.model.DeliveryStatus.Read(peerID, Date())
+                        com.bitchat.android.model.DeliveryStatus.Read(peerID, Date()),
+                        receiptFrom = peerID
                     )
                 } catch (_: Exception) { }
                 delegate?.didReceiveReadReceipt(messageID, peerID)
@@ -753,6 +776,17 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         packetProcessor.delegate = object : PacketProcessorDelegate {
             override fun validatePacketSecurity(packet: BitchatPacket, peerID: String): Boolean {
                 return securityManager.validatePacket(packet, peerID)
+            }
+
+            private fun ingressPeer(routed: RoutedPacket): String? {
+                val address = routed.relayAddress ?: return null
+                val linkID = routed.ingressLinkID ?: return null
+                return connectionManager.getObservedPeerForLink(address, linkID)
+            }
+
+            override fun validateSyncResponse(routed: RoutedPacket): Boolean {
+                val responder = ingressPeer(routed) ?: routed.peerID ?: return false
+                return gossipSyncManager.validateRsr(responder, routed.packet)
             }
             
             override fun updatePeerLastSeen(peerID: String) {
@@ -884,6 +918,9 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             override fun handleRequestSync(routed: RoutedPacket) {
                 // Decode request and respond with missing packets
                 val fromPeer = routed.peerID ?: return
+                // Requests are never relayed. Answering one that names somebody else would send
+                // them traffic they did not ask for and use up their quota.
+                if (ingressPeer(routed)?.equals(fromPeer, ignoreCase = true) == false) return
                 val req = RequestSyncPacket.decode(routed.packet.payload) ?: return
                 gossipSyncManager.handleRequestSync(fromPeer, req)
             }
@@ -1325,15 +1362,19 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 val innerType = if (request.isVideo) NoisePayloadType.VIDEO_FRAME else NoisePayloadType.VOICE_FRAME
                 val plaintext = NoisePayload(innerType, request.payload).encode()
                 val ciphertext = encryptionService.encrypt(plaintext, recipientPeerID)
-                // Noise AEAD already authenticates DM live media; skip redundant outer Ed25519 signature.
-                val packet = BitchatPacket(
-                    version = 1u,
-                    type = MessageType.NOISE_ENCRYPTED.value,
-                    senderID = hexStringToByteArray(myPeerID),
-                    recipientID = hexStringToByteArray(recipientPeerID),
-                    timestamp = System.currentTimeMillis().toULong(),
-                    payload = ciphertext,
-                    ttl = if (request.isVideo) com.bitchat.android.util.AppConstants.LIVE_VIDEO_TTL_HOPS else MAX_TTL
+                // NOISE_ENCRYPTED frames are already authenticated by the Noise AEAD tag;
+                // omit the redundant 64-byte outer Ed25519 signature (matching iOS) so live
+                // voice bursts stay in the 256-byte BLE padding bucket instead of 512 bytes.
+                val packet = applyRouteIfAvailable(
+                    BitchatPacket(
+                        version = 1u,
+                        type = MessageType.NOISE_ENCRYPTED.value,
+                        senderID = hexStringToByteArray(myPeerID),
+                        recipientID = hexStringToByteArray(recipientPeerID),
+                        timestamp = System.currentTimeMillis().toULong(),
+                        payload = ciphertext,
+                        ttl = if (request.isVideo) com.bitchat.android.util.AppConstants.LIVE_VIDEO_TTL_HOPS else MAX_TTL
+                    )
                 )
                 val routed = RoutedPacket(packet, liveMedia = true, livePriority = livePriority)
                 // Never bridge direct BLE Noise live media to another transport's Noise session.
@@ -1393,11 +1434,7 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
     }
 
     // Local helper to hash payloads to a stable hex ID for progress mapping
-    private fun sha256Hex(bytes: ByteArray): String = try {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        md.update(bytes)
-        md.digest().toHexString()
-    } catch (_: Exception) { bytes.size.toString(16) }
+    private fun sha256Hex(bytes: ByteArray): String = MeshPacketUtils.sha256Hex(bytes)
     
     /**
      * Send private message - SIMPLIFIED iOS-compatible version 
@@ -1454,7 +1491,11 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                     // The UI handles sent messages through its own sending path.
 
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to encrypt private message for $recipientPeerID: ${e.message}")
+                    Log.e(TAG, "Failed to encrypt private message: ${e.message}")
+                    // A session that reached its age or message limit is gone after the attempt.
+                    if (!encryptionService.hasEstablishedSession(recipientPeerID)) {
+                        messageHandler.delegate?.initiateNoiseHandshake(recipientPeerID)
+                    }
                 }
             } else {
                 // Fire and forget - initiate handshake but don't queue exactly like iOS
@@ -1677,32 +1718,26 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
                 return@launch
             }
             
-            // Create iOS-compatible IdentityAnnouncement with TLV encoding
+            val directPeers = try { getDirectPeerIDsForGossip() } catch (_: Exception) { emptyList() }
+            // Create iOS-compatible IdentityAnnouncement with TLV encoding (including TLV 0x04 directNeighbors)
             val announcement = IdentityAnnouncement.forLocalPeer(
                 nickname = nickname,
                 noisePublicKey = staticKey,
                 signingPublicKey = signingKey,
                 capabilities = MeshBridgeTraffic.effectiveCapabilities(PeerCapabilities.LOCAL_SUPPORTED),
-                bridgeGeohash = MeshBridgeTraffic.handler?.advertisedBridgeCell()
+                bridgeGeohash = MeshBridgeTraffic.handler?.advertisedBridgeCell(),
+                directNeighbors = directPeers.ifEmpty { null }
             )
-            var tlvPayload = announcement.encode()
+            val tlvPayload = announcement.encode()
             if (tlvPayload == null) {
                 Log.e(TAG, "Failed to encode announcement as TLV")
                 return@launch
             }
 
-            // Append gossip TLV containing up to 10 direct neighbors (compact IDs)
+            // Always update our own node in the mesh graph with the neighbor list we used
             try {
-                val directPeers = getDirectPeerIDsForGossip()
-                if (directPeers.isNotEmpty()) {
-                    val gossip = com.bitchat.android.services.meshgraph.GossipTLV.encodeNeighbors(directPeers)
-                    tlvPayload = tlvPayload + gossip
-                }
-                // Always update our own node in the mesh graph with the neighbor list we used
-                try {
-                    com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
-                        .updateFromAnnouncement(myPeerID, nickname, directPeers, System.currentTimeMillis().toULong())
-                } catch (_: Exception) { }
+                com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
+                    .updateLocalNeighbors(myPeerID, nickname, directPeers)
             } catch (_: Exception) { }
             
             val announcePacket = BitchatPacket(
@@ -1745,32 +1780,26 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
             return
         }
         
-        // Create iOS-compatible IdentityAnnouncement with TLV encoding
+        val directPeers = try { getDirectPeerIDsForGossip() } catch (_: Exception) { emptyList() }
+        // Create iOS-compatible IdentityAnnouncement with TLV encoding (including TLV 0x04 directNeighbors)
         val announcement = IdentityAnnouncement.forLocalPeer(
             nickname = nickname,
             noisePublicKey = staticKey,
             signingPublicKey = signingKey,
             capabilities = MeshBridgeTraffic.effectiveCapabilities(PeerCapabilities.LOCAL_SUPPORTED),
-            bridgeGeohash = MeshBridgeTraffic.handler?.advertisedBridgeCell()
+            bridgeGeohash = MeshBridgeTraffic.handler?.advertisedBridgeCell(),
+            directNeighbors = directPeers.ifEmpty { null }
         )
-        var tlvPayload = announcement.encode()
+        val tlvPayload = announcement.encode()
         if (tlvPayload == null) {
             Log.e(TAG, "Failed to encode peer announcement as TLV")
             return
         }
 
-        // Append gossip TLV containing up to 10 direct neighbors (compact IDs)
+        // Always update our own node in the mesh graph with the neighbor list we used
         try {
-            val directPeers = getDirectPeerIDsForGossip()
-            if (directPeers.isNotEmpty()) {
-                val gossip = com.bitchat.android.services.meshgraph.GossipTLV.encodeNeighbors(directPeers)
-                tlvPayload = tlvPayload + gossip
-            }
-            // Always update our own node in the mesh graph with the neighbor list we used
-            try {
-                com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
-                    .updateFromAnnouncement(myPeerID, nickname, directPeers, System.currentTimeMillis().toULong())
-            } catch (_: Exception) { }
+            com.bitchat.android.services.meshgraph.MeshGraphService.getInstance()
+                .updateLocalNeighbors(myPeerID, nickname, directPeers)
         } catch (_: Exception) { }
         
         val packet = BitchatPacket(
@@ -1921,42 +1950,19 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
 
     fun signData(data: ByteArray): ByteArray? =
         encryptionService.signData(data)
-    
-    /**
-     * Check if encryption icon should be shown for a peer
-     */
-    fun shouldShowEncryptionIcon(peerID: String): Boolean {
-        return encryptionService.hasEstablishedSession(peerID)
-    }
-    
-    /**
-     * Get all peers with established encrypted sessions
-     */
-    fun getEncryptedPeers(): List<String> {
-        // SIMPLIFIED: Return empty list for now since we don't have direct access to sessionManager
-        // This method is not critical for the session retention fix
-        return emptyList()
-    }
-    
+
     /**
      * Get device address for a specific peer ID
      */
     fun getDeviceAddressForPeer(peerID: String): String? {
         return connectionManager.getAddressForObservedPeer(peerID)
     }
-    
+
     /**
      * Get all device addresses mapped to their peer IDs
      */
     fun getDeviceAddressToPeerMapping(): Map<String, String> {
         return connectionManager.getAddressPeerSnapshot()
-    }
-    
-    /**
-     * Print device addresses for all connected peers
-     */
-    fun printDeviceAddressesForPeers(): String {
-        return peerManager.getDebugInfoWithDeviceAddresses(connectionManager.getAddressPeerSnapshot())
     }
 
     /**
@@ -1996,17 +2002,13 @@ class BluetoothMeshService(private val context: Context) : TransportBridgeServic
         return try {
             val recipient = packet.recipientID
             if (recipient != null && !recipient.contentEquals(SpecialRecipients.BROADCAST)) {
-                val destination = recipient.toHexString()
-                val path = com.bitchat.android.services.meshgraph.RoutePlanner.shortestPath(
-                    myPeerID,
-                    destination
+                val hops = com.bitchat.android.services.meshgraph.RoutePlanner.planSourceRouteForPacket(
+                    packet = packet,
+                    localPeerID = myPeerID,
+                    directlyConnectedPeers = getDirectPeerIDsForGossip()
                 )
-                if (path != null && path.size >= 3) {
-                    val intermediates = path.subList(1, path.size - 1)
-                    packet.copy(
-                        route = intermediates.map(::hexStringToByteArray),
-                        version = 2u
-                    )
+                if (!hops.isNullOrEmpty()) {
+                    packet.copy(route = hops, version = 2u)
                 } else {
                     packet.copy(route = null)
                 }

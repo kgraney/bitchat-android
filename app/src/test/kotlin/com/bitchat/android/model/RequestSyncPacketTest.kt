@@ -69,6 +69,23 @@ class RequestSyncPacketTest {
     }
 
     @Test
+    fun `encode and decode preserve TLV 0x06 fragmentIdFilter`() {
+        val filter = "0102030405060708,aabbccddeeff0011"
+        val packet = RequestSyncPacket(
+            p = 7,
+            m = 256L,
+            data = byteArrayOf(0x11, 0x22, 0x33),
+            types = SyncTypeFlags.FRAGMENT,
+            sinceTimestamp = 1_700_000_000_000UL,
+            fragmentIdFilter = filter
+        )
+        val encoded = packet.encode()
+        val decoded = RequestSyncPacket.decode(encoded)
+        assertEquals(packet, decoded)
+        assertEquals(filter, decoded?.fragmentIdFilter)
+    }
+
+    @Test
     fun `equals and hashCode compare ByteArray data by value`() {
         val a = RequestSyncPacket(
             p = 7,

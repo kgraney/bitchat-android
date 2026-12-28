@@ -246,15 +246,14 @@ class FragmentManagerTest {
     }
 
     /**
-     * pad() declines any request needing more than 255 bytes and
-     * optimalBlockSize() returns the input size unchanged above 2048, so frames
-     * of 513-768, 1009-1792 and >=2033 bytes are emitted unpadded. The frame
-     * then ends with the last byte of the signature, which is uniformly random,
-     * and a value of 0x01 reads as a one-byte PKCS#7 pad.
+     * Canonical wire padding uses a 256-byte stride up to 2048 bytes (with 16-byte
+     * overhead, so frames >=2033 bytes are emitted unpadded). An unpadded frame
+     * ends with the last byte of the signature, which is uniformly random, and a
+     * value of 0x01 reads as a one-byte PKCS#7 pad.
      */
     @Test
     fun `an unpadded frame keeps every byte through fragmentation`() {
-        for (payloadSize in listOf(600, 1500, 2400)) {
+        for (payloadSize in listOf(2050, 2400, 3200)) {
             val packet = BitchatPacket(
                 version = 1u,
                 type = MessageType.MESSAGE.value,
@@ -287,24 +286,26 @@ class FragmentManagerTest {
     /** A frame that really was padded must still fragment unpadded. */
     @Test
     fun `a padded frame is fragmented without its padding`() {
-        val packet = BitchatPacket(
-            version = 1u,
-            type = MessageType.MESSAGE.value,
-            senderID = hexStringToByteArray(senderID),
-            recipientID = hexStringToByteArray(recipientID),
-            timestamp = 1u,
-            payload = ByteArray(900).also { Random(900).nextBytes(it) },
-            signature = ByteArray(64) { 0x7F },
-            ttl = 7u
-        )
+        for (payloadSize in listOf(600, 900, 1500)) {
+            val packet = BitchatPacket(
+                version = 1u,
+                type = MessageType.MESSAGE.value,
+                senderID = hexStringToByteArray(senderID),
+                recipientID = hexStringToByteArray(recipientID),
+                timestamp = 1u,
+                payload = ByteArray(payloadSize).also { Random(payloadSize.toLong()).nextBytes(it) },
+                signature = ByteArray(64) { index -> if (index == 63) 0x01 else 0x7F },
+                ttl = 7u
+            )
 
-        val frame = packet.toBinaryData(padding = false)!!
-        assertTrue("frame should be padded", packet.toBinaryData()!!.size > frame.size)
+            val frame = packet.toBinaryData(padding = false)!!
+            assertTrue("frame of $payloadSize should be padded", packet.toBinaryData()!!.size > frame.size)
 
-        val reassembled = fragmentManager.createFragments(packet)
-            .map { FragmentPayload.decode(it.payload)!!.data }
-            .reduce { acc, next -> acc + next }
-        assertArrayEquals(frame, reassembled)
+            val reassembled = fragmentManager.createFragments(packet)
+                .map { FragmentPayload.decode(it.payload)!!.data }
+                .reduce { acc, next -> acc + next }
+            assertArrayEquals(frame, reassembled)
+        }
     }
 
     private fun hexStringToByteArray(hexString: String): ByteArray {
@@ -544,19 +545,34 @@ class FragmentManagerTest {
         )
 
         val idRejected = ByteArray(8) { 0x12 }
+        val overLimitTotal = com.bitchat.android.util.AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS + 1
+        // Outbound encoding via bitchat-core now rejects total > 10_000 up front as InvalidFragment.
+        assertThrows(com.bitchat.core.WireException.InvalidFragment::class.java) {
+            FragmentPayload(
+                fragmentID = idRejected,
+                index = 0,
+                total = overLimitTotal,
+                originalType = MessageType.FILE_TRANSFER.value,
+                data = byteArrayOf(0x01)
+            ).encode()
+        }
+        // Craft a raw inbound wire frame claiming total = 10_001 to verify inbound rejection too.
+        val rawRejectedPayload = ByteArray(FragmentPayload.HEADER_SIZE + 1).apply {
+            idRejected.copyInto(this, destinationOffset = 0)
+            this[8] = 0
+            this[9] = 0
+            this[10] = ((overLimitTotal ushr 8) and 0xFF).toByte()
+            this[11] = (overLimitTotal and 0xFF).toByte()
+            this[12] = MessageType.FILE_TRANSFER.value.toByte()
+            this[13] = 0x01
+        }
         val rejected = BitchatPacket(
             version = 1u,
             type = MessageType.FRAGMENT.value,
             senderID = hexStringToByteArray(senderID),
             recipientID = null,
             timestamp = 1u,
-            payload = FragmentPayload(
-                fragmentID = idRejected,
-                index = 0,
-                total = com.bitchat.android.util.AppConstants.Fragmentation.MAX_REASSEMBLY_FRAGMENTS + 1,
-                originalType = MessageType.FILE_TRANSFER.value,
-                data = byteArrayOf(0x01)
-            ).encode(),
+            payload = rawRejectedPayload,
             ttl = 7u
         )
         assertNull(fragmentManager.handleFragment(rejected))
@@ -820,5 +836,38 @@ class FragmentManagerTest {
         assertTrue(fragmentManager.globalBufferedBytesForTesting() > 0L)
         assertNull(fragmentManager.handleFragment(f1))
         assertEquals(0L, fragmentManager.globalBufferedBytesForTesting())
+    }
+
+    @Test
+    fun `createFragments honors low maxLinkPayloadBytes and reassembles cleanly`() {
+        val payload = ByteArray(900)
+        Random(42).nextBytes(payload)
+        val original = BitchatPacket(
+            version = 1u,
+            type = MessageType.MESSAGE.value,
+            senderID = hexStringToByteArray(senderID),
+            recipientID = hexStringToByteArray(recipientID),
+            timestamp = 1_700_000_000_000uL,
+            payload = payload,
+            ttl = 7u
+        )
+
+        val maxLinkPayload = 182 // ATT MTU 185
+        val fragments = fragmentManager.createFragments(
+            packet = original,
+            maxFragments = 256,
+            maxFrameBytes = 10_000,
+            maxLinkPayloadBytes = maxLinkPayload
+        )
+        assertTrue("Expected multiple fragments for 900B payload under 182B link limit", fragments.size > 4)
+
+        var reassembled: BitchatPacket? = null
+        for (fragment in fragments) {
+            val encoded = fragment.toBinaryData(padding = false)!!
+            assertTrue("Fragment size ${encoded.size} exceeded $maxLinkPayload", encoded.size <= maxLinkPayload)
+            reassembled = fragmentManager.handleFragment(fragment) ?: reassembled
+        }
+        assertNotNull(reassembled)
+        assertArrayEquals(original.payload, reassembled!!.payload)
     }
 }

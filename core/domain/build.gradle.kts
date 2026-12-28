@@ -8,7 +8,8 @@ android {
 }
 
 dependencies {
-    implementation(libs.gson)
+    implementation(project(":core:bitchat-core"))
 
+    testImplementation(libs.jna)
     testImplementation(libs.bundles.testing)
 }

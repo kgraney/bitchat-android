@@ -641,7 +641,7 @@ class WalkiePttProtocolTest {
             sign = alice.person::sign
         )
         val envelope = GroupMessageEnvelope.decode(signedPayload)!!
-        val aad = alice.record.group.groupID + GroupTlv.epochData(alice.record.group.epoch)
+        val aad = alice.record.group.groupID + groupEpochData(alice.record.group.epoch)
         val cipher = javax.crypto.Cipher.getInstance("ChaCha20-Poly1305")
         cipher.init(
             javax.crypto.Cipher.DECRYPT_MODE,
@@ -649,11 +649,11 @@ class WalkiePttProtocolTest {
             javax.crypto.spec.IvParameterSpec(envelope.nonce)
         )
         cipher.updateAAD(aad)
-        val innerFields = GroupTlv.parse(cipher.doFinal(envelope.ciphertext))!!.map { field ->
-            if (field.type == 0x0f) {
-                field.type to field.value.copyOf().also { it[0] = (it[0].toInt() xor 0xff).toByte() }
+        val innerFields = parseGroupTlv(cipher.doFinal(envelope.ciphertext))!!.map { (type, value) ->
+            if (type == 0x0f) {
+                type to value.copyOf().also { it[0] = (it[0].toInt() xor 0xff).toByte() }
             } else {
-                field.type to field.value
+                type to value
             }
         }
         val encryptCipher = javax.crypto.Cipher.getInstance("ChaCha20-Poly1305")
@@ -667,7 +667,7 @@ class WalkiePttProtocolTest {
             envelope.groupID,
             envelope.epoch,
             envelope.nonce,
-            encryptCipher.doFinal(GroupTlv.encode(innerFields))
+            encryptCipher.doFinal(encodeGroupTlv(innerFields))
         ).encode()
 
         val openedTampered = GroupCrypto.openMessage(
@@ -818,8 +818,8 @@ class WalkiePttProtocolTest {
         GroupCrypto.openMessage(GroupMessageEnvelope.decode(payload)!!, key)
 
     private fun innerFields(envelope: GroupMessageEnvelope): Map<Int, ByteArray> =
-        GroupTlv.parse(crypt(false, envelope.nonce, aad(envelope.epoch), envelope.ciphertext))!!
-            .associate { it.type to it.value }
+        parseGroupTlv(crypt(false, envelope.nonce, aad(envelope.epoch), envelope.ciphertext))!!
+            .toMap()
 
     private fun reseal(
         payload: ByteArray,
@@ -828,12 +828,12 @@ class WalkiePttProtocolTest {
         val envelope = GroupMessageEnvelope.decode(payload)!!
         val fields = innerFields(envelope).toList()
         val ciphertext = crypt(
-            true, envelope.nonce, aad(envelope.epoch), GroupTlv.encode(change(fields))
+            true, envelope.nonce, aad(envelope.epoch), encodeGroupTlv(change(fields))
         )
         return GroupMessageEnvelope(groupID, envelope.epoch, envelope.nonce, ciphertext).encode()
     }
 
-    private fun aad(epoch: Long) = groupID + GroupTlv.epochData(epoch)
+    private fun aad(epoch: Long) = groupID + groupEpochData(epoch)
 
     private fun crypt(encrypt: Boolean, nonce: ByteArray, aad: ByteArray, input: ByteArray) =
         javax.crypto.Cipher.getInstance("ChaCha20-Poly1305").run {

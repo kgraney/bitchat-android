@@ -171,7 +171,7 @@ class MediaMessageMotionTest {
     @Test
     fun `received media grows into what was loaded`() {
         setContent()
-        val photo = media(BitchatMessageType.Image, mine = false)
+        val photo = media(BitchatMessageType.Image, mine = false).copy(isPrivate = true)
         ImageBoundsCache.put(photo.content, 400, 300)
         val reference = RemoteMediaReference(
             url = "https://media.invalid/" + "a".repeat(64),

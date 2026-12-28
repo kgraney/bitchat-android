@@ -13,6 +13,8 @@ object ReactionNotificationPolicy {
             ?.let(ContactDirectory::canonicalConversationId)
             ?: return true
         val conversation = AppStateStore.privateMessages.value[conversationID].orEmpty()
+        // ReactionHistory.isRemoval delegates to bitchat-core's interactionIsReactionRemoval
+        // while honoring BitchatMessage.author via isFromSelf(myPeerID).
         return !ReactionHistory.isRemoval(message, conversation, isOwn = { it.isFromSelf(myPeerID) })
     }
 }

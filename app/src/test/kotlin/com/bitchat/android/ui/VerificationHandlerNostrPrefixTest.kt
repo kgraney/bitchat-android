@@ -4,19 +4,35 @@ import android.content.Context
 import android.os.Build
 import com.bitchat.android.identity.SecureIdentityStateManager
 import com.bitchat.android.mesh.MeshService
+import com.bitchat.android.mesh.PeerInfo
+import com.bitchat.android.noise.NoiseSession
 import com.bitchat.android.nostr.GeohashAliasRegistry
 import com.bitchat.android.services.ContactIdentityResolver
+import com.bitchat.android.services.VerificationService
+import com.bitchat.android.util.hexEncodedString
+import com.bitchat.core.cryptoBuildVerifyResponse
+import com.bitchat.core.cryptoGenerateEd25519Keypair
+import com.bitchat.core.cryptoGenerateX25519Keypair
+import com.bitchat.core.publicKeyFingerprintHex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -112,5 +128,76 @@ class VerificationHandlerNostrPrefixTest {
         assertEquals("Unknown", handler.resolvePeerDisplayNameForFingerprint(fingerprint))
         // Asking twice must not turn a fallback into a remembered name.
         assertEquals("Unknown", handler.resolvePeerDisplayNameForFingerprint(fingerprint))
+    }
+
+    @Test
+    fun `qr verification rejects active session fingerprint mismatch and enforces 20s timeout`() {
+        var nowMs = 1_000_000L
+        val peerID = "aabbccdd11223344"
+        val noiseKp = cryptoGenerateX25519Keypair()
+        val signKp = cryptoGenerateEd25519Keypair()
+        val expectedFp = publicKeyFingerprintHex(noiseKp.publicKey)
+        val wrongFp = publicKeyFingerprintHex(ByteArray(32) { 0x55 })
+        val mesh = mock<MeshService>()
+        whenever(mesh.getPeerInfo(peerID)).thenReturn(
+            PeerInfo(
+                id = peerID,
+                nickname = "bob",
+                isConnected = true,
+                isDirectConnection = true,
+                noisePublicKey = noiseKp.publicKey,
+                signingPublicKey = signKp.publicKey,
+                isVerifiedNickname = true,
+                lastSeen = nowMs
+            )
+        )
+        whenever(mesh.getSessionState(peerID)).thenReturn(NoiseSession.NoiseSessionState.Established)
+        whenever(mesh.getPeerFingerprint(peerID)).thenReturn(wrongFp)
+        state.setConnectedPeers(listOf(peerID))
+
+        val handler = VerificationHandler(
+            context = RuntimeEnvironment.getApplication(),
+            scope = scope,
+            getMeshService = { mesh },
+            identityManager = identityManager,
+            state = state,
+            notificationManager = mock(),
+            messageManager = MessageManager(state),
+            clockMs = { nowMs }
+        )
+
+        val qr = VerificationService.VerificationQR(
+            v = 1,
+            noiseKeyHex = noiseKp.publicKey.hexEncodedString(),
+            signKeyHex = signKp.publicKey.hexEncodedString(),
+            npub = null,
+            nickname = "bob",
+            ts = nowMs / 1000L,
+            nonceB64 = "nonce123",
+            sigHex = "00".repeat(64)
+        )
+        assertTrue(handler.beginQRVerification(qr))
+        val nonceCaptor = argumentCaptor<ByteArray>()
+        verify(mesh).sendVerifyChallenge(eq(peerID), eq(qr.noiseKeyHex), nonceCaptor.capture())
+
+        val validResponse = cryptoBuildVerifyResponse(
+            noiseKeyHex = qr.noiseKeyHex,
+            nonceA = nonceCaptor.firstValue,
+            signingSeed = signKp.privateKey
+        )
+
+        // Mismatched live session fingerprint MUST NOT mark either fingerprint verified!
+        handler.didReceiveVerifyResponse(peerID, validResponse)
+        assertFalse(handler.verifiedFingerprints.value.contains(expectedFp))
+        assertFalse(handler.verifiedFingerprints.value.contains(wrongFp))
+
+        // Start a handshake-pending QR verification and verify 20s timeout clears unsent state.
+        whenever(mesh.getSessionState(peerID)).thenReturn(NoiseSession.NoiseSessionState.Uninitialized)
+        assertTrue(handler.beginQRVerification(qr))
+        assertTrue(handler.hasUnsentPendingVerifications.value)
+        nowMs += 20_001L
+        handler.pruneExpiredVerifications()
+        assertFalse(handler.hasUnsentPendingVerifications.value)
+        verify(mesh, never()).sendVerifyChallenge(eq(peerID), eq(qr.noiseKeyHex), eq(ByteArray(0)))
     }
 }

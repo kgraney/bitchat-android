@@ -194,7 +194,7 @@ class MeshDelegateHandler(
                 ?.onMessageAcknowledged(messageID, recipientPeerID)
         }
         coroutineScope.launch {
-            messageManager.updateMessageDeliveryStatus(messageID, DeliveryStatus.Delivered(recipientPeerID, Date()))
+            messageManager.applyReceipt(messageID, DeliveryStatus.Delivered(recipientPeerID, Date()), recipientPeerID)
         }
     }
     
@@ -205,7 +205,7 @@ class MeshDelegateHandler(
                 ?.onMessageAcknowledged(messageID, recipientPeerID)
         }
         coroutineScope.launch {
-            messageManager.updateMessageDeliveryStatus(messageID, DeliveryStatus.Read(recipientPeerID, Date()))
+            messageManager.applyReceipt(messageID, DeliveryStatus.Read(recipientPeerID, Date()), recipientPeerID)
         }
     }
 

@@ -25,11 +25,6 @@ class NostrSubscriptionManager(
             .onFailure { Log.e(TAG, "connect failed: ${it.message}") }
     }
 
-    fun disconnect() {
-        runCatching { relayManager.disconnect() }
-            .onFailure { Log.e(TAG, "disconnect failed: ${it.message}") }
-    }
-
     fun subscribeGiftWraps(
         pubkey: String,
         sinceMs: Long,

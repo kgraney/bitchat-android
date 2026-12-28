@@ -9,15 +9,15 @@ import com.bitchat.android.model.RemoteMediaReference
 import com.bitchat.android.model.mediaFileName
 import com.bitchat.android.model.remoteMedia
 import com.bitchat.android.service.notifications.NotificationTextUtils
+import com.bitchat.core.GroupInboxBuffer as CoreGroupInboxBuffer
 import java.util.Date
 
 /**
  * Opens incoming group messages. Ones that cannot be opened yet wait briefly for an invite or a
  * new key, and the group's admins are asked for that key.
  *
- * Nothing confirms delivery over the mesh, so a member who holds a message they cannot open is
- * the one who knows a state went missing. They keep asking, with growing pauses, until the key
- * arrives or the message expires.
+ * Waiting queues, key-sync cooldowns, exponential retry schedules, and textless check-in
+ * deduplication are backed by shared Rust `bitchat-core` (`GroupInboxBuffer`).
  */
 class GroupInbox(
     private val store: GroupStore,
@@ -25,48 +25,45 @@ class GroupInbox(
     private val crewRadar: CrewRadarStore,
     private val onRouteLearned: () -> Unit
 ) {
-    private class Waiting(
-        val conversationID: String,
-        val epoch: Long,
-        val payload: ByteArray,
-        val viaNostr: Boolean,
-        val expiresAtMs: Long
-    )
-
-    /** One shared queue for groups we may be about to join, and one for each group we are in. */
-    private val awaitingInvite = ArrayDeque<Waiting>()
-    private val awaitingKey = mutableMapOf<String, ArrayDeque<Waiting>>()
-    private val lastKeySyncMs = mutableMapOf<Pair<String, String>, Long>()
-    /** When to ask the admins of each group again, and how many times we have asked. */
-    private val keyRetries = mutableMapOf<String, KeyRetry>()
-    /** Deduplicates textless check-ins that are not appended to the conversation history. */
-    private val seenTextlessCheckIns = mutableMapOf<String, ArrayDeque<String>>()
+    private val buffer = CoreGroupInboxBuffer()
+    /**
+     * Tracks queued payloads that arrived via Nostr so [onStateAccepted] replays them with
+     * `viaNostr = true` (`bitchat-core`'s `GroupInboxBuffer` does not yet carry `via_nostr`).
+     */
+    private val queuedViaNostrByGroup = mutableMapOf<String, LinkedHashSet<SealedPayload>>()
     private var retryTimer: GroupEnvironment.Cancellable? = null
     private var retryTimerAtMs = Long.MAX_VALUE
-
-    private class KeyRetry(val attempt: Int, val atMs: Long)
 
     fun onMessage(payload: ByteArray, viaNostr: Boolean) {
         val envelope = GroupMessageEnvelope.decode(payload) ?: return
         val conversationID = GroupIds.peerID(envelope.groupID)
-        val waiting = Waiting(
-            conversationID, envelope.epoch, payload, viaNostr, environment.nowMs + WAIT_MS
-        )
         val record = store.record(conversationID)
         if (record == null) {
             // On the mesh everyone relays everyone's messages. Only a message addressed to us
             // can mean that an invite is on its way.
             val departedEpoch = store.departedEpoch(conversationID) ?: 0
-            if (viaNostr && envelope.epoch > departedEpoch) awaitingInvite.enqueue(waiting)
+            if (viaNostr && envelope.epoch > departedEpoch) {
+                if (buffer.enqueueAwaitingInvite(
+                        conversationId = conversationID,
+                        epoch = envelope.epoch.toUInt(),
+                        payload = payload,
+                        nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+                    )
+                ) {
+                    recordQueuedViaNostr(conversationID, payload)
+                }
+            }
             return
         }
         if (envelope.epoch < record.group.epoch) return
-        if (envelope.epoch > record.group.epoch) return waitForKey(waiting, record)
+        if (envelope.epoch > record.group.epoch) {
+            return waitForKey(conversationID, envelope.epoch, payload, record, viaNostr)
+        }
         val plaintext = try {
             GroupCrypto.openMessage(envelope, record.key.bytes)
         } catch (_: GroupCryptoException.DecryptionFailed) {
             // Two admins rotated at once and we hold the key that lost.
-            return waitForKey(waiting, record)
+            return waitForKey(conversationID, envelope.epoch, payload, record, viaNostr)
         } catch (_: GroupCryptoException) {
             return
         }
@@ -75,48 +72,43 @@ class GroupInbox(
 
     /** Retries what can be opened now that a state was accepted. */
     fun onStateAccepted(conversationID: String) {
-        lastKeySyncMs.keys.removeAll { it.first == conversationID }
-        keyRetries.remove(conversationID)
         val epoch = store.group(conversationID)?.epoch ?: return
-        val ready = mutableListOf<Waiting>()
-        awaitingInvite.removeAll { it.conversationID == conversationID && ready.add(it) }
-        awaitingKey.remove(conversationID)?.let { queue ->
-            val (later, now) = queue.partition { it.epoch > epoch }
-            ready += now
-            if (later.isNotEmpty()) awaitingKey[conversationID] = ArrayDeque(later)
+        val plan = buffer.onStateAccepted(
+            conversationId = conversationID,
+            newEpoch = epoch.toUInt(),
+            nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+        )
+        val nostrPayloads = queuedViaNostrByGroup[conversationID]
+        plan.readyPayloads.forEach { queuedPayload ->
+            val wasViaNostr = nostrPayloads?.remove(SealedPayload(queuedPayload)) == true
+            onMessage(queuedPayload, viaNostr = wasViaNostr)
         }
-        ready.filter { it.epoch == epoch && it.expiresAtMs > environment.nowMs }
-            .forEach { onMessage(it.payload, viaNostr = it.viaNostr) }
+        if (nostrPayloads != null && nostrPayloads.isEmpty()) {
+            queuedViaNostrByGroup.remove(conversationID)
+        }
         // Messages for an even newer epoch still need asking about.
-        awaitingKey[conversationID]?.let { scheduleKeyRetry(conversationID) }
+        startRetryTimer(plan.nextRetryAtMs?.toLong())
     }
 
     /** Asks an admin who just came into range for keys we are missing. */
     fun onPeerConnected(fingerprint: String) {
-        awaitingKey.toMap().forEach { (conversationID, queue) ->
-            queue.removeExpired()
-            val record = store.record(conversationID) ?: return@forEach
-            val newest = queue.maxOfOrNull { it.epoch } ?: return@forEach
-            if (record.group.isAdmin(fingerprint)) {
-                requestKey(record, newest, fingerprint, ignoreCooldown = true)
+        buffer.pendingEpochsForReconnect(environment.nowMs.coerceAtLeast(0L).toULong())
+            .forEach { pending ->
+                val record = store.record(pending.conversationId) ?: return@forEach
+                if (record.group.isAdmin(fingerprint)) {
+                    requestKey(record, pending.newestEpoch.toLong(), fingerprint, ignoreCooldown = true)
+                }
             }
-        }
     }
 
     fun removeGroup(conversationID: String) {
-        awaitingKey.remove(conversationID)
-        awaitingInvite.removeAll { it.conversationID == conversationID }
-        lastKeySyncMs.keys.removeAll { it.first == conversationID }
-        keyRetries.remove(conversationID)
-        seenTextlessCheckIns.remove(conversationID)
+        buffer.removeGroup(conversationID)
+        queuedViaNostrByGroup.remove(conversationID)
     }
 
     fun clear() {
-        awaitingInvite.clear()
-        awaitingKey.clear()
-        lastKeySyncMs.clear()
-        keyRetries.clear()
-        seenTextlessCheckIns.clear()
+        buffer.clear()
+        queuedViaNostrByGroup.clear()
         retryTimer?.cancel()
         retryTimer = null
         retryTimerAtMs = Long.MAX_VALUE
@@ -155,7 +147,7 @@ class GroupInbox(
         // A Crew Mode pin alone has no text and only updates the radar. A textless check-in still
         // alerts the crew while it is live on the radar so a minimal sender cannot drop a notice.
         if (plaintext.content.isBlank()) {
-            if (checkIn != null && recordTextlessCheckIn(group.peerID, plaintext.messageID)) {
+            if (checkIn != null && buffer.recordTextlessCheckIn(group.peerID, plaintext.messageID)) {
                 notifyCheckIn(checkIn)
             }
             return
@@ -222,14 +214,6 @@ class GroupInbox(
         }
     }
 
-    private fun recordTextlessCheckIn(conversationID: String, messageID: String): Boolean {
-        val seen = seenTextlessCheckIns.getOrPut(conversationID, ::ArrayDeque)
-        if (messageID in seen) return false
-        if (seen.size >= MAX_SEEN_TEXTLESS_CHECK_INS) seen.removeFirst()
-        seen.addLast(messageID)
-        return true
-    }
-
     /** What a notification says about [message], or null for a reaction taken back. */
     private fun notificationText(message: BitchatMessage, conversationID: String): String? {
         val conversation = environment.conversation(conversationID)
@@ -252,10 +236,38 @@ class GroupInbox(
         if (store.recordVerifiedRoute(record.group.peerID, member, pubkeyHex)) onRouteLearned()
     }
 
-    private fun waitForKey(waiting: Waiting, record: GroupRecord) {
-        awaitingKey.getOrPut(waiting.conversationID, ::ArrayDeque).enqueue(waiting)
-        askAdmins(record, waiting.epoch)
-        scheduleKeyRetry(waiting.conversationID)
+    private fun waitForKey(
+        conversationID: String,
+        epoch: Long,
+        payload: ByteArray,
+        record: GroupRecord,
+        viaNostr: Boolean
+    ) {
+        val nextRetryAt = buffer.enqueueAwaitingKey(
+            conversationId = conversationID,
+            epoch = epoch.toUInt(),
+            payload = payload,
+            nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+        )
+        if (viaNostr) {
+            recordQueuedViaNostr(conversationID, payload)
+        }
+        askAdmins(record, epoch)
+        startRetryTimer(nextRetryAt?.toLong())
+    }
+
+    private fun recordQueuedViaNostr(conversationID: String, payload: ByteArray) {
+        val set = queuedViaNostrByGroup.getOrPut(conversationID) { LinkedHashSet() }
+        set.add(SealedPayload(payload))
+        while (set.size > MAX_QUEUED_VIA_NOSTR_PER_GROUP) {
+            val iterator = set.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            } else {
+                break
+            }
+        }
     }
 
     private fun askAdmins(record: GroupRecord, observedEpoch: Long) {
@@ -265,33 +277,21 @@ class GroupInbox(
         }
     }
 
-    /** The answer to a request can be lost like the state itself, so ask again later. */
-    private fun scheduleKeyRetry(conversationID: String) {
-        if (conversationID in keyRetries) return
-        keyRetries[conversationID] = KeyRetry(0, environment.nowMs + FIRST_KEY_RETRY_MS)
-        startRetryTimer()
-    }
-
     private fun retryKeyRequests() {
-        val nowMs = environment.nowMs
-        keyRetries.toMap().forEach { (conversationID, retry) ->
-            if (retry.atMs > nowMs) return@forEach
-            val queue = awaitingKey[conversationID]?.apply { removeExpired() }
-            val record = store.record(conversationID)
-            val newest = queue?.maxOfOrNull { it.epoch }
-            if (record == null || newest == null) {
-                keyRetries.remove(conversationID)
+        val retries = buffer.popDueKeyRetries(environment.nowMs.coerceAtLeast(0L).toULong())
+        retries.due.forEach { pending ->
+            val record = store.record(pending.conversationId)
+            if (record == null) {
+                buffer.removeGroup(pending.conversationId)
                 return@forEach
             }
-            askAdmins(record, newest)
-            val attempt = retry.attempt + 1
-            keyRetries[conversationID] = KeyRetry(attempt, nowMs + (FIRST_KEY_RETRY_MS shl attempt))
+            askAdmins(record, pending.newestEpoch.toLong())
         }
-        startRetryTimer()
+        startRetryTimer(buffer.nextRetryAtMs()?.toLong())
     }
 
-    private fun startRetryTimer() {
-        val atMs = keyRetries.values.minOfOrNull { it.atMs } ?: return
+    private fun startRetryTimer(atMs: Long?) {
+        if (atMs == null) return
         if (retryTimer != null && retryTimerAtMs <= atMs) return
         retryTimer?.cancel()
         retryTimerAtMs = atMs
@@ -312,9 +312,15 @@ class GroupInbox(
         val ownFingerprint = environment.myFingerprint() ?: return
         if (environment.isBlocked(admin)) return
         val nowMs = environment.nowMs
-        val target = group.peerID to admin
-        val lastMs = lastKeySyncMs[target]
-        if (!ignoreCooldown && lastMs != null && nowMs - lastMs < KEY_SYNC_COOLDOWN_MS) return
+        if (!buffer.canRequestKeySync(
+                conversationId = group.peerID,
+                adminFingerprint = admin,
+                nowMs = nowMs.coerceAtLeast(0L).toULong(),
+                ignoreCooldown = ignoreCooldown
+            )
+        ) {
+            return
+        }
 
         val peerID = environment.connectedPeerID(admin)
         // Once a session is up, onPeerConnected asks again.
@@ -327,41 +333,18 @@ class GroupInbox(
         val request = GroupKeySyncRequest.makeSigned(
             group.groupID, group.epoch, observedEpoch, ownFingerprint, nowMs, environment::sign
         )?.encode() ?: return
-        lastKeySyncMs[target] = nowMs
+        buffer.markKeySyncRequested(group.peerID, admin, nowMs.coerceAtLeast(0L).toULong())
         peerID?.let { environment.sendState(request, PendingState.KEY_UPDATE, it) }
         pubkeyHex?.let {
             environment.sendStateViaNostr(request, PendingState.KEY_UPDATE, it, group.peerID) {}
         }
     }
 
-    private fun ArrayDeque<Waiting>.enqueue(waiting: Waiting) {
-        removeExpired()
-        if (waiting.payload.size > MAX_WAITING_BYTES) return
-        if (any { it.payload.contentEquals(waiting.payload) }) return
-        if (size >= MAX_WAITING) removeFirst()
-        // Group IDs are readable on the mesh, so strangers can send messages that end up here.
-        val queued = awaitingInvite.asSequence() + awaitingKey.values.asSequence().flatten()
-        if (queued.sumOf { it.payload.size } + waiting.payload.size > MAX_TOTAL_WAITING_BYTES) return
-        addLast(waiting)
-    }
-
-    private fun ArrayDeque<Waiting>.removeExpired() {
-        val nowMs = environment.nowMs
-        removeAll { it.expiresAtMs <= nowMs }
-    }
-
     companion object {
-        const val MAX_WAITING = 32
-        private const val MAX_WAITING_BYTES = 64 * 1024
-        private const val MAX_TOTAL_WAITING_BYTES = 4 * 1024 * 1024
-        private const val WAIT_MS = 60_000L
-        private const val KEY_SYNC_COOLDOWN_MS = 10_000L
-        /** Doubles after each try, so a message waiting [WAIT_MS] asks again after 10 and 30 s. */
-        private const val FIRST_KEY_RETRY_MS = 10_000L
         private const val MAX_CLOCK_SKEW_MS = 120_000L
         private const val NOTIFICATION_WINDOW_MS = 24 * 60 * 60 * 1000L
         internal const val WALKIE_LIVE_MAX_AGE_MS = 45_000L
         internal const val WALKIE_MAX_AUTOPLAY_DURATION_MS = 65_000L
-        private const val MAX_SEEN_TEXTLESS_CHECK_INS = 64
+        private const val MAX_QUEUED_VIA_NOSTR_PER_GROUP = 64
     }
 }

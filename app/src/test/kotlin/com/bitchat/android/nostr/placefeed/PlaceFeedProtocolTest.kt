@@ -5,7 +5,6 @@ import com.bitchat.android.nostr.NostrFilter
 import com.bitchat.android.nostr.NostrIdentity
 import com.bitchat.android.nostr.NostrKind
 import com.bitchat.android.nostr.NostrProtocol
-import com.google.gson.GsonBuilder
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -28,10 +27,7 @@ class PlaceFeedProtocolTest {
         assertEquals(listOf(NostrKind.TEXT_NOTE, NostrKind.REACTION, NostrKind.DELETION), filter.kinds)
         assertEquals(listOf("u4pruydq", "u4pruydr"), filter.getGeohashes())
 
-        val gson = GsonBuilder()
-            .registerTypeAdapter(NostrFilter::class.java, NostrFilter.FilterSerializer())
-            .create()
-        val json = gson.toJson(filter)
+        val json = filter.toJson()
         assertTrue(json.contains("\"kinds\":[1,7,5]"))
         assertTrue(json.contains("\"#g\":[\"u4pruydq\",\"u4pruydr\"]"))
     }
@@ -226,7 +222,7 @@ class PlaceFeedProtocolTest {
     }
 
     @Test
-    fun reactionTargetIsTheLastValidEventReference() {
+    fun reactionTargetIsTheFirstValidEventReference() {
         fun reaction(vararg eTags: String) = NostrEvent(
             pubkey = "c".repeat(64),
             createdAt = 1_799_990_000,
@@ -234,10 +230,9 @@ class PlaceFeedProtocolTest {
             tags = listOf(listOf("g", syntheticGeohash)) + eTags.map { listOf("e", it) },
             content = "🔥"
         )
-        // NIP-25: root first, reacted-to reply last.
-        assertEquals(sampleIdB, NostrProtocol.parseReactionTarget(reaction(sampleIdA, sampleIdB))?.targetEventID)
-        // A malformed last reference falls back to the last valid one.
-        assertEquals(sampleIdA, NostrProtocol.parseReactionTarget(reaction(sampleIdA, "not-hex"))?.targetEventID)
+        // Aligned with bitchat-core / iOS: first valid `e` tag wins, skipping malformed entries.
+        assertEquals(sampleIdA, NostrProtocol.parseReactionTarget(reaction(sampleIdA, sampleIdB))?.targetEventID)
+        assertEquals(sampleIdA, NostrProtocol.parseReactionTarget(reaction("not-hex", sampleIdA, sampleIdB))?.targetEventID)
         assertEquals(sampleIdA, NostrProtocol.parseReactionTarget(reaction(sampleIdA))?.targetEventID)
         assertNull(NostrProtocol.parseReactionTarget(reaction()))
     }
@@ -267,11 +262,28 @@ class PlaceFeedProtocolTest {
     }
 
     @Test
-    fun parseExpirationRejectsInvalidValues() {
+    fun parseExpirationHonorsFiniteTimestampsAndRejectsNonFinite() {
         assertEquals(1_800_000_000L, NostrProtocol.parseExpirationEpochSeconds("1800000000"))
-        assertNull(NostrProtocol.parseExpirationEpochSeconds("0"))
-        assertNull(NostrProtocol.parseExpirationEpochSeconds("-5"))
+        // Zero and negative values are valid past timestamps (immediately expired), not "never expires".
+        assertEquals(0L, NostrProtocol.parseExpirationEpochSeconds("0"))
+        assertEquals(-5L, NostrProtocol.parseExpirationEpochSeconds("-5"))
         assertNull(NostrProtocol.parseExpirationEpochSeconds("NaN"))
         assertNull(NostrProtocol.parseExpirationEpochSeconds("Infinity"))
+        assertNull(NostrProtocol.parseExpirationEpochSeconds(""))
+    }
+
+    @Test
+    fun minedNoteCarriesTheRequestedProofOfWork() = runTest {
+        // About 65,000 hashes on average, so mining usually spans several core calls.
+        val event = NostrProtocol.createGeohashTextNote(
+            content = "Synthetic mined note",
+            geohash = "u4pruydq",
+            senderIdentity = NostrIdentity.fromSeed("synthetic-miner-maple"),
+            createdAtSeconds = 1_800_000_000,
+            powDifficulty = 16
+        )
+        assertTrue(event.isValidSignature())
+        assertEquals(listOf("16"), event.tags.filter { it[0] == "nonce" }.map { it[2] })
+        assertTrue(event.id.startsWith("0000"))
     }
 }

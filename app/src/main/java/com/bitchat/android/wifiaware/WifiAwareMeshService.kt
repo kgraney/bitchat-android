@@ -33,6 +33,7 @@ import com.bitchat.android.protocol.SpecialRecipients
 import com.bitchat.android.service.TransportBridgeService
 import com.bitchat.android.sync.GossipSyncManager
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.contactIsMeshPeerId
 import java.io.InterruptedIOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -241,6 +242,18 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
                                 peerFingerprintLookup = ::getPeerFingerprint
                             )
                     } catch (_: Exception) { }
+                },
+                ingressPeerProvider = { routed ->
+                    IngressLinkPolicy.resolve(
+                        ingressLinkID = routed.ingressLinkID,
+                        relayAddress = routed.relayAddress,
+                        links = ingressLinks,
+                        currentTransportForRelay = connectionTracker::getSocketForPeer
+                    )?.let { connectionTracker.canonicalPeerId(it.relayAddress) }
+                },
+                isPeerBlocked = { peerID, noisePublicKey ->
+                    com.bitchat.android.services.MessageRouter
+                        .isBlockedByUser(context, peerID, noisePublicKey)
                 }
             )
         )
@@ -1139,9 +1152,7 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
         } catch (_: Exception) {
             return null
         }
-        return peerId.takeIf { id ->
-            id.length == 16 && id.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' }
-        }?.lowercase()
+        return peerId.takeIf(::contactIsMeshPeerId)?.lowercase()
     }
 
     private fun resolveServerReadyPeerId(peerHandle: PeerHandle, payload: ByteArray): String? {
@@ -1708,16 +1719,6 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
     override fun signData(data: ByteArray): ByteArray? = meshCore.signData(data)
 
     /**
-     * @return true if the UI should show an “encrypted” indicator for this peer.
-     */
-    override fun shouldShowEncryptionIcon(peerID: String) = meshCore.shouldShowEncryptionIcon(peerID)
-
-    /**
-     * @return a snapshot list of peers with established Noise sessions.
-     */
-    override fun getEncryptedPeers(): List<String> = meshCore.getEncryptedPeers()
-
-    /**
      * @return the current IPv4/IPv6 address of a connected peer, if any.
      * Prefers the scoped IPv6 address format.
      */
@@ -1765,12 +1766,6 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
             )
         } catch (_: Exception) { }
     }
-
-    /**
-     * Utility for logs/UI: pretty-prints one peer-to-address mapping per line.
-     */
-    override fun printDeviceAddressesForPeers(): String =
-        getDeviceAddressToPeerMapping().entries.joinToString("\n") { "${it.key} -> ${it.value}" }
 
     /**
      * @return A detailed string containing the debug status of all mesh components.

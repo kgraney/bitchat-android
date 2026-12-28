@@ -2,24 +2,35 @@ package com.bitchat.android.mesh
 
 import com.bitchat.android.model.IdentityAnnouncement
 import com.bitchat.android.model.PeerCapabilities
+import com.bitchat.core.BridgeOutboundPolicy as CoreBridgeOutboundPolicy
+import com.bitchat.core.bridgeCaptureOutboundPolicy
+import com.bitchat.core.bridgePolicyPermitsPublication
 
 /**
  * Send-time privacy policy snapshot captured synchronously when a public mesh message is accepted.
  *
  * Carrying this snapshot across asynchronous send coroutines guarantees that enabling the bridge
  * later cannot authorize an earlier nearby-only message, while disabling it later still blocks
- * publication.
+ * publication. Backed by shared Rust `bitchat-core` (formally verified with Kani and TLA+).
  */
 enum class BridgeOutboundPolicy {
     ALLOWED,
     DENIED;
 
+    private fun toCore(): CoreBridgeOutboundPolicy = when (this) {
+        ALLOWED -> CoreBridgeOutboundPolicy.ALLOWED
+        DENIED -> CoreBridgeOutboundPolicy.DENIED
+    }
+
     fun permitsPublication(current: BridgeOutboundPolicy): Boolean =
-        this == ALLOWED && current == ALLOWED
+        bridgePolicyPermitsPublication(toCore(), current.toCore())
 
     companion object {
         fun capture(enabled: Boolean, nearbyOnly: Boolean): BridgeOutboundPolicy =
-            if (enabled && !nearbyOnly) ALLOWED else DENIED
+            when (bridgeCaptureOutboundPolicy(enabled, nearbyOnly)) {
+                CoreBridgeOutboundPolicy.ALLOWED -> ALLOWED
+                CoreBridgeOutboundPolicy.DENIED -> DENIED
+            }
     }
 }
 

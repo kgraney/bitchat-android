@@ -17,6 +17,10 @@ import com.bitchat.android.services.ContactIdentityResolver
 import java.util.*
 import android.util.Log
 import com.bitchat.android.services.DataManager
+import com.bitchat.core.iosParityOpJson
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 
 /**
  * Interface for Noise session operations needed by PrivateChatManager
@@ -267,10 +271,6 @@ class PrivateChatManager(
         return fingerprintManager.getFingerprintForPeer(peerID)
     }
 
-    fun getPeerFingerprints(): Map<String, String> {
-        return fingerprintManager.getAllPeerFingerprints()
-    }
-
     // MARK: - Block/Unblock Operations
 
     private fun resolvePeerFingerprint(peerID: String): String? {
@@ -292,12 +292,70 @@ class PrivateChatManager(
             }
     }
 
+    /**
+     * Computes which [candidates] Nostr pubkeys can safely be unblocked without lifting a block
+     * still held by any other blocked mesh fingerprint, delegated to `bitchat-core`
+     * (`iosParityOpJson("safe_unblock_nostr")`).
+     */
+    fun safeNostrPubkeysToUnblock(candidates: Set<String>): Set<String> {
+        if (candidates.isEmpty()) return emptySet()
+        val stillBlocked = buildSet {
+            dataManager.blockedUsers.forEach { fp ->
+                ContactIdentityResolver.contactConversationIdForFingerprint(fp)?.let {
+                    addAll(nostrPubkeysOf(it))
+                }
+                addAll(nostrPubkeysOf(fp))
+            }
+        }
+        return runCatching {
+            val req = JsonObject().apply {
+                add("candidates", JsonArray().apply { candidates.forEach { add(it) } })
+                add("still_blocked", JsonArray().apply { stillBlocked.forEach { add(it) } })
+            }
+            val resp = JsonParser.parseString(iosParityOpJson("safe_unblock_nostr", req.toString())).asJsonObject
+            resp.getAsJsonArray("safe_pubkeys")?.mapNotNull { it.asString }?.toSet() ?: emptySet()
+        }.getOrElse {
+            candidates - stillBlocked
+        }
+    }
+
     /** Set [announces] to false where the screen itself shows that the person is blocked. */
     fun blockPeer(peerID: String, meshService: MeshService, announces: Boolean = true): Boolean {
         val fingerprint = resolvePeerFingerprint(peerID)
         if (fingerprint != null) {
-            dataManager.addBlockedUser(fingerprint)
+            val peerNickname = getPeerNickname(peerID, meshService)
+            val resolvedNoiseKey = runCatching { ContactDirectory.resolve(peerID).noisePublicKey }.getOrNull()
+                ?: if (ContactIdentityResolver.isNoiseKeyHex(peerID)) {
+                    ContactIdentityResolver.bytesFromHex(peerID)
+                } else {
+                    null
+                }
+            val plannedFingerprint = runCatching {
+                val req = JsonObject().apply {
+                    addProperty("fingerprint", fingerprint)
+                    addProperty("nickname", peerNickname)
+                    resolvedNoiseKey?.let {
+                        addProperty("noise_public_key_hex", ContactIdentityResolver.noiseKeyHex(it))
+                    }
+                    add(
+                        "associated_nostr_pubkeys",
+                        JsonArray().apply { nostrPubkeysOf(peerID).forEach { add(it) } }
+                    )
+                }
+                val resp = JsonParser.parseString(iosParityOpJson("plan_silent_block", req.toString())).asJsonObject
+                resp.get("persist_fingerprint")?.asString?.takeIf { it.isNotBlank() }
+            }.getOrNull() ?: fingerprint
+
+            dataManager.addBlockedUser(plannedFingerprint)
             messageManager.removeBlockedPublicMessages()
+            // Silently clear local favorite status without sending `[UNFAVORITED]`.
+            if (dataManager.isFavorite(plannedFingerprint)) {
+                dataManager.removeFavorite(plannedFingerprint)
+                state.setFavoritePeers(dataManager.favoritePeers.toSet())
+            }
+            resolvedNoiseKey?.let { noiseKey ->
+                runCatching { FavoritesPersistenceService.shared.clearFavoriteOnBlock(noiseKey) }
+            }
             runCatching {
                 com.bitchat.android.services.MessageRouter.tryGetInstance()?.cancelOutboxFor(peerID)
             }
@@ -308,8 +366,8 @@ class PrivateChatManager(
                 if (resolvedMeshPeerID != null && !resolvedMeshPeerID.equals(peerID, ignoreCase = true)) {
                     gossip?.removePublicMessagesFrom(resolvedMeshPeerID)
                 }
-                if (fingerprint.length >= 16) {
-                    val deterministicPeerID = fingerprint.take(16).lowercase()
+                if (plannedFingerprint.length >= 16) {
+                    val deterministicPeerID = plannedFingerprint.take(16).lowercase()
                     if (!deterministicPeerID.equals(peerID, ignoreCase = true) &&
                         !deterministicPeerID.equals(resolvedMeshPeerID, ignoreCase = true)
                     ) {
@@ -319,7 +377,6 @@ class PrivateChatManager(
             }
 
             if (announces) {
-                val peerNickname = getPeerNickname(peerID, meshService)
                 replyToCommand(strings.get(R.string.cmd_blocked, peerNickname))
             }
 
@@ -549,13 +606,6 @@ class PrivateChatManager(
             TAG,
             "Sent $sentCount read receipts for conversation $canonicalConversationID via mesh peer $meshPeerID"
         )
-    }
-
-    fun cleanupDisconnectedPeer(peerID: String) {
-        // End private chat if peer disconnected
-        if (state.getSelectedPrivateChatPeerValue() == peerID) {
-            endPrivateChat()
-        }
     }
 
     // MARK: - Noise Session Management

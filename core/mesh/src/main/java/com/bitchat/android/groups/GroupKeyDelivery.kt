@@ -1,5 +1,11 @@
 package com.bitchat.android.groups
 
+import com.bitchat.core.GroupKeyAttempt
+import com.bitchat.core.GroupKeyDeliveryTracker as CoreGroupKeyDeliveryTracker
+import com.bitchat.core.GroupKeyRecipient
+import com.bitchat.core.KeyAttemptGate
+import com.bitchat.core.KeyAttemptOutcome
+import com.bitchat.core.PendingKeyDeliveryKind
 import java.security.SecureRandom
 
 /**
@@ -19,34 +25,20 @@ class GroupKeyDelivery(
     private val store: GroupStore,
     private val environment: GroupEnvironment
 ) {
-    private data class Recipient(val conversationID: String, val fingerprint: String)
-
-    /** What exactly was sent. An answer about anything else is out of date. */
-    private data class Attempt(
-        val epoch: Long,
-        val key: GroupKey,
-        val kind: PendingState,
-        val pubkeyHex: String
-    )
-
-    private class Retry(val attempt: Attempt, val failures: Int, val notBeforeMs: Long)
-
-    private class Answers(val newestRequestMs: Long, val sentAtMs: List<Long>)
-
-    private val inFlight = mutableMapOf<Recipient, Attempt>()
-    /** People removed from groups we administer since the app started. Kept in memory only. */
-    private val removed = LinkedHashMap<Recipient, GroupMember>()
-    /** When each member last got a state again on their return. */
-    private val lastReplayMs = mutableMapOf<Recipient, Long>()
-    /** The newest request answered for each person, and when recent answers were sent. */
-    private val answered = mutableMapOf<Recipient, Answers>()
-    private val retries = mutableMapOf<Recipient, Retry>()
-    private var connection = 0
+    /**
+     * In-flight/backoff attempt FSM, generation fencing, key-sync rate limits, reconnect replay
+     * cooldowns, and bounded remembered-removals LRU all live in shared Rust `bitchat-core`.
+     */
+    private val tracker = CoreGroupKeyDeliveryTracker()
     private var timer: GroupEnvironment.Cancellable? = null
     private var timerAtMs = Long.MAX_VALUE
 
+    /** Everyone with a relay attempt in the tracker, so it can be dropped once nothing is owed. */
+    private val attempted = mutableSetOf<GroupKeyRecipient>()
+
     /** Sends the state to everyone who is owed it, over every transport that works right now. */
     fun flush(conversationID: String? = null) {
+        forgetSettled()
         val records = conversationID?.let { listOfNotNull(store.record(it)) }
             ?: store.records.toList()
         records.forEach { record ->
@@ -64,20 +56,28 @@ class GroupKeyDelivery(
     }
 
     fun onRelaysDisconnected() {
-        connection += 1
-        inFlight.clear()
-        retries.clear()
+        tracker.onRelayDisconnected()
         timer?.cancel()
         timer = null
         timerAtMs = Long.MAX_VALUE
     }
 
     fun removeGroup(conversationID: String) {
-        inFlight.keys.removeAll { it.conversationID == conversationID }
-        retries.keys.removeAll { it.conversationID == conversationID }
-        removed.keys.removeAll { it.conversationID == conversationID }
-        lastReplayMs.keys.removeAll { it.conversationID == conversationID }
-        answered.keys.removeAll { it.conversationID == conversationID }
+        tracker.removeGroup(conversationID)
+        attempted.removeAll { it.conversationId == conversationID }
+    }
+
+    /**
+     * The debt can also end without a delivery: the member left, another admin took over, or a
+     * state from someone else settled it. Their retry times would otherwise stay due forever.
+     */
+    private fun forgetSettled() {
+        attempted.removeAll { recipient ->
+            val isOwed = store.record(recipient.conversationId)
+                ?.pending?.containsKey(recipient.fingerprint) == true
+            if (!isOwed) tracker.onPendingCleared(recipient)
+            !isOwed
+        }
     }
 
     /**
@@ -89,11 +89,11 @@ class GroupKeyDelivery(
         if (senderFingerprint != request.requesterFingerprint) return
         val record = store.record(GroupIds.peerID(request.groupID)) ?: return
         if (environment.isBlocked(senderFingerprint) || !isAdmin(record)) return
-        val recipient = Recipient(record.group.peerID, senderFingerprint)
+        val recipient = GroupKeyRecipient(record.group.peerID, senderFingerprint)
         val member = record.group.member(senderFingerprint)
         if (member == null) {
             // Someone we removed who missed the notice.
-            val former = removed[recipient] ?: return
+            val former = tracker.lookupRemoved(recipient)?.let(GroupMember::fromCore) ?: return
             if (request.verify(former.signingKey) && mayAnswer(recipient, request)) {
                 sendRemovalNotice(former, record)
             }
@@ -101,10 +101,16 @@ class GroupKeyDelivery(
         }
         if (request.currentEpoch > record.group.epoch) return
         if (!request.verify(member.signingKey) || !mayAnswer(recipient, request)) return
-        val owed = store.update(record.group.peerID) {
-            if (senderFingerprint in it.pending) it
-            else it.copy(pending = it.pending + (senderFingerprint to PendingState.KEY_UPDATE))
-        } ?: return
+        val owed = if (senderFingerprint in record.pending) {
+            record
+        } else {
+            store.recordPendingKeyDeliveries(
+                conversationID = record.group.peerID,
+                fingerprints = listOf(senderFingerprint),
+                kind = PendingState.KEY_UPDATE,
+                epoch = record.group.epoch
+            ) ?: return
+        }
         send(owed, owed.pending.filterKeys { it == senderFingerprint })
     }
 
@@ -113,16 +119,16 @@ class GroupKeyDelivery(
      * must be able to verify the roster without learning the new group key.
      */
     fun notifyRemoved(member: GroupMember, record: GroupRecord) {
-        val recipient = Recipient(record.group.peerID, member.fingerprint)
-        removed.remove(recipient)
-        removed[recipient] = member
-        while (removed.size > MAX_REMEMBERED_REMOVALS) removed.remove(removed.keys.first())
+        tracker.rememberRemoval(
+            GroupKeyRecipient(record.group.peerID, member.fingerprint),
+            member.toCore()
+        )
         sendRemovalNotice(member, record)
     }
 
     private fun sendRemovalNotice(member: GroupMember, record: GroupRecord) {
         if (!isAdmin(record) || record.group.isMember(member.fingerprint)) {
-            removed.remove(Recipient(record.group.peerID, member.fingerprint))
+            tracker.forgetRemoved(GroupKeyRecipient(record.group.peerID, member.fingerprint))
             return
         }
         val throwaway = GroupKey(
@@ -142,6 +148,7 @@ class GroupKeyDelivery(
         val conversationID = record.group.peerID
         val payload by lazy(LazyThreadSafetyMode.NONE) { signedState(record.group, record.key) }
         val delivered = mutableSetOf<String>()
+        val nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
         recipients.forEach { (fingerprint, kind) ->
             val member = record.group.member(fingerprint) ?: return@forEach
             val peerID = environment.connectedPeerID(fingerprint)
@@ -153,9 +160,19 @@ class GroupKeyDelivery(
             }
             val pubkeyHex = environment.nostrPubkeyHex(member) ?: return@forEach
             if (!environment.isNostrConnected) return@forEach
-            val recipient = Recipient(conversationID, fingerprint)
-            val attempt = Attempt(record.group.epoch, record.key, kind, pubkeyHex)
-            if (mayPublish(recipient, attempt)) publish(payload ?: return, recipient, attempt)
+            val recipient = GroupKeyRecipient(conversationID, fingerprint)
+            val attempt = GroupKeyAttempt(
+                epoch = record.group.epoch.toUInt(),
+                key = record.key.bytes,
+                kind = kind.toCore(),
+                destination = pubkeyHex
+            )
+            if (tracker.canBeginAttempt(recipient, attempt, nowMs) == KeyAttemptGate.Ready) {
+                val signed = payload ?: return
+                val generation = tracker.beginAttempt(recipient, attempt, nowMs) ?: return@forEach
+                attempted += recipient
+                publish(signed, recipient, kind, attempt, generation)
+            }
         }
         clearPending(conversationID, delivered)
     }
@@ -164,73 +181,74 @@ class GroupKeyDelivery(
     private fun replay(record: GroupRecord, fingerprint: String) {
         if (!isAdmin(record) || fingerprint == environment.myFingerprint()) return
         val peerID = environment.connectedPeerID(fingerprint) ?: return
-        val recipient = Recipient(record.group.peerID, fingerprint)
-        val nowMs = environment.nowMs
-        val lastMs = lastReplayMs[recipient]
-        if (lastMs != null && nowMs - lastMs < REPLAY_INTERVAL_MS) return
-        lastReplayMs[recipient] = nowMs
+        if (!tracker.mayReplayOnReconnect(
+                conversationId = record.group.peerID,
+                fingerprint = fingerprint,
+                nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+            )
+        ) {
+            return
+        }
         val payload = signedState(record.group, record.key) ?: return
         environment.sendState(payload, PendingState.KEY_UPDATE, peerID)
     }
 
     /**
      * A request is new if it is newer than the last one answered. The same request can arrive
-     * over the mesh and over Nostr.
+     * over the mesh and over Nostr. Evaluated by shared Rust `GroupKeyDeliveryTracker`.
      */
-    private fun mayAnswer(recipient: Recipient, request: GroupKeySyncRequest): Boolean {
-        val nowMs = environment.nowMs
-        val previous = answered[recipient]
-        if (previous != null && request.timestampMs <= previous.newestRequestMs) return false
-        val recent = previous?.sentAtMs.orEmpty().filter { nowMs - it < ANSWER_WINDOW_MS }
-        if (recent.size >= MAX_ANSWERS_PER_WINDOW) return false
-        answered[recipient] = Answers(request.timestampMs, recent + nowMs)
-        return true
-    }
+    private fun mayAnswer(recipient: GroupKeyRecipient, request: GroupKeySyncRequest): Boolean =
+        tracker.mayAnswerKeySync(
+            conversationId = recipient.conversationId,
+            senderFingerprint = recipient.fingerprint,
+            requestTimestampMs = request.timestampMs.coerceAtLeast(0L).toULong(),
+            nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+        )
 
-    private fun publish(payload: ByteArray, recipient: Recipient, attempt: Attempt) {
-        inFlight[recipient] = attempt
-        val sentOn = connection
+    private fun publish(
+        payload: ByteArray,
+        recipient: GroupKeyRecipient,
+        kind: PendingState,
+        attempt: GroupKeyAttempt,
+        generation: ULong
+    ) {
         environment.sendStateViaNostr(
             payload = payload,
-            kind = attempt.kind,
-            pubkeyHex = attempt.pubkeyHex,
-            conversationID = recipient.conversationID
+            kind = kind,
+            pubkeyHex = attempt.destination,
+            conversationID = recipient.conversationId
         ) { accepted ->
-            if (sentOn != connection || inFlight[recipient] != attempt) return@sendStateViaNostr
-            inFlight.remove(recipient)
-            if (!isStillOwed(recipient, attempt)) {
-                retries.remove(recipient)
-            } else if (accepted) {
-                clearPending(recipient.conversationID, setOf(recipient.fingerprint))
-            } else if (environment.isNostrConnected) {
-                scheduleRetry(recipient, attempt)
+            val outcome = tracker.completeAttempt(
+                recipient = recipient,
+                generation = generation,
+                attempt = attempt,
+                accepted = accepted,
+                isStillOwed = isStillOwed(recipient, kind, attempt),
+                relayConnected = environment.isNostrConnected,
+                nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+            )
+            when (outcome) {
+                KeyAttemptOutcome.ConfirmedClearPending ->
+                    clearPending(recipient.conversationId, setOf(recipient.fingerprint))
+                is KeyAttemptOutcome.Failed -> {
+                    outcome.nextAttemptMs?.toLong()?.let(::startTimer)
+                }
+                KeyAttemptOutcome.StaleCleared,
+                KeyAttemptOutcome.DisconnectedKeptPending,
+                KeyAttemptOutcome.Ignored -> Unit
             }
         }
     }
 
-    private fun isStillOwed(recipient: Recipient, attempt: Attempt): Boolean {
-        val record = store.record(recipient.conversationID) ?: return false
-        return record.group.epoch == attempt.epoch &&
-            record.key == attempt.key &&
-            record.pending[recipient.fingerprint] == attempt.kind
-    }
-
-    private fun mayPublish(recipient: Recipient, attempt: Attempt): Boolean {
-        if (inFlight[recipient] == attempt) return false
-        val retry = retries[recipient] ?: return true
-        if (retry.attempt != attempt) {
-            retries.remove(recipient)
-            return true
-        }
-        return retry.failures < MAX_ATTEMPTS && environment.nowMs >= retry.notBeforeMs
-    }
-
-    private fun scheduleRetry(recipient: Recipient, attempt: Attempt) {
-        val failures = (retries[recipient]?.failures ?: 0) + 1
-        val delayMs = (FIRST_RETRY_MS shl (failures - 1)).coerceAtMost(MAX_RETRY_MS)
-        val retry = Retry(attempt, failures, environment.nowMs + delayMs)
-        retries[recipient] = retry
-        if (failures < MAX_ATTEMPTS) startTimer(retry.notBeforeMs)
+    private fun isStillOwed(
+        recipient: GroupKeyRecipient,
+        kind: PendingState,
+        attempt: GroupKeyAttempt
+    ): Boolean {
+        val record = store.record(recipient.conversationId) ?: return false
+        return record.group.epoch == attempt.epoch.toLong() &&
+            record.key.bytes.contentEquals(attempt.key) &&
+            record.pending[recipient.fingerprint] == kind
     }
 
     private fun startTimer(atMs: Long) {
@@ -241,16 +259,22 @@ class GroupKeyDelivery(
             timer = null
             timerAtMs = Long.MAX_VALUE
             flush()
-            retries.values.filter { it.failures < MAX_ATTEMPTS && it.notBeforeMs > environment.nowMs }
-                .minOfOrNull { it.notBeforeMs }
-                ?.let(::startTimer)
+            // What is still due after the flush could not be sent now, so let some time pass.
+            tracker.nextRetryAtMs()?.toLong()?.let { nextMs ->
+                val nowMs = environment.nowMs
+                startTimer(if (nextMs > nowMs) nextMs else nowMs + UNSENDABLE_RETRY_MS)
+            }
         }
     }
 
     private fun clearPending(conversationID: String, fingerprints: Set<String>) {
         if (fingerprints.isEmpty()) return
-        store.update(conversationID) { it.copy(pending = it.pending - fingerprints) }
-        fingerprints.forEach { retries.remove(Recipient(conversationID, it)) }
+        store.clearPendingKeyDeliveries(conversationID, fingerprints)
+        fingerprints.forEach { fp ->
+            val recipient = GroupKeyRecipient(conversationID, fp)
+            tracker.onPendingCleared(recipient)
+            attempted -= recipient
+        }
     }
 
     private fun isAdmin(record: GroupRecord): Boolean =
@@ -263,18 +287,12 @@ class GroupKeyDelivery(
             ?.encode()
     }
 
-    companion object {
-        const val MAX_ATTEMPTS = 8
-        private const val MAX_REMEMBERED_REMOVALS = 256
-        /** Links that flap must not repeat the state on every return. */
-        private const val REPLAY_INTERVAL_MS = 10_000L
-        /**
-         * A member asks at most every 10 seconds for each admin, plus once when the admin comes
-         * back into range. Six answers a minute leaves room for that and stops a flood.
-         */
-        private const val MAX_ANSWERS_PER_WINDOW = 6
-        private const val ANSWER_WINDOW_MS = 60_000L
-        private const val FIRST_RETRY_MS = 15_000L
-        private const val MAX_RETRY_MS = 300_000L
+    private fun PendingState.toCore(): PendingKeyDeliveryKind = when (this) {
+        PendingState.INVITE -> PendingKeyDeliveryKind.INVITE
+        PendingState.KEY_UPDATE -> PendingKeyDeliveryKind.KEY_UPDATE
+    }
+
+    private companion object {
+        const val UNSENDABLE_RETRY_MS = 60_000L
     }
 }
