@@ -1,5 +1,23 @@
 package com.bitchat.android.features.video
 
+import com.bitchat.core.LiveVideoAudioCodecFfi
+import com.bitchat.core.LiveVideoCodecFfi
+import com.bitchat.core.LiveVideoConfigFfi
+import com.bitchat.core.LiveVideoEntryFfi
+import com.bitchat.core.LiveVideoTrackFfi
+import com.bitchat.core.VideoBurstKindFfi
+import com.bitchat.core.VideoBurstPacketFfi
+import com.bitchat.core.WireException
+import com.bitchat.core.liveAudioFramesPack
+import com.bitchat.core.liveAudioFramesUnpack
+import com.bitchat.core.videoBurstDecodeEntries
+import com.bitchat.core.videoBurstDecodePacket
+import com.bitchat.core.videoBurstEncodeEntries
+import com.bitchat.core.videoBurstEncodePacket
+import com.bitchat.core.videoBurstEntryIsValid
+import com.bitchat.core.videoBurstIsFeedback
+import com.bitchat.core.videoBurstPriorityOf
+import com.bitchat.core.videoBurstValidatePacket
 import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 
@@ -49,36 +67,16 @@ data class LiveVideoConfig(
 
 /**
  * Framing of an Opus audio unit: `[length: UInt8][packet]` repeated, one 20 ms packet each.
- * Several packets share one unit so the entry header is paid once per 60 ms, not once per 20 ms.
+ * Delegated to `bitchat-core`.
  */
 object LiveAudioFrames {
     const val OPUS_PACKET_MS = 20
     const val MAX_PACKETS_PER_UNIT = 6
 
-    fun pack(packets: List<ByteArray>): ByteArray? {
-        if (packets.isEmpty() || packets.size > MAX_PACKETS_PER_UNIT) return null
-        if (packets.any { it.isEmpty() || it.size > 0xFF }) return null
-        val output = ByteArrayOutputStream(packets.sumOf { it.size + 1 })
-        packets.forEach { packet ->
-            output.write(packet.size)
-            output.write(packet)
-        }
-        return output.toByteArray()
-    }
+    fun pack(packets: List<ByteArray>): ByteArray? = liveAudioFramesPack(packets)
 
     /** Returns null when the unit is malformed. */
-    fun unpack(unit: ByteArray): List<ByteArray>? {
-        val packets = ArrayList<ByteArray>(3)
-        var cursor = 0
-        while (cursor < unit.size) {
-            val length = unit[cursor].toInt() and 0xFF
-            cursor++
-            if (length == 0 || unit.size - cursor < length) return null
-            packets += unit.copyOfRange(cursor, cursor + length)
-            cursor += length
-        }
-        return packets.takeIf { it.isNotEmpty() && it.size <= MAX_PACKETS_PER_UNIT }
-    }
+    fun unpack(unit: ByteArray): List<ByteArray>? = liveAudioFramesUnpack(unit)
 }
 
 /** Media track of one entry inside a data shard. */
@@ -95,10 +93,6 @@ enum class LiveVideoTrack(val value: Int) {
  * One fragment (or the whole) of a media unit inside a data shard.
  *
  * `[flags: UInt8][unitSeq: UInt16][ptsMs: UInt32][fragIndex: UInt8][fragCount: UInt8][length: UInt16][bytes]`
- *
- * A video unit that is not a keyframe names the unit it was predicted from: [referenceBack] is how
- * many units back that one is (1 = the unit before). A viewer may decode a unit once the one it
- * names was decoded, so losing a unit that nothing names ([discardable]) costs one picture only.
  */
 class LiveVideoEntry(
     val track: LiveVideoTrack,
@@ -132,81 +126,36 @@ class LiveVideoEntry(
 
     companion object {
         const val HEADER_SIZE = 11
-        private const val FLAG_TRACK_MASK = 0x03
-        private const val FLAG_KEYFRAME = 0x04
-        private const val FLAG_DISCARDABLE = 0x08
-        private const val REFERENCE_SHIFT = 4
-        private const val REFERENCE_MASK = 0x07
-        const val MAX_REFERENCE_BACK = REFERENCE_MASK
-        private const val FLAG_RESERVED = 0x80
+        const val MAX_REFERENCE_BACK = 0x07
 
-        fun isValid(entry: LiveVideoEntry): Boolean =
-            entry.unitSequence in 0..0xFFFF &&
-                entry.ptsMs in 0..0xFFFF_FFFFL &&
-                entry.fragmentCount in 1..0xFF &&
-                entry.fragmentIndex in 0 until entry.fragmentCount &&
-                entry.bytes.isNotEmpty() && entry.bytes.size <= 0xFFFF &&
-                (!entry.keyframe || entry.track == LiveVideoTrack.VIDEO) &&
-                when {
-                    entry.track != LiveVideoTrack.VIDEO || entry.keyframe ->
-                        entry.referenceBack == 0 && !entry.discardable
-                    else -> entry.referenceBack in 1..MAX_REFERENCE_BACK
-                }
-
-        internal fun encodeAll(entries: List<LiveVideoEntry>, output: ByteArrayOutputStream) {
-            entries.forEach { entry ->
-                val flags = entry.track.value or (if (entry.keyframe) FLAG_KEYFRAME else 0) or
-                    (if (entry.discardable) FLAG_DISCARDABLE else 0) or
-                    ((entry.referenceBack and REFERENCE_MASK) shl REFERENCE_SHIFT)
-                output.write(flags)
-                output.writeU16(entry.unitSequence)
-                output.writeU32(entry.ptsMs)
-                output.write(entry.fragmentIndex)
-                output.write(entry.fragmentCount)
-                output.writeU16(entry.bytes.size)
-                output.write(entry.bytes)
-            }
+        fun isValid(entry: LiveVideoEntry): Boolean {
+            val core = entry.toCoreOrNull() ?: return false
+            return videoBurstEntryIsValid(core)
         }
 
-        /** Parses an entries region; returns null when any entry is malformed. */
-        fun decodeAll(data: ByteArray, offset: Int = 0, end: Int = data.size): List<LiveVideoEntry>? {
-            val entries = mutableListOf<LiveVideoEntry>()
-            var cursor = offset
-            while (cursor < end) {
-                if (end - cursor < HEADER_SIZE) return null
-                val flags = data.u8(cursor)
-                if (flags and FLAG_RESERVED != 0) return null
-                val track = LiveVideoTrack.fromValue(flags and FLAG_TRACK_MASK) ?: return null
-                val keyframe = flags and FLAG_KEYFRAME != 0
-                val sequence = data.u16(cursor + 1)
-                val pts = data.u32(cursor + 3)
-                val fragmentIndex = data.u8(cursor + 7)
-                val fragmentCount = data.u8(cursor + 8)
-                val length = data.u16(cursor + 9)
-                cursor += HEADER_SIZE
-                if (length == 0 || end - cursor < length) return null
-                val entry = LiveVideoEntry(
-                    track,
-                    keyframe,
-                    sequence,
-                    pts,
-                    fragmentIndex,
-                    fragmentCount,
-                    data.copyOfRange(cursor, cursor + length),
-                    discardable = flags and FLAG_DISCARDABLE != 0,
-                    referenceBack = (flags ushr REFERENCE_SHIFT) and REFERENCE_MASK
-                )
-                if (!isValid(entry)) return null
-                entries += entry
-                cursor += length
+        internal fun encodeAll(entries: List<LiveVideoEntry>, output: ByteArrayOutputStream) {
+            val coreEntries = entries.map { entry ->
+                requireNotNull(entry.toCoreOrNull()) { "invalid live video entry" }
             }
-            return entries.takeIf { it.isNotEmpty() }
+            output.write(videoBurstEncodeEntries(coreEntries))
+        }
+
+        /** Parses an entries region via `bitchat-core`; returns null when any entry is malformed. */
+        fun decodeAll(data: ByteArray, offset: Int = 0, end: Int = data.size): List<LiveVideoEntry>? {
+            if (offset < 0 || end < offset || end > data.size) return null
+            val slice = if (offset == 0 && end == data.size) data else data.copyOfRange(offset, end)
+            return try {
+                videoBurstDecodeEntries(slice).map(LiveVideoEntryFfi::toAndroid)
+            } catch (_: WireException) {
+                null
+            }
         }
     }
 }
 
 /**
- * One live video packet.
+ * One live video packet. Wire encoding, decoding, validation, and priority classification are
+ * delegated to `bitchat-core`.
  *
  * Wire format: `[streamID: 8][seq: UInt16 BE][kind: UInt8][body...]`. See docs/LIVE_VIDEO_V1.md.
  */
@@ -266,54 +215,10 @@ class VideoBurstPacket private constructor(
     }
 
     fun encode(): ByteArray {
-        val output = ByteArrayOutputStream(HEADER_SIZE + 64)
-        output.write(streamID)
-        output.writeU16(sequence)
-        when (val packetKind = kind) {
-            is Kind.Start -> {
-                val config = packetKind.config
-                output.write(KIND_START)
-                output.write(VERSION)
-                output.write(config.videoCodec.value)
-                output.writeU16(config.width)
-                output.writeU16(config.height)
-                output.write(config.fps)
-                output.writeU16(config.bitrateKbps)
-                output.write(config.audioCodec.value)
-                output.writeU16(config.repairWindowMs)
-            }
-            is Kind.Data -> {
-                output.write(KIND_DATA)
-                output.writeU16(packetKind.block)
-                output.write(packetKind.index)
-                output.write(packetKind.entriesRegion)
-            }
-            is Kind.Parity -> {
-                output.write(KIND_PARITY)
-                output.writeU16(packetKind.block)
-                output.write(packetKind.parityIndex)
-                output.write(packetKind.sourceCount)
-                output.write(packetKind.parityCount)
-                output.writeU16(packetKind.symbol.size)
-                output.write(packetKind.symbol)
-            }
-            is Kind.End -> {
-                output.write(KIND_END)
-                output.writeU32(packetKind.durationMs)
-                output.writeU16(packetKind.videoUnits)
-                output.writeU16(packetKind.audioUnits)
-                output.writeU16(packetKind.packets)
-            }
-            Kind.Canceled -> output.write(KIND_CANCELED)
-            is Kind.Feedback -> {
-                output.write(KIND_FEEDBACK)
-                output.write(if (packetKind.needsKeyframe) FEEDBACK_NEEDS_KEYFRAME else 0)
-                output.writeU16(packetKind.queueDelayMs)
-                output.writeU16(packetKind.received)
-                output.writeU16(packetKind.expected)
-            }
+        val core = requireNotNull(toCorePacketOrNull(streamID, sequence, kind)) {
+            "invalid video burst packet"
         }
-        return output.toByteArray()
+        return videoBurstEncodePacket(core)
     }
 
     companion object {
@@ -335,14 +240,6 @@ class VideoBurstPacket private constructor(
         const val MAX_BLOCK_PARITY_SHARDS = 16
         const val MAX_DIMENSION = 1_920
         const val MAX_FPS = 60
-
-        private const val KIND_DATA = 0x00
-        private const val KIND_START = 0x01
-        private const val KIND_END = 0x02
-        private const val KIND_PARITY = 0x03
-        private const val KIND_CANCELED = 0x04
-        private const val KIND_FEEDBACK = 0x05
-        private const val FEEDBACK_NEEDS_KEYFRAME = 0x01
         const val MAX_REPAIR_WINDOW_MS = 5_000
 
         /** How a transport ranks a live video packet when a link queue must drop something. */
@@ -351,113 +248,28 @@ class VideoBurstPacket private constructor(
         const val PRIORITY_CONTROL = 2
 
         /** Rank of an encoded packet; anything unreadable counts as media. */
-        fun priorityOf(encoded: ByteArray): Int = when {
-            encoded.size < HEADER_SIZE -> PRIORITY_MEDIA
-            encoded.u8(STREAM_ID_SIZE + 2) == KIND_PARITY -> PRIORITY_PARITY
-            encoded.u8(STREAM_ID_SIZE + 2) == KIND_DATA -> PRIORITY_MEDIA
-            else -> PRIORITY_CONTROL
-        }
+        fun priorityOf(encoded: ByteArray): Int = videoBurstPriorityOf(encoded).toInt()
 
         /** Whether an encoded packet is a viewer's report, which travels toward the streamer. */
-        fun isFeedback(encoded: ByteArray): Boolean =
-            encoded.size >= HEADER_SIZE && encoded.u8(STREAM_ID_SIZE + 2) == KIND_FEEDBACK
+        fun isFeedback(encoded: ByteArray): Boolean = videoBurstIsFeedback(encoded)
+
         private val random = SecureRandom()
 
         fun create(streamID: ByteArray, sequence: Int, kind: Kind): VideoBurstPacket? {
-            if (streamID.size != STREAM_ID_SIZE || sequence !in 0..0xFFFF) return null
-            val valid = when (kind) {
-                is Kind.Start -> kind.config.width in 16..MAX_DIMENSION &&
-                    kind.config.height in 16..MAX_DIMENSION &&
-                    kind.config.width % 2 == 0 && kind.config.height % 2 == 0 &&
-                    kind.config.fps in 1..MAX_FPS &&
-                    kind.config.bitrateKbps in 1..0xFFFF &&
-                    kind.config.repairWindowMs in 0..MAX_REPAIR_WINDOW_MS
-                is Kind.Data -> kind.block in 0..0xFFFF &&
-                    kind.index in 0 until MAX_BLOCK_SOURCE_SHARDS &&
-                    kind.entriesRegion.size in 1..MAX_ENTRIES_REGION &&
-                    LiveVideoEntry.decodeAll(kind.entriesRegion) != null
-                is Kind.Parity -> kind.block in 0..0xFFFF &&
-                    kind.sourceCount in 1..MAX_BLOCK_SOURCE_SHARDS &&
-                    kind.parityCount in 1..MAX_BLOCK_PARITY_SHARDS &&
-                    kind.parityIndex in 0 until kind.parityCount &&
-                    kind.symbol.size in 3..(MAX_ENTRIES_REGION + 2)
-                is Kind.End -> kind.durationMs in 0..0xFFFF_FFFFL &&
-                    kind.videoUnits in 0..0xFFFF &&
-                    kind.audioUnits in 0..0xFFFF &&
-                    kind.packets in 0..0xFFFF
-                Kind.Canceled -> true
-                is Kind.Feedback -> kind.queueDelayMs in 0..0xFFFF &&
-                    kind.expected in 0..0xFFFF && kind.received in 0..kind.expected
-            }
-            if (!valid) return null
+            val core = toCorePacketOrNull(streamID, sequence, kind) ?: return null
+            if (!videoBurstValidatePacket(core)) return null
             return VideoBurstPacket(streamID.copyOf(), sequence, kind)
         }
 
-        fun decode(data: ByteArray): VideoBurstPacket? {
-            if (data.size < HEADER_SIZE || data.size > MAX_PACKET_BYTES) return null
-            val streamID = data.copyOfRange(0, STREAM_ID_SIZE)
-            val sequence = data.u16(STREAM_ID_SIZE)
-            val body = HEADER_SIZE
-            val kind: Kind = when (data.u8(STREAM_ID_SIZE + 2)) {
-                KIND_START -> {
-                    if (data.size != body + 12 || data.u8(body) != VERSION) return null
-                    val codec = LiveVideoCodec.fromValue(data.u8(body + 1)) ?: return null
-                    val audio = LiveVideoAudioCodec.fromValue(data.u8(body + 9)) ?: return null
-                    Kind.Start(
-                        LiveVideoConfig(
-                            videoCodec = codec,
-                            width = data.u16(body + 2),
-                            height = data.u16(body + 4),
-                            fps = data.u8(body + 6),
-                            bitrateKbps = data.u16(body + 7),
-                            audioCodec = audio,
-                            repairWindowMs = data.u16(body + 10)
-                        )
-                    )
-                }
-                KIND_DATA -> {
-                    if (data.size <= body + 3) return null
-                    Kind.Data(data.u16(body), data.u8(body + 2), data.copyOfRange(body + 3, data.size))
-                }
-                KIND_PARITY -> {
-                    if (data.size < body + 7) return null
-                    val length = data.u16(body + 5)
-                    if (data.size != body + 7 + length) return null
-                    Kind.Parity(
-                        block = data.u16(body),
-                        parityIndex = data.u8(body + 2),
-                        sourceCount = data.u8(body + 3),
-                        parityCount = data.u8(body + 4),
-                        symbol = data.copyOfRange(body + 7, data.size)
-                    )
-                }
-                KIND_END -> {
-                    if (data.size != body + 10) return null
-                    Kind.End(
-                        durationMs = data.u32(body),
-                        videoUnits = data.u16(body + 4),
-                        audioUnits = data.u16(body + 6),
-                        packets = data.u16(body + 8)
-                    )
-                }
-                KIND_CANCELED -> {
-                    if (data.size != body) return null
-                    Kind.Canceled
-                }
-                KIND_FEEDBACK -> {
-                    if (data.size != body + 7) return null
-                    val flags = data.u8(body)
-                    if (flags and FEEDBACK_NEEDS_KEYFRAME.inv() != 0) return null
-                    Kind.Feedback(
-                        needsKeyframe = flags and FEEDBACK_NEEDS_KEYFRAME != 0,
-                        queueDelayMs = data.u16(body + 1),
-                        received = data.u16(body + 3),
-                        expected = data.u16(body + 5)
-                    )
-                }
-                else -> return null
-            }
-            return create(streamID, sequence, kind)
+        fun decode(data: ByteArray): VideoBurstPacket? = try {
+            val decoded = videoBurstDecodePacket(data)
+            VideoBurstPacket(
+                streamID = decoded.streamId,
+                sequence = decoded.sequence.toInt(),
+                kind = decoded.kind.toAndroid()
+            )
+        } catch (_: WireException) {
+            null
         }
 
         fun makeStreamID(): ByteArray = ByteArray(STREAM_ID_SIZE).also(random::nextBytes)
@@ -465,31 +277,190 @@ class VideoBurstPacket private constructor(
         fun streamIDHex(streamID: ByteArray): String =
             streamID.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
 
-        /** Encodes an entries region; the caller guarantees it fits [MAX_ENTRIES_REGION]. */
+        /** Encodes an entries region via `bitchat-core`; the caller guarantees it fits [MAX_ENTRIES_REGION]. */
         fun encodeEntries(entries: List<LiveVideoEntry>): ByteArray {
-            val output = ByteArrayOutputStream(entries.sumOf { it.encodedSize })
-            LiveVideoEntry.encodeAll(entries, output)
-            return output.toByteArray()
+            val coreEntries = entries.map { entry ->
+                requireNotNull(entry.toCoreOrNull()) { "invalid live video entry" }
+            }
+            return videoBurstEncodeEntries(coreEntries)
         }
     }
 }
 
-internal fun ByteArrayOutputStream.writeU16(value: Int) {
-    write((value ushr 8) and 0xFF)
-    write(value and 0xFF)
+private fun LiveVideoCodec.toCore(): LiveVideoCodecFfi = when (this) {
+    LiveVideoCodec.H264_ANNEX_B -> LiveVideoCodecFfi.H264_ANNEX_B
+    LiveVideoCodec.HEVC_ANNEX_B -> LiveVideoCodecFfi.HEVC_ANNEX_B
 }
 
-internal fun ByteArrayOutputStream.writeU32(value: Long) {
-    write(((value ushr 24) and 0xFF).toInt())
-    write(((value ushr 16) and 0xFF).toInt())
-    write(((value ushr 8) and 0xFF).toInt())
-    write((value and 0xFF).toInt())
+private fun LiveVideoCodecFfi.toAndroid(): LiveVideoCodec = when (this) {
+    LiveVideoCodecFfi.H264_ANNEX_B -> LiveVideoCodec.H264_ANNEX_B
+    LiveVideoCodecFfi.HEVC_ANNEX_B -> LiveVideoCodec.HEVC_ANNEX_B
 }
 
-internal fun ByteArray.u8(offset: Int): Int = this[offset].toInt() and 0xFF
+private fun LiveVideoAudioCodec.toCore(): LiveVideoAudioCodecFfi = when (this) {
+    LiveVideoAudioCodec.NONE -> LiveVideoAudioCodecFfi.NONE
+    LiveVideoAudioCodec.AAC_LC_16K_MONO -> LiveVideoAudioCodecFfi.AAC_LC16K_MONO
+    LiveVideoAudioCodec.OPUS_16K_MONO -> LiveVideoAudioCodecFfi.OPUS16K_MONO
+}
 
-internal fun ByteArray.u16(offset: Int): Int = (u8(offset) shl 8) or u8(offset + 1)
+private fun LiveVideoAudioCodecFfi.toAndroid(): LiveVideoAudioCodec = when (this) {
+    LiveVideoAudioCodecFfi.NONE -> LiveVideoAudioCodec.NONE
+    LiveVideoAudioCodecFfi.AAC_LC16K_MONO -> LiveVideoAudioCodec.AAC_LC_16K_MONO
+    LiveVideoAudioCodecFfi.OPUS16K_MONO -> LiveVideoAudioCodec.OPUS_16K_MONO
+}
 
-internal fun ByteArray.u32(offset: Int): Long =
-    (u8(offset).toLong() shl 24) or (u8(offset + 1).toLong() shl 16) or
-        (u8(offset + 2).toLong() shl 8) or u8(offset + 3).toLong()
+private fun LiveVideoTrack.toCore(): LiveVideoTrackFfi = when (this) {
+    LiveVideoTrack.VIDEO -> LiveVideoTrackFfi.VIDEO
+    LiveVideoTrack.AUDIO -> LiveVideoTrackFfi.AUDIO
+}
+
+private fun LiveVideoTrackFfi.toAndroid(): LiveVideoTrack = when (this) {
+    LiveVideoTrackFfi.VIDEO -> LiveVideoTrack.VIDEO
+    LiveVideoTrackFfi.AUDIO -> LiveVideoTrack.AUDIO
+}
+
+private fun LiveVideoEntry.toCoreOrNull(): LiveVideoEntryFfi? {
+    if (unitSequence !in 0..0xFFFF || ptsMs !in 0L..0xFFFF_FFFFL ||
+        fragmentIndex !in 0..0xFF || fragmentCount !in 0..0xFF ||
+        referenceBack !in 0..0xFF
+    ) {
+        return null
+    }
+    return LiveVideoEntryFfi(
+        track = track.toCore(),
+        keyframe = keyframe,
+        unitSequence = unitSequence.toUShort(),
+        ptsMs = ptsMs.toUInt(),
+        fragmentIndex = fragmentIndex.toUByte(),
+        fragmentCount = fragmentCount.toUByte(),
+        bytes = bytes,
+        discardable = discardable,
+        referenceBack = referenceBack.toUByte()
+    )
+}
+
+private fun LiveVideoEntryFfi.toAndroid(): LiveVideoEntry = LiveVideoEntry(
+    track = track.toAndroid(),
+    keyframe = keyframe,
+    unitSequence = unitSequence.toInt(),
+    ptsMs = ptsMs.toLong(),
+    fragmentIndex = fragmentIndex.toInt(),
+    fragmentCount = fragmentCount.toInt(),
+    bytes = bytes,
+    discardable = discardable,
+    referenceBack = referenceBack.toInt()
+)
+
+private fun toCorePacketOrNull(
+    streamID: ByteArray,
+    sequence: Int,
+    kind: VideoBurstPacket.Kind
+): VideoBurstPacketFfi? {
+    if (streamID.size != VideoBurstPacket.STREAM_ID_SIZE || sequence !in 0..0xFFFF) return null
+    val coreKind = when (kind) {
+        is VideoBurstPacket.Kind.Start -> {
+            val c = kind.config
+            if (c.width !in 0..0xFFFF || c.height !in 0..0xFFFF || c.fps !in 0..0xFF ||
+                c.bitrateKbps !in 0..0xFFFF || c.repairWindowMs !in 0..0xFFFF
+            ) return null
+            VideoBurstKindFfi.Start(
+                LiveVideoConfigFfi(
+                    videoCodec = c.videoCodec.toCore(),
+                    width = c.width.toUShort(),
+                    height = c.height.toUShort(),
+                    fps = c.fps.toUByte(),
+                    bitrateKbps = c.bitrateKbps.toUShort(),
+                    audioCodec = c.audioCodec.toCore(),
+                    repairWindowMs = c.repairWindowMs.toUShort()
+                )
+            )
+        }
+        is VideoBurstPacket.Kind.Data -> {
+            if (kind.block !in 0..0xFFFF || kind.index !in 0..0xFF) return null
+            VideoBurstKindFfi.Data(
+                block = kind.block.toUShort(),
+                index = kind.index.toUByte(),
+                entriesRegion = kind.entriesRegion
+            )
+        }
+        is VideoBurstPacket.Kind.Parity -> {
+            if (kind.block !in 0..0xFFFF || kind.parityIndex !in 0..0xFF ||
+                kind.sourceCount !in 0..0xFF || kind.parityCount !in 0..0xFF
+            ) return null
+            VideoBurstKindFfi.Parity(
+                block = kind.block.toUShort(),
+                parityIndex = kind.parityIndex.toUByte(),
+                sourceCount = kind.sourceCount.toUByte(),
+                parityCount = kind.parityCount.toUByte(),
+                symbol = kind.symbol
+            )
+        }
+        is VideoBurstPacket.Kind.End -> {
+            if (kind.durationMs !in 0L..0xFFFF_FFFFL || kind.videoUnits !in 0..0xFFFF ||
+                kind.audioUnits !in 0..0xFFFF || kind.packets !in 0..0xFFFF
+            ) return null
+            VideoBurstKindFfi.End(
+                durationMs = kind.durationMs.toUInt(),
+                videoUnits = kind.videoUnits.toUShort(),
+                audioUnits = kind.audioUnits.toUShort(),
+                packets = kind.packets.toUShort()
+            )
+        }
+        VideoBurstPacket.Kind.Canceled -> VideoBurstKindFfi.Canceled
+        is VideoBurstPacket.Kind.Feedback -> {
+            if (kind.queueDelayMs !in 0..0xFFFF || kind.received !in 0..0xFFFF ||
+                kind.expected !in 0..0xFFFF
+            ) return null
+            VideoBurstKindFfi.Feedback(
+                needsKeyframe = kind.needsKeyframe,
+                queueDelayMs = kind.queueDelayMs.toUShort(),
+                received = kind.received.toUShort(),
+                expected = kind.expected.toUShort()
+            )
+        }
+    }
+    return VideoBurstPacketFfi(
+        streamId = streamID,
+        sequence = sequence.toUShort(),
+        kind = coreKind
+    )
+}
+
+private fun VideoBurstKindFfi.toAndroid(): VideoBurstPacket.Kind = when (this) {
+    is VideoBurstKindFfi.Start -> VideoBurstPacket.Kind.Start(
+        LiveVideoConfig(
+            videoCodec = config.videoCodec.toAndroid(),
+            width = config.width.toInt(),
+            height = config.height.toInt(),
+            fps = config.fps.toInt(),
+            bitrateKbps = config.bitrateKbps.toInt(),
+            audioCodec = config.audioCodec.toAndroid(),
+            repairWindowMs = config.repairWindowMs.toInt()
+        )
+    )
+    is VideoBurstKindFfi.Data -> VideoBurstPacket.Kind.Data(
+        block = block.toInt(),
+        index = index.toInt(),
+        entriesRegion = entriesRegion
+    )
+    is VideoBurstKindFfi.Parity -> VideoBurstPacket.Kind.Parity(
+        block = block.toInt(),
+        parityIndex = parityIndex.toInt(),
+        sourceCount = sourceCount.toInt(),
+        parityCount = parityCount.toInt(),
+        symbol = symbol
+    )
+    is VideoBurstKindFfi.End -> VideoBurstPacket.Kind.End(
+        durationMs = durationMs.toLong(),
+        videoUnits = videoUnits.toInt(),
+        audioUnits = audioUnits.toInt(),
+        packets = packets.toInt()
+    )
+    VideoBurstKindFfi.Canceled -> VideoBurstPacket.Kind.Canceled
+    is VideoBurstKindFfi.Feedback -> VideoBurstPacket.Kind.Feedback(
+        needsKeyframe = needsKeyframe,
+        queueDelayMs = queueDelayMs.toInt(),
+        received = received.toInt(),
+        expected = expected.toInt()
+    )
+}

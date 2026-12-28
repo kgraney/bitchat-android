@@ -1,36 +1,48 @@
 package com.bitchat.android.features.video
 
+import com.bitchat.core.LiveVideoQualityFfi
+import com.bitchat.core.LiveVideoQualitySpecFfi
+import com.bitchat.core.liveVideoQualityFromName
+import com.bitchat.core.liveVideoQualitySpec
+
 /**
- * Sender presets. Dimensions are portrait and multiples of 16 so every hardware encoder accepts
- * them without cropping. Low targets multi-hop Bluetooth (roughly the airtime of a live voice
- * burst); Medium suits one or two BLE hops; High assumes Wi-Fi Aware.
- *
- * Frame rates divide a 30 fps camera evenly, so pictures are taken at a steady rhythm. A live
- * stream sends a keyframe only every [keyframeIntervalSeconds] and whenever a viewer asks.
+ * Sender presets sourced from `bitchat-core`. Dimensions are portrait and multiples of 16 so every
+ * hardware encoder accepts them without cropping. Low targets multi-hop Bluetooth; Medium suits
+ * one or two BLE hops; High assumes Wi-Fi Aware.
  */
-enum class LiveVideoQuality(
-    val width: Int,
-    val height: Int,
-    val fps: Int,
-    val videoBitrate: Int,
-    val audioBitrate: Int,
-    val keyframeIntervalSeconds: Int,
-    val fec: LiveVideoFecPolicy
-) {
-    LOW(144, 192, 8, 18_000, 12_000, 8, LiveVideoFecPolicy(parityRatio = 0.2, keyframeParityRatio = 0.3, maxSourceShards = 16, shardFlushMs = 150L, blockWindowMs = 600L)),
-    MEDIUM(240, 320, 15, 56_000, 16_000, 8, LiveVideoFecPolicy(parityRatio = 0.2, keyframeParityRatio = 0.3, maxSourceShards = 24, shardFlushMs = 100L, blockWindowMs = 500L)),
-    HIGH(480, 640, 30, 360_000, 24_000, 8, LiveVideoFecPolicy(parityRatio = 0.15, keyframeParityRatio = 0.25, maxSourceShards = 32, shardFlushMs = 60L, blockWindowMs = 350L)),
+enum class LiveVideoQuality(private val spec: LiveVideoQualitySpecFfi) {
+    LOW(liveVideoQualitySpec(LiveVideoQualityFfi.LOW)),
+    MEDIUM(liveVideoQualitySpec(LiveVideoQualityFfi.MEDIUM)),
+    HIGH(liveVideoQualitySpec(LiveVideoQualityFfi.HIGH)),
 
     /** Recorded clips: sized so [LiveVideoLimits.MAX_CLIP_DURATION_MS] fits one file transfer. */
-    CLIP(240, 320, 10, 26_000, 12_000, 2, LiveVideoFecPolicy(parityRatio = 0.0, keyframeParityRatio = 0.0));
+    CLIP(liveVideoQualitySpec(LiveVideoQualityFfi.CLIP));
 
-    val isLivePreset: Boolean get() = this != CLIP
+    val width: Int get() = spec.width.toInt()
+    val height: Int get() = spec.height.toInt()
+    val fps: Int get() = spec.fps.toInt()
+    val videoBitrate: Int get() = spec.videoBitrate.toInt()
+    val audioBitrate: Int get() = spec.audioBitrate.toInt()
+    val keyframeIntervalSeconds: Int get() = spec.keyframeIntervalSeconds.toInt()
+    val fec: LiveVideoFecPolicy = LiveVideoFecPolicy(
+        parityRatio = spec.fec.parityRatio,
+        keyframeParityRatio = spec.fec.keyframeParityRatio,
+        maxSourceShards = spec.fec.maxSourceShards.toInt(),
+        shardFlushMs = spec.fec.shardFlushMs.toLong(),
+        blockWindowMs = spec.fec.blockWindowMs.toLong()
+    )
 
-    val totalBitrate: Int get() = videoBitrate + audioBitrate
+    val isLivePreset: Boolean get() = spec.isLivePreset
+
+    val totalBitrate: Int get() = spec.totalBitrate.toInt()
 
     companion object {
-        fun fromName(value: String?): LiveVideoQuality =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: LOW
+        fun fromName(value: String?): LiveVideoQuality = when (liveVideoQualityFromName(value)) {
+            LiveVideoQualityFfi.LOW -> LOW
+            LiveVideoQualityFfi.MEDIUM -> MEDIUM
+            LiveVideoQualityFfi.HIGH -> HIGH
+            LiveVideoQualityFfi.CLIP -> CLIP
+        }
     }
 }
 
