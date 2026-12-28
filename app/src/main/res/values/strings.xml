@@ -7,7 +7,7 @@
     <string name="cashu_no_wallet_title">No Cashu wallet found</string>
     <string name="cashu_no_wallet_message">Install a wallet app that supports Cashu, or copy the token and redeem it elsewhere. Anyone who has the token can spend it.</string>
     <string name="cashu_ticket_label">ecash</string>
-    <string name="app_name" translatable="false">bitchat</string>
+    <string name="app_name" translatable="false">bitchat Core</string>
     <string name="nickname_hint">Nickname</string>
     <string name="channel_password_hint">Password</string>
     <string name="send_message">Send</string>
