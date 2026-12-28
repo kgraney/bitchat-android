@@ -1,13 +1,13 @@
 package com.bitchat.android.nostr
 
 import com.bitchat.android.net.TorCircuitHealth
+import com.bitchat.core.TorCircuitHealthFfi
+import com.bitchat.core.torProbeNextDelayMs
 
 /**
  * When to try a relay for the sake of finding out how Tor is doing.
  *
- * [RelayReconnectPolicy] spaces out attempts because the relay is presumed broken. Once Tor itself
- * is the suspect, that spacing only delays noticing an outage or its end. These attempts come on
- * top of it, one relay at a time and only to relays that are in use anyway.
+ * Probe schedule calculation is delegated to `bitchat-core`.
  */
 internal object TorProbePolicy {
     /**
@@ -37,19 +37,17 @@ internal object TorProbePolicy {
         probes: Int,
         elapsedMs: Long,
         inBackground: Boolean
-    ): Long? = when (health) {
-        TorCircuitHealth.WORKING -> null
-        TorCircuitHealth.IN_DOUBT -> when {
-            probes >= MAX_PROBES_IN_DOUBT || elapsedMs >= MAX_DOUBT_MS -> null
-            probes == 0 -> FIRST_IN_DOUBT_DELAY_MS
-            else -> IN_DOUBT_INTERVAL_MS
+    ): Long? {
+        val coreHealth = when (health) {
+            TorCircuitHealth.WORKING -> TorCircuitHealthFfi.WORKING
+            TorCircuitHealth.IN_DOUBT -> TorCircuitHealthFfi.IN_DOUBT
+            TorCircuitHealth.FAILING -> TorCircuitHealthFfi.FAILING
         }
-        TorCircuitHealth.FAILING -> {
-            val longOutage = elapsedMs >= LONG_OUTAGE_MS
-            when {
-                inBackground -> if (longOutage) 5 * 60_000L else 60_000L
-                else -> if (longOutage) 60_000L else 15_000L
-            }
-        }
+        return torProbeNextDelayMs(
+            health = coreHealth,
+            probes = probes.coerceAtLeast(0).toUInt(),
+            elapsedMs = elapsedMs.coerceAtLeast(0L).toULong(),
+            inBackground = inBackground
+        )?.toLong()
     }
 }

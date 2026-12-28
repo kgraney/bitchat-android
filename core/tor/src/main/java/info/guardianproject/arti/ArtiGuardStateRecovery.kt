@@ -1,5 +1,6 @@
 package info.guardianproject.arti
 
+import com.bitchat.core.artiIsCorruptPersistentGuardState
 import java.io.File
 
 /**
@@ -8,22 +9,8 @@ import java.io.File
  * guard state without touching the rest of the app's data.
  */
 object ArtiGuardStateRecovery {
-    private val GUARDS_FILE_REGEX = Regex("""(?:^|[\s/\\:"'])guards\.json(?:$|[\s:"'),;])""")
-
-    fun isCorruptPersistentGuardState(logs: List<String>): Boolean {
-        return logs.any { isCorruptPersistentGuardEntry(it) }
-    }
-
-    private fun isCorruptPersistentGuardEntry(entry: String): Boolean {
-        val text = entry.lowercase()
-        if (text.isBlank()) return false
-        val mentionsGuardsFile = GUARDS_FILE_REGEX.containsMatchIn(text)
-        val mentionsPersistentGuard =
-            text.contains("persistent") || text.contains("guard manager")
-        val jsonCorruption =
-            text.contains("json error") || text.contains("corrupted data in persistent state")
-        return mentionsGuardsFile && mentionsPersistentGuard && jsonCorruption
-    }
+    fun isCorruptPersistentGuardState(logs: List<String>): Boolean =
+        artiIsCorruptPersistentGuardState(logs)
 
     /**
      * Rename `guards.json` so Arti can create a fresh one. Other files in the
