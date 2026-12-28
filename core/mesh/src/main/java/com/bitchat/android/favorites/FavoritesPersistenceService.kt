@@ -550,10 +550,6 @@ class FavoritesPersistenceService private constructor(
         val snapshot = synchronized(listeners) { listeners.toList() }
         snapshot.forEach { runCatching { it.onFavoriteChanged(noiseKeyHex) } }
     }
-    private fun notifyAllCleared() {
-        val snapshot = synchronized(listeners) { listeners.toList() }
-        snapshot.forEach { runCatching { it.onAllCleared() } }
-    }
 }
 
 /** Serializable data for JSON storage */

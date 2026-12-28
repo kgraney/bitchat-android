@@ -1,8 +1,8 @@
 package com.bitchat.android.board
 
 import com.bitchat.android.mesh.MeshService
+import com.bitchat.core.nicknameTruncateUtf8Bytes
 import java.security.SecureRandom
-import java.text.BreakIterator
 
 /** Puts up and takes down this person's notices on the mesh board. */
 class MeshNoticeBoard(
@@ -23,7 +23,10 @@ class MeshNoticeBoard(
         val mesh = mesh()
         val key = mesh.getSigningPublicKey() ?: return false
         val postID = ByteArray(BoardWire.POST_ID_LENGTH).also(SecureRandom()::nextBytes)
-        val shownName = nickname.trimStart(BYTE_ORDER_MARK).takeUtf8Bytes(BoardWire.MAX_NICKNAME_BYTES)
+        val shownName = nicknameTruncateUtf8Bytes(
+            nickname.trimStart(BYTE_ORDER_MARK),
+            BoardWire.MAX_NICKNAME_BYTES.toUInt()
+        )
         val createdAtMs = clockMs().toULong()
         val expiresAtMs = createdAtMs + lifetimeMs.toULong()
         val flags = (if (isUrgent) BoardPost.FLAG_URGENT else 0).toByte()
@@ -55,19 +58,5 @@ class MeshNoticeBoard(
          * reading it, after which the signature no longer matches.
          */
         const val BYTE_ORDER_MARK = '\uFEFF'
-
-        /** The longest start of this text that fits, without cutting through a character. */
-        fun String.takeUtf8Bytes(limit: Int): String {
-            if (encodeToByteArray().size <= limit) return this
-            val characters = BreakIterator.getCharacterInstance().also { it.setText(this) }
-            var end = 0
-            while (true) {
-                val next = characters.next()
-                if (next == BreakIterator.DONE || substring(0, next).encodeToByteArray().size > limit) {
-                    return substring(0, end)
-                }
-                end = next
-            }
-        }
     }
 }

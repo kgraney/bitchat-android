@@ -9,11 +9,11 @@ import com.bitchat.core.cryptoDecodeVerifyResponse
 import com.bitchat.core.cryptoEncodeVerifyChallenge
 import com.bitchat.core.cryptoEncodeVerifyResponseWithSignature
 import com.bitchat.core.cryptoGenerateVerificationNonceB64
+import com.bitchat.core.cryptoIsQrTimestampFresh
 import com.bitchat.core.cryptoQrTimestampSkewSeconds
 import com.bitchat.core.cryptoVerificationQrCanonicalBytes
 import com.bitchat.core.cryptoVerificationQrFromUrl
 import com.bitchat.core.cryptoVerificationQrToUrl
-import com.bitchat.core.cryptoVerifyResponseSignature
 import com.bitchat.core.cryptoVerifyResponseSigningPreimage
 import com.bitchat.core.cryptoVerifyScannedQr
 import java.lang.ref.WeakReference
@@ -111,9 +111,8 @@ object VerificationService {
 
         val now = System.currentTimeMillis() / 1000L
         // Freshness in both directions: a future-dated timestamp must not
-        // buy a QR a longer validity window than a fresh one gets. Extreme
-        // timestamps saturate the skew instead of wrapping into an accepted age.
-        if (verificationTimestampSkewSeconds(now, verified.ts) > maxAgeSeconds) return ScannedQR.Expired
+        // buy a QR a longer validity window than a fresh one gets.
+        if (!cryptoIsQrTimestampFresh(verified.ts, now, maxAgeSeconds)) return ScannedQR.Expired
         return ScannedQR.Valid(verified.toAndroid())
     }
 

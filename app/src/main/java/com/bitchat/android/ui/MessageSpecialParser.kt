@@ -14,7 +14,12 @@ import com.google.gson.JsonParser
  */
 object MessageSpecialParser {
     data class GeohashMatch(val start: Int, val endExclusive: Int, val geohash: String)
-    data class UrlMatch(val start: Int, val endExclusive: Int, val url: String)
+    data class UrlMatch(
+        val start: Int,
+        val endExclusive: Int,
+        val url: String,
+        val openUrl: String = url
+    )
     enum class LightningTokenKind { LIGHTNING_URI, BOLT11, LNURL }
     data class LightningMatch(
         val start: Int,
@@ -50,7 +55,8 @@ object MessageSpecialParser {
             UrlMatch(
                 start = token.startUtf16.toInt(),
                 endExclusive = token.endUtf16.toInt(),
-                url = kind.displayText
+                url = kind.displayText,
+                openUrl = kind.openUrl
             )
         }
     }

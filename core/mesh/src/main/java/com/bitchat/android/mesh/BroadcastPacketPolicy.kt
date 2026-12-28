@@ -6,6 +6,8 @@ import com.bitchat.android.model.FragmentPayload
 import com.bitchat.android.protocol.BinaryProtocol
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
+import com.bitchat.core.protocolBroadcastMaxAgeMs
+import com.bitchat.core.protocolBroadcastPacketExpiresAtMs
 import com.bitchat.core.protocolIsBroadcastPacket
 import com.bitchat.core.protocolIsFreshBroadcastPacket
 
@@ -29,21 +31,12 @@ object BroadcastPacketPolicy {
     fun isBroadcast(packet: BitchatPacket): Boolean =
         protocolIsBroadcastPacket(BinaryProtocol.toCorePacket(packet))
 
-    fun maxAgeMs(type: MessageType): Long? = when (type) {
-        MessageType.MESSAGE -> PUBLIC_MESSAGE_MAX_AGE_MS
-        MessageType.GROUP_MESSAGE -> GroupMessagePacketPolicy.MAX_AGE_MS
-        MessageType.FRAGMENT, MessageType.FILE_TRANSFER -> SHORT_PACKET_MAX_AGE_MS
-        else -> null
-    }
+    fun maxAgeMs(type: MessageType): Long? =
+        protocolBroadcastMaxAgeMs(type.value)?.toLong()
 
     fun isBoardFragment(packet: BitchatPacket): Boolean =
         packet.type == MessageType.FRAGMENT.value &&
             FragmentPayload.decode(packet.payload)?.originalType == MessageType.BOARD_POST.value
-
-    private fun maxAgeMs(packet: BitchatPacket): Long? {
-        val type = MessageType.fromValue(packet.type) ?: return null
-        return if (isBoardFragment(packet)) BOARD_FRAGMENT_MAX_AGE_MS else maxAgeMs(type)
-    }
 
     /**
      * Returns true when [packet] is within the allowed broadcast freshness window (or is not a
@@ -63,9 +56,15 @@ object BroadcastPacketPolicy {
     }
 
     fun expiresAtMs(packet: BitchatPacket): Long? {
-        val maxAge = maxAgeMs(packet) ?: return null
-        if (packet.timestamp > Long.MAX_VALUE.toULong()) return null
-        val ts = packet.timestamp.toLong()
-        return if (ts > Long.MAX_VALUE - maxAge) Long.MAX_VALUE else ts + maxAge
+        if (isBoardFragment(packet)) {
+            if (packet.timestamp > Long.MAX_VALUE.toULong()) return null
+            val ts = packet.timestamp.toLong()
+            return if (ts > Long.MAX_VALUE - BOARD_FRAGMENT_MAX_AGE_MS) {
+                Long.MAX_VALUE
+            } else {
+                ts + BOARD_FRAGMENT_MAX_AGE_MS
+            }
+        }
+        return protocolBroadcastPacketExpiresAtMs(BinaryProtocol.toCorePacket(packet))?.toLong()
     }
 }

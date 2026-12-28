@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import com.bitchat.android.ui.media.PhotoCaption
 import com.bitchat.android.ui.media.ViewerPhoto
-import com.bitchat.android.ui.splitTrailingUrlPunctuation
 import com.bitchat.android.ui.openMessageUrl
 import com.bitchat.android.ui.MessageSpecialParser
 import androidx.compose.ui.text.style.TextDecoration
@@ -403,13 +402,13 @@ internal fun postTextWithLinks(content: String, linkColor: Color, onOpen: (Strin
         )
         var end = 0
         MessageSpecialParser.findUrls(content).forEach { match ->
-            val url = splitTrailingUrlPunctuation(match.url).first
+            val url = match.url
             if (match.start < end || url.isEmpty()) return@forEach
             append(content, end, match.start)
             withLink(LinkAnnotation.Clickable(url, styles) { onOpen(url) }) {
                 append(RtlBidiHelper.isolateLtr(url))
             }
-            end = match.start + url.length
+            end = match.endExclusive
         }
         append(content, end, content.length)
     }

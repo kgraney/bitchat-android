@@ -319,10 +319,60 @@ class PrivateChatManager(
         }
     }
 
-    /** Set [announces] to false where the screen itself shows that the person is blocked. */
-    fun blockPeer(peerID: String, meshService: MeshService, announces: Boolean = true): Boolean {
+    internal data class SilentBlockPlan(
+        val persistFingerprint: String?,
+        val blockNostrPubkeys: Set<String>
+    )
+
+    internal fun planSilentBlock(peerID: String, meshService: MeshService): SilentBlockPlan {
         val fingerprint = resolvePeerFingerprint(peerID)
-        if (fingerprint != null) {
+        val associatedNostr = nostrPubkeysOf(peerID)
+        if (fingerprint == null) {
+            return SilentBlockPlan(persistFingerprint = null, blockNostrPubkeys = associatedNostr)
+        }
+        val peerNickname = getPeerNickname(peerID, meshService)
+        val resolvedNoiseKey = runCatching { ContactDirectory.resolve(peerID).noisePublicKey }.getOrNull()
+            ?: if (ContactIdentityResolver.isNoiseKeyHex(peerID)) {
+                ContactIdentityResolver.bytesFromHex(peerID)
+            } else {
+                null
+            }
+        return runCatching {
+            val req = JsonObject().apply {
+                addProperty("fingerprint", fingerprint)
+                addProperty("nickname", peerNickname)
+                resolvedNoiseKey?.let {
+                    addProperty("noise_public_key_hex", ContactIdentityResolver.noiseKeyHex(it))
+                }
+                add(
+                    "associated_nostr_pubkeys",
+                    JsonArray().apply { associatedNostr.forEach { add(it) } }
+                )
+            }
+            val resp = JsonParser.parseString(iosParityOpJson("plan_silent_block", req.toString())).asJsonObject
+            val plannedFingerprint = resp.get("persist_fingerprint")?.asString?.takeIf { it.isNotBlank() } ?: fingerprint
+            val plannedPubkeys = resp.getAsJsonArray("block_nostr_pubkeys")
+                ?.mapNotNull { it.asString?.takeIf(String::isNotBlank) }
+                ?.toSet()
+                ?: associatedNostr
+            SilentBlockPlan(plannedFingerprint, plannedPubkeys)
+        }.getOrElse {
+            SilentBlockPlan(fingerprint, associatedNostr)
+        }
+    }
+
+    /** Set [announces] to false where the screen itself shows that the person is blocked. */
+    fun blockPeer(peerID: String, meshService: MeshService, announces: Boolean = true): Boolean =
+        blockPeerWithPlan(peerID, meshService, planSilentBlock(peerID, meshService), announces)
+
+    internal fun blockPeerWithPlan(
+        peerID: String,
+        meshService: MeshService,
+        plan: SilentBlockPlan,
+        announces: Boolean = true
+    ): Boolean {
+        val plannedFingerprint = plan.persistFingerprint
+        if (plannedFingerprint != null) {
             val peerNickname = getPeerNickname(peerID, meshService)
             val resolvedNoiseKey = runCatching { ContactDirectory.resolve(peerID).noisePublicKey }.getOrNull()
                 ?: if (ContactIdentityResolver.isNoiseKeyHex(peerID)) {
@@ -330,21 +380,6 @@ class PrivateChatManager(
                 } else {
                     null
                 }
-            val plannedFingerprint = runCatching {
-                val req = JsonObject().apply {
-                    addProperty("fingerprint", fingerprint)
-                    addProperty("nickname", peerNickname)
-                    resolvedNoiseKey?.let {
-                        addProperty("noise_public_key_hex", ContactIdentityResolver.noiseKeyHex(it))
-                    }
-                    add(
-                        "associated_nostr_pubkeys",
-                        JsonArray().apply { nostrPubkeysOf(peerID).forEach { add(it) } }
-                    )
-                }
-                val resp = JsonParser.parseString(iosParityOpJson("plan_silent_block", req.toString())).asJsonObject
-                resp.get("persist_fingerprint")?.asString?.takeIf { it.isNotBlank() }
-            }.getOrNull() ?: fingerprint
 
             dataManager.addBlockedUser(plannedFingerprint)
             messageManager.removeBlockedPublicMessages()

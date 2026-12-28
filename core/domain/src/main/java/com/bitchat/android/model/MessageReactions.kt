@@ -193,30 +193,6 @@ class ReactionAggregator {
     }
 }
 
-/** Text handling that must match Swift exactly where both apps hash or compare the result. */
-object SwiftText {
-    /** `String.trimmingCharacters(in: .whitespacesAndNewlines)`. */
-    fun trimWhitespaceAndNewlines(text: String): String = text.trim(::isWhitespaceOrNewline)
-
-    /** `String.trimmingCharacters(in: .whitespaces)`: spaces and tab, but not line breaks. */
-    fun trimWhitespaces(text: String): String = text.trim(::isWhitespace)
-
-    /** Swift's `CharacterSet.whitespaces`: Unicode space separators and tab. */
-    fun isWhitespace(char: Char): Boolean =
-        char == '\t' || Character.getType(char).toByte() == Character.SPACE_SEPARATOR
-
-    /** Swift's `CharacterSet.whitespacesAndNewlines`: Unicode spaces, tab and line breaks. */
-    fun isWhitespaceOrNewline(char: Char): Boolean = when (char) {
-        '\t', '\n', '\u000B', '\u000C', '\r', '\u0085' -> true
-        else -> when (Character.getType(char).toByte()) {
-            Character.SPACE_SEPARATOR,
-            Character.LINE_SEPARATOR,
-            Character.PARAGRAPH_SEPARATOR -> true
-            else -> false
-        }
-    }
-}
-
 /** Which messages this user sent, for telling their reactions from everyone else's. */
 object OwnMessages {
     /**

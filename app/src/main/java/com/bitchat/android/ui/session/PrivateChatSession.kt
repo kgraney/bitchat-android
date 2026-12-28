@@ -208,11 +208,16 @@ class PrivateChatSession @Inject constructor(
      * Returns false if there is nothing to block them by.
      */
     fun blockPerson(peerID: String): Boolean {
-        // Looked up first: blocking closes the chat that may tell who this is.
-        val pubkeys = privateChatManager.nostrPubkeysOf(peerID)
-        val blocksMeshPeer = privateChatManager.blockPeer(peerID, meshAccess.unified, announces = false)
-        if (!blocksMeshPeer && pubkeys.isEmpty()) return false
-        pubkeys.forEach(geohashSession::blockPubkey)
+        // Planned first via bitchat-core: blocking closes the chat that may tell who this is.
+        val plan = privateChatManager.planSilentBlock(peerID, meshAccess.unified)
+        val blocksMeshPeer = privateChatManager.blockPeerWithPlan(
+            peerID = peerID,
+            meshService = meshAccess.unified,
+            plan = plan,
+            announces = false
+        )
+        if (!blocksMeshPeer && plan.blockNostrPubkeys.isEmpty()) return false
+        plan.blockNostrPubkeys.forEach(geohashSession::blockPubkey)
         closeIfShowing(peerID)
         return true
     }

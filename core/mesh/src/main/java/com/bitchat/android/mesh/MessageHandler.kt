@@ -799,8 +799,9 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val isFeedback = com.bitchat.android.features.video.VideoBurstPacket.isFeedback(packet.payload)
         if (isBroadcast == isFeedback) return false
         if (packet.timestamp > Long.MAX_VALUE.toULong()) return false
-        val ageMs = System.currentTimeMillis() - packet.timestamp.toLong()
-        if (ageMs !in -30_000L..30_000L) return false
+        if (!liveVoicePublicFrameFresh(packet.timestamp, System.currentTimeMillis().coerceAtLeast(0L).toULong())) {
+            return false
+        }
         val peerInfo = delegate?.getPeerInfo(peerID)
         if (peerInfo == null || !peerInfo.isVerifiedNickname) return false
         if (isFeedback && recipient?.toHexString() != myPeerID) {

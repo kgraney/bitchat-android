@@ -5,17 +5,17 @@ import com.bitchat.android.model.DeliveryStatus
 import com.bitchat.android.model.MessageReactionCodec
 import com.bitchat.android.model.canBecome
 import com.bitchat.android.services.ContactDirectory
+import com.bitchat.core.BoundedIdSet
 import com.bitchat.core.RichTextTokenKindFfi
 import com.bitchat.core.richTextTokenize
 import java.util.*
-import java.util.Collections
 
 /**
  * Handles all message-related operations including deduplication and organization
  */
 class MessageManager(private val state: ChatState) {
-    // Message deduplication for duplicate deliveries from multiple local transports.
-    private val processedUIMessages = Collections.synchronizedSet(mutableSetOf<String>())
+    // Bounded FIFO deduplication set for duplicate deliveries from multiple local transports.
+    private val processedUIMessages = BoundedIdSet(1000u)
     
     // MARK: - Public Message Management
     
@@ -231,12 +231,10 @@ class MessageManager(private val state: ChatState) {
     }
     
     /**
-     * Clean up old entries from deduplication caches
+     * Retained for compatibility; [processedUIMessages] is bounded in `bitchat-core` (`BoundedIdSet`).
      */
     fun cleanupDeduplicationCaches() {
-        if (processedUIMessages.size > 1000) {
-            processedUIMessages.clear()
-        }
+        // BoundedIdSet automatically evicts oldest entries at capacity.
     }
     
     // MARK: - Delivery Status Updates

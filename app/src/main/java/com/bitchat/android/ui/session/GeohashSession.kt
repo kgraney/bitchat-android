@@ -28,6 +28,7 @@ import com.bitchat.android.nostr.NostrSubscriptionManager
 import com.bitchat.android.nostr.PoWPreferenceManager
 import com.bitchat.android.nostr.placefeed.PlaceFeedManager
 import com.bitchat.android.nostr.placefeed.PlaceFeedPreferences
+import com.bitchat.core.contactNostrAliasForPubkey
 import com.bitchat.android.ui.placefeed.PlaceFeedDraftStore
 import com.bitchat.android.ui.ChannelManager
 import com.bitchat.android.ui.ChatState
@@ -352,7 +353,7 @@ class GeohashSession @Inject constructor(
         val convKey = if (!gh.isNullOrEmpty()) {
             com.bitchat.android.nostr.NostrProtocol.geoDmConversationKey(pubkeyHex, gh)
         } else {
-            "nostr_${pubkeyHex.take(16)}"
+            contactNostrAliasForPubkey(pubkeyHex) ?: "nostr_${pubkeyHex.take(16).lowercase()}"
         }
         repo.putNostrKeyMapping(convKey, pubkeyHex)
         GeohashAliasRegistry.put(convKey, pubkeyHex)
@@ -392,7 +393,9 @@ class GeohashSession @Inject constructor(
         runCatching {
             com.bitchat.android.services.MessageRouter.tryGetInstance()?.let { router ->
                 router.cancelOutboxFor(pubkey)
-                router.cancelOutboxFor("nostr_${pubkey.take(16)}")
+                router.cancelOutboxFor(
+                    contactNostrAliasForPubkey(pubkey) ?: "nostr_${pubkey.take(16)}"
+                )
                 GeohashAliasRegistry.snapshot().forEach { (alias, mappedPubkey) ->
                     if (mappedPubkey.equals(pubkey, ignoreCase = true)) {
                         router.cancelOutboxFor(alias)

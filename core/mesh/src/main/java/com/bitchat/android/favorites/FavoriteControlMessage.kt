@@ -1,5 +1,6 @@
 package com.bitchat.android.favorites
 
+import com.bitchat.android.groups.fixedHex
 import com.bitchat.core.FriendInviteRecord
 import com.bitchat.core.nostrEncodeFavoriteControl
 import com.bitchat.core.nostrEncodeSignedFavoriteControl
@@ -92,7 +93,7 @@ data class FavoriteControlMessage(
             ed25519BindingSignature: ByteArray? = null,
             routeRefresh: Boolean = false
         ): String? = try {
-            val privBytes = hexToBytes32(nostrPrivateKeyHex) ?: return null
+            val privBytes = fixedHex(nostrPrivateKeyHex.trim()) ?: return null
             val bindingSig = nostrFriendInviteSignBinding(privBytes, noisePublicKey, signingPublicKey)
             privBytes.fill(0)
             nostrEncodeSignedFavoriteControl(
@@ -105,19 +106,6 @@ data class FavoriteControlMessage(
             )
         } catch (_: Exception) {
             null
-        }
-
-        private fun hexToBytes32(hex: String): ByteArray? {
-            val clean = hex.trim().lowercase()
-            if (clean.length != 64) return null
-            val out = ByteArray(32)
-            for (i in 0 until 32) {
-                val hi = Character.digit(clean[i * 2], 16)
-                val lo = Character.digit(clean[i * 2 + 1], 16)
-                if (hi < 0 || lo < 0) return null
-                out[i] = ((hi shl 4) or lo).toByte()
-            }
-            return out
         }
 
         private fun nullableContentEquals(a: ByteArray?, b: ByteArray?): Boolean = when {

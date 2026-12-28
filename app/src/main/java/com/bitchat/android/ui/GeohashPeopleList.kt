@@ -24,6 +24,7 @@ import com.bitchat.android.R
 import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.ui.theme.PaperType
 import com.bitchat.core.NicknameSuffixModeFfi
+import com.bitchat.core.contactNostrAliasForPubkey
 import com.bitchat.core.nicknameDisambiguatedDisplayName
 import com.bitchat.core.nicknameDuplicateBaseNames
 import com.bitchat.core.nicknameIdentitySuffix4
@@ -120,7 +121,7 @@ internal fun rememberGeohashPeople(
     }
     val visiblePeople = remember(peopleIncludingSelf, excludedIdentityAliases, currentGeohash) {
         peopleIncludingSelf.filterNot { person ->
-            val legacyAlias = "nostr_${person.id.take(16)}".lowercase()
+            val legacyAlias = (contactNostrAliasForPubkey(person.id) ?: "nostr_${person.id.take(16)}").lowercase()
             val geoAlias = currentGeohash?.let {
                 com.bitchat.android.nostr.NostrProtocol.geoDmConversationKey(person.id, it).lowercase()
             }
@@ -272,7 +273,10 @@ private fun GeohashPersonRow(
     val color = if (isMe) palette.accentOrange
     else colorForPeer(viewModel.peerIdentityForNostrPubkey(person.id), palette)
     val draft = if (isMe) "" else {
-        rememberConversationDraft(viewModel, "nostr_${person.id.take(16)}")
+        rememberConversationDraft(
+            viewModel,
+            contactNostrAliasForPubkey(person.id) ?: "nostr_${person.id.take(16)}"
+        )
     }
     NetworkRow(
         avatar = {

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
 import com.bitchat.android.geohash.GeohashChannel
-import com.bitchat.android.geohash.GeohashChannelLevel
 import com.bitchat.android.geohash.LocationChannelManager
 
 internal fun normalizeMessageUrl(rawUrl: String): String =
@@ -24,16 +23,8 @@ internal fun openMessageUrl(context: Context, rawUrl: String): Boolean =
         context.startActivity(intent)
     }.isSuccess
 
-internal fun channelForGeohash(geohash: String): GeohashChannel {
-    val level = when (geohash.length) {
-        in 0..2 -> GeohashChannelLevel.REGION
-        in 3..4 -> GeohashChannelLevel.PROVINCE
-        5 -> GeohashChannelLevel.CITY
-        6 -> GeohashChannelLevel.NEIGHBORHOOD
-        else -> GeohashChannelLevel.BLOCK
-    }
-    return GeohashChannel(level, geohash.lowercase())
-}
+internal fun channelForGeohash(geohash: String): GeohashChannel =
+    GeohashChannel(geohashLevelForLength(geohash.length), geohash.lowercase())
 
 internal fun navigateToGeohash(context: Context, geohash: String): Boolean =
     runCatching {

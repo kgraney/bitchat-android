@@ -128,11 +128,6 @@ class MeshDelegateHandler(
                 // Still run mention detection/notifications
                 if (!isReaction) checkAndTriggerMeshMentionNotification(message)
             }
-            
-            // Periodic cleanup
-            if (messageManager.isMessageProcessed("cleanup_check_${System.currentTimeMillis()/30000}")) {
-                messageManager.cleanupDeduplicationCaches()
-            }
         }
     }
     

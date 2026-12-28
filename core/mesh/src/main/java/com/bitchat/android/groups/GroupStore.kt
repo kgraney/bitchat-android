@@ -370,7 +370,7 @@ private fun GroupRecord.toCore(): GroupRegistryRecordFfi = GroupRegistryRecordFf
         )
     },
     verifiedRoutes = verifiedRoutes.mapNotNull { (fp, route) ->
-        hexToKeyBytes(route.signingKeyHex)?.let { signingBytes ->
+        fixedHex(route.signingKeyHex.trim())?.let { signingBytes ->
             VerifiedMemberNostrBindingEntry(
                 fingerprint = fp,
                 signingKey = signingBytes,
@@ -411,16 +411,3 @@ private fun GroupRegistrySnapshotFfi.toAndroid(): GroupSnapshot = GroupSnapshot(
         GroupIds.peerID(dep.groupId) to dep.throughEpoch.toLong()
     }
 )
-
-private fun hexToKeyBytes(hex: String): ByteArray? {
-    val clean = hex.trim()
-    if (clean.length != 64) return null
-    val out = ByteArray(32)
-    for (i in 0 until 32) {
-        val hi = Character.digit(clean[2 * i], 16)
-        val lo = Character.digit(clean[2 * i + 1], 16)
-        if (hi < 0 || lo < 0) return null
-        out[i] = ((hi shl 4) or lo).toByte()
-    }
-    return out
-}

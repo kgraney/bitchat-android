@@ -6,6 +6,7 @@ import com.bitchat.android.favorites.FavoritesPersistenceService
 import com.bitchat.android.identity.SecureIdentityStateManager
 import com.bitchat.core.nostrDeriveBridgeIdentity
 import com.bitchat.core.nostrDeriveGeohashIdentity
+import com.bitchat.core.nostrEncodeNpub
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -32,7 +33,7 @@ data class NostrIdentity(
          */
         fun generate(): NostrIdentity {
             val (privateKeyHex, publicKeyHex) = NostrCrypto.generateKeyPair()
-            val npub = Bech32.encode("npub", publicKeyHex.hexToByteArray())
+            val npub = nostrEncodeNpub(publicKeyHex.hexToByteArray())
             
             Log.d(TAG, "Generated new Nostr identity")
             
@@ -53,7 +54,7 @@ data class NostrIdentity(
             }
             
             val publicKeyHex = NostrCrypto.derivePublicKey(privateKeyHex)
-            val npub = Bech32.encode("npub", publicKeyHex.hexToByteArray())
+            val npub = nostrEncodeNpub(publicKeyHex.hexToByteArray())
             
             return NostrIdentity(
                 privateKeyHex = privateKeyHex,
@@ -188,7 +189,7 @@ object NostrIdentityBridge {
             val stateManager = SecureIdentityStateManager(context)
             val seed = getOrCreateDeviceSeed(stateManager)
             val kp = nostrDeriveBridgeIdentity(seed, cell)
-            val npub = Bech32.encode("npub", kp.publicKeyHex.hexToByteArray())
+            val npub = nostrEncodeNpub(kp.publicKeyHex.hexToByteArray())
             val identity = NostrIdentity(
                 privateKeyHex = kp.privateKeyHex,
                 publicKeyHex = kp.publicKeyHex,
@@ -223,7 +224,7 @@ object NostrIdentityBridge {
             val stateManager = SecureIdentityStateManager(context)
             val seed = getOrCreateDeviceSeed(stateManager)
             val kp = nostrDeriveGeohashIdentity(seed, forGeohash)
-            val npub = Bech32.encode("npub", kp.publicKeyHex.hexToByteArray())
+            val npub = nostrEncodeNpub(kp.publicKeyHex.hexToByteArray())
             val identity = NostrIdentity(
                 privateKeyHex = kp.privateKeyHex,
                 publicKeyHex = kp.publicKeyHex,

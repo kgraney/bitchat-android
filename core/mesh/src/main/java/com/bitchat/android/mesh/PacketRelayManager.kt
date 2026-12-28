@@ -5,6 +5,7 @@ import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.protocol.MessageType
 import com.bitchat.android.protocol.SpecialRecipients
+import com.bitchat.android.util.hexPeerIdToByteArray
 import com.bitchat.android.util.toHexString
 import com.bitchat.core.BitchatPacket as CoreBitchatPacket
 import com.bitchat.core.RelayDecision
@@ -23,7 +24,7 @@ class PacketRelayManager(private val myPeerID: String) {
         private const val TAG = "PacketRelayManager"
     }
 
-    private val relayEngine = RelayEngine(hexStringToPeerBytes(myPeerID))
+    private val relayEngine = RelayEngine(hexPeerIdToByteArray(myPeerID))
 
     private fun isRelayEnabled(): Boolean = try {
         com.bitchat.android.diagnostics.DebugSettingsManager.getInstance().packetRelayEnabled.value
@@ -180,7 +181,7 @@ class PacketRelayManager(private val myPeerID: String) {
                 Log.w(TAG, "Packet with duplicate hops dropped")
                 return
             }
-            val myIdBytes = hexStringToPeerBytes(myPeerID)
+            val myIdBytes = hexPeerIdToByteArray(myPeerID)
             val index = route.indexOfFirst { it.contentEquals(myIdBytes) }
             if (index >= 0) {
                 val nextHopIdHex: String? = run {
@@ -303,16 +304,4 @@ interface PacketRelayManagerDelegate {
     // Packet operations
     fun broadcastPacket(routed: RoutedPacket)
     fun sendToPeer(peerID: String, routed: RoutedPacket): Boolean
-}
-
-private fun hexStringToPeerBytes(hex: String): ByteArray {
-    val result = ByteArray(8)
-    var idx = 0
-    var out = 0
-    while (idx + 1 < hex.length && out < 8) {
-        val b = hex.substring(idx, idx + 2).toIntOrNull(16)?.toByte() ?: 0
-        result[out++] = b
-        idx += 2
-    }
-    return result
 }

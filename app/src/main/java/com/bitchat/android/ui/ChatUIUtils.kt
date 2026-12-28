@@ -514,29 +514,3 @@ private fun appendIOSFormattedContent(
         builder.pop()
     }
 }
-private const val URL_TRAILING_PUNCTUATION = ".,;:!?'\""
-
-internal fun splitTrailingUrlPunctuation(url: String): Pair<String, String> {
-    var end = url.length
-    while (end > 0) {
-        val last = url[end - 1]
-        val shouldTrim = when (last) {
-            in URL_TRAILING_PUNCTUATION -> true
-            ')' -> countChar(url, ')', end) > countChar(url, '(', end)
-            ']' -> countChar(url, ']', end) > countChar(url, '[', end)
-            '}' -> countChar(url, '}', end) > countChar(url, '{', end)
-            else -> false
-        }
-        if (!shouldTrim) break
-        end--
-    }
-    return url.substring(0, end) to url.substring(end)
-}
-
-private fun countChar(text: String, target: Char, endExclusive: Int): Int {
-    var count = 0
-    for (i in 0 until endExclusive) {
-        if (text[i] == target) count++
-    }
-    return count
-}
