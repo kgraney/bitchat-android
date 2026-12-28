@@ -305,6 +305,7 @@ object FileUtils {
             return when (mediaMimeCategory(allowed)) {
                 MediaCategory.IMAGE -> com.bitchat.android.model.BitchatMessageType.Image
                 MediaCategory.AUDIO -> com.bitchat.android.model.BitchatMessageType.Audio
+                MediaCategory.VIDEO -> com.bitchat.android.model.BitchatMessageType.Video
                 MediaCategory.FILE -> com.bitchat.android.model.BitchatMessageType.File
             }
         }

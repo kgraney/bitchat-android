@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Log
 import com.bitchat.android.identity.SecureIdentityStateManager
+import com.bitchat.core.BoundedIdSet
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.CoroutineScope
@@ -60,9 +61,9 @@ class SeenMessageStore internal constructor(
     private var destructiveGeneration: Long = 0L
     private var persistedGeneration: Long = 0L
 
-    private val delivered = LinkedHashSet<String>()
-    private val locallyRead = LinkedHashSet<String>()
-    private val readReceiptsSent = LinkedHashSet<String>()
+    private val delivered = BoundedIdSet(MAX_IDS.toUInt())
+    private val locallyRead = BoundedIdSet(MAX_IDS.toUInt())
+    private val readReceiptsSent = BoundedIdSet(MAX_IDS.toUInt())
 
     init { load() }
 
@@ -71,37 +72,30 @@ class SeenMessageStore internal constructor(
     @Synchronized fun hasReadReceiptBeenSent(id: String) = readReceiptsSent.contains(id)
 
     @Synchronized fun markDelivered(id: String) {
-        if (delivered.contains(id)) return
-        delivered.add(id)
-        trim(delivered)
+        if (!delivered.add(id)) return
         mutationGeneration++
         schedulePersistLocked()
     }
 
     @Synchronized fun markReadLocally(id: String) {
-        val added = if (locallyRead.contains(id)) false else {
-            locallyRead.add(id)
-            trim(locallyRead)
-            mutationGeneration++
-            true
-        }
-        if (added) schedulePersistLocked()
+        if (!locallyRead.add(id)) return
+        mutationGeneration++
+        schedulePersistLocked()
     }
 
     @Synchronized fun markReadReceiptSent(id: String) {
-        if (readReceiptsSent.contains(id)) return
-        readReceiptsSent.add(id)
-        trim(readReceiptsSent)
+        if (!readReceiptsSent.add(id)) return
         mutationGeneration++
         schedulePersistLocked()
     }
 
     fun remove(ids: Set<String>) {
         if (ids.isEmpty()) return
+        val idList = ids.toList()
         val changed = synchronized(this) {
-            val modified = delivered.removeAll(ids) or
-                locallyRead.removeAll(ids) or
-                readReceiptsSent.removeAll(ids)
+            val modified = delivered.removeAll(idList) or
+                locallyRead.removeAll(idList) or
+                readReceiptsSent.removeAll(idList)
             if (modified) {
                 mutationGeneration++
                 destructiveGeneration++
@@ -157,14 +151,6 @@ class SeenMessageStore internal constructor(
         }
     }
 
-    private fun trim(set: LinkedHashSet<String>) {
-        if (set.size <= MAX_IDS) return
-        val it = set.iterator()
-        while (set.size > MAX_IDS && it.hasNext()) {
-            it.next(); it.remove()
-        }
-    }
-
     @Synchronized private fun load() {
         try {
             val json = secure.getSecureValue(STORAGE_KEY) ?: return
@@ -179,8 +165,8 @@ class SeenMessageStore internal constructor(
                 .forEach { readReceiptsSent.add(it) }
             Log.d(
                 TAG,
-                "Loaded delivered=${delivered.size}, locallyRead=${locallyRead.size}, " +
-                    "readReceiptsSent=${readReceiptsSent.size}"
+                "Loaded delivered=${delivered.size()}, locallyRead=${locallyRead.size()}, " +
+                    "readReceiptsSent=${readReceiptsSent.size()}"
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load SeenMessageStore: ${e.message}")
@@ -222,9 +208,9 @@ class SeenMessageStore internal constructor(
     }
 
     private fun snapshotLocked(): StorePayload = StorePayload(
-        delivered = delivered.toList(),
-        locallyRead = locallyRead.toList(),
-        readReceiptsSent = readReceiptsSent.toList()
+        delivered = delivered.values(),
+        locallyRead = locallyRead.values(),
+        readReceiptsSent = readReceiptsSent.values()
     )
 
     private data class StorePayload(

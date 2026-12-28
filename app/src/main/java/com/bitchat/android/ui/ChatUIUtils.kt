@@ -28,6 +28,7 @@ import com.bitchat.core.nicknameDisambiguatedDisplayName
 import com.bitchat.core.nicknameDuplicateBaseNames
 import com.bitchat.core.nicknameIdentitySuffix4
 import com.bitchat.core.nicknameResolvePeerId
+import com.bitchat.core.nicknameSplitSuffix
 import com.bitchat.core.protocolIsUnannouncedNickname
 import com.bitchat.core.richTextTokenize
 import java.text.SimpleDateFormat
@@ -145,21 +146,10 @@ fun formatTextMessageBody(
 }
 
 /**
- * Split a name into base and a '#abcd' suffix if present (matches iOS splitSuffix exactly)
+ * Split a name into base and a '#abcd' suffix if present, delegated to `bitchat-core`.
  */
-fun splitSuffix(name: String): Pair<String, String> {
-    if (name.length < 5) return Pair(name, "")
-    
-    val suffix = name.takeLast(5)
-    if (suffix.startsWith("#") && suffix.drop(1).all { 
-        it.isDigit() || it.lowercaseChar() in 'a'..'f' 
-    }) {
-        val base = name.dropLast(5)
-        return Pair(base, suffix)
-    }
-    
-    return Pair(name, "")
-}
+fun splitSuffix(name: String): Pair<String, String> =
+    nicknameSplitSuffix(name).let { it.base to it.suffix }
 
 /**
  * Resolve a typed nickname to a mesh peer ID.

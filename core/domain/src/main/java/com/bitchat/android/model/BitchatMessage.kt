@@ -2,8 +2,10 @@ package com.bitchat.android.model
 
 import android.os.Parcelable
 import com.bitchat.core.ChatMessagePayload as CoreChatMessagePayload
+import com.bitchat.core.DeliveryStatusKindFfi
 import com.bitchat.core.WireException
 import com.bitchat.core.decodeChatMessage
+import com.bitchat.core.deliveryStatusCanBecome
 import com.bitchat.core.encodeChatMessage
 import kotlinx.parcelize.Parcelize
 import java.util.*
@@ -61,26 +63,22 @@ sealed class DeliveryStatus : Parcelable {
 }
 
 /**
- * The one rule for updating a message's status. Updates arrive out of order from several
- * transports, so a status only moves forward: a failure may end any unconfirmed send, a failed
- * message may recover, and nothing undoes a delivery or read confirmation.
+ * The one rule for updating a message's status, delegated to `bitchat-core`. Updates arrive out
+ * of order from several transports, so a status only moves forward: a failure may end any
+ * unconfirmed send, a failed message may recover, and nothing undoes a delivery or read
+ * confirmation.
  */
-fun DeliveryStatus?.canBecome(next: DeliveryStatus): Boolean = when {
-    next is DeliveryStatus.Failed ->
-        this !is DeliveryStatus.Delivered && this !is DeliveryStatus.Read
-    this is DeliveryStatus.Failed -> true
-    else -> next.rank >= rank
-}
+fun DeliveryStatus?.canBecome(next: DeliveryStatus): Boolean =
+    deliveryStatusCanBecome(this?.toCoreKind(), next.toCoreKind())
 
-private val DeliveryStatus?.rank: Int
-    get() = when (this) {
-        null, is DeliveryStatus.Failed -> 0
-        is DeliveryStatus.Sending -> 1
-        is DeliveryStatus.PartiallyDelivered -> 2 // Transfer progress, still on its way out
-        is DeliveryStatus.Sent -> 3
-        is DeliveryStatus.Delivered -> 4
-        is DeliveryStatus.Read -> 5
-    }
+private fun DeliveryStatus.toCoreKind(): DeliveryStatusKindFfi = when (this) {
+    is DeliveryStatus.Sending -> DeliveryStatusKindFfi.SENDING
+    is DeliveryStatus.PartiallyDelivered -> DeliveryStatusKindFfi.PARTIALLY_DELIVERED
+    is DeliveryStatus.Sent -> DeliveryStatusKindFfi.SENT
+    is DeliveryStatus.Delivered -> DeliveryStatusKindFfi.DELIVERED
+    is DeliveryStatus.Read -> DeliveryStatusKindFfi.READ
+    is DeliveryStatus.Failed -> DeliveryStatusKindFfi.FAILED
+}
 
 /**
  * BitchatMessage - 100% compatible with iOS version

@@ -2,12 +2,16 @@ package com.bitchat.android.groups
 
 import com.bitchat.android.features.voice.LiveVoiceTarget
 import com.bitchat.android.mesh.GroupVoiceRoute
+import com.bitchat.core.groupVoiceAllowsDownloadWithoutFavorite
+import com.bitchat.core.groupVoiceListenerCounts
+import com.bitchat.core.groupVoiceRoute
 
 /**
  * Who may speak live into a group, and who hears it.
  *
  * Live voice is not sealed with the group key. Each frame goes to every member in range over their
  * own Noise session, naming the group, so both ends check membership against their own copy of it.
+ * Routing, download admission, and internet-listener accounting delegate to `bitchat-core`.
  */
 object GroupVoice {
     /** Where a frame from [senderFingerprint] belongs, or null if they may not speak there. */
@@ -17,13 +21,17 @@ object GroupVoice {
         senderFingerprint: String,
         isBlocked: (fingerprint: String) -> Boolean
     ): GroupVoiceRoute? {
-        val group = groups.firstOrNull { it.groupID.contentEquals(groupID) } ?: return null
-        val sender = group.member(senderFingerprint) ?: return null
-        if (isBlocked(sender.fingerprint)) return null
+        val blocked = if (isBlocked(senderFingerprint)) listOf(senderFingerprint) else emptyList()
+        val plan = groupVoiceRoute(
+            groups = groups.map { it.toCore() },
+            groupId = groupID,
+            senderFingerprint = senderFingerprint,
+            blockedFingerprints = blocked
+        ) ?: return null
         return GroupVoiceRoute(
-            conversationID = group.peerID,
-            groupName = group.name,
-            senderNickname = sender.nickname.ifBlank { sender.fingerprint.take(16) }
+            conversationID = plan.conversationId,
+            groupName = plan.groupName,
+            senderNickname = plan.senderNickname
         )
     }
 
@@ -31,7 +39,7 @@ object GroupVoice {
     fun allowsDownloadWithoutFavorite(
         isUnsolicitedGroup: Boolean,
         isWalkieTunedToGroup: Boolean
-    ): Boolean = !isUnsolicitedGroup && isWalkieTunedToGroup
+    ): Boolean = groupVoiceAllowsDownloadWithoutFavorite(isUnsolicitedGroup, isWalkieTunedToGroup)
 
     /** Mesh peer IDs of the other members in range with a session, by fingerprint. */
     fun listeners(
@@ -51,9 +59,16 @@ object GroupVoice {
         nostrPubkeyHex: (GroupMember) -> String?
     ): Int {
         if (!isNostrConnected) return 0
-        return group.members.count { member ->
-            member.fingerprint != ownFingerprint && nostrPubkeyHex(member) != null
-        }
+        val reachableNostr = group.members
+            .filter { nostrPubkeyHex(it) != null }
+            .map { it.fingerprint }
+        return groupVoiceListenerCounts(
+            group = group.toCore(),
+            ownFingerprint = ownFingerprint,
+            isNostrConnected = true,
+            reachableNostrFingerprints = reachableNostr,
+            connectedMeshFingerprints = emptyList()
+        ).internetCount.toInt()
     }
 
     /** Other members reachable only over Nostr (not on the mesh) right now. */
@@ -65,11 +80,19 @@ object GroupVoice {
         connectedPeerID: (fingerprint: String) -> String?
     ): Int {
         if (!isNostrConnected) return 0
-        return group.members.count { member ->
-            member.fingerprint != ownFingerprint &&
-                nostrPubkeyHex(member) != null &&
-                connectedPeerID(member.fingerprint) == null
-        }
+        val reachableNostr = group.members
+            .filter { nostrPubkeyHex(it) != null }
+            .map { it.fingerprint }
+        val connectedMesh = group.members
+            .filter { connectedPeerID(it.fingerprint) != null }
+            .map { it.fingerprint }
+        return groupVoiceListenerCounts(
+            group = group.toCore(),
+            ownFingerprint = ownFingerprint,
+            isNostrConnected = true,
+            reachableNostrFingerprints = reachableNostr,
+            connectedMeshFingerprints = connectedMesh
+        ).internetOnlyCount.toInt()
     }
 }
 

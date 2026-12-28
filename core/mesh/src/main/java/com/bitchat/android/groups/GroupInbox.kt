@@ -26,11 +26,6 @@ class GroupInbox(
     private val onRouteLearned: () -> Unit
 ) {
     private val buffer = CoreGroupInboxBuffer()
-    /**
-     * Tracks queued payloads that arrived via Nostr so [onStateAccepted] replays them with
-     * `viaNostr = true` (`bitchat-core`'s `GroupInboxBuffer` does not yet carry `via_nostr`).
-     */
-    private val queuedViaNostrByGroup = mutableMapOf<String, LinkedHashSet<SealedPayload>>()
     private var retryTimer: GroupEnvironment.Cancellable? = null
     private var retryTimerAtMs = Long.MAX_VALUE
 
@@ -43,15 +38,12 @@ class GroupInbox(
             // can mean that an invite is on its way.
             val departedEpoch = store.departedEpoch(conversationID) ?: 0
             if (viaNostr && envelope.epoch > departedEpoch) {
-                if (buffer.enqueueAwaitingInvite(
-                        conversationId = conversationID,
-                        epoch = envelope.epoch.toUInt(),
-                        payload = payload,
-                        nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
-                    )
-                ) {
-                    recordQueuedViaNostr(conversationID, payload)
-                }
+                buffer.enqueueAwaitingInvite(
+                    conversationId = conversationID,
+                    epoch = envelope.epoch.toUInt(),
+                    payload = payload,
+                    nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
+                )
             }
             return
         }
@@ -78,13 +70,8 @@ class GroupInbox(
             newEpoch = epoch.toUInt(),
             nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
         )
-        val nostrPayloads = queuedViaNostrByGroup[conversationID]
-        plan.readyPayloads.forEach { queuedPayload ->
-            val wasViaNostr = nostrPayloads?.remove(SealedPayload(queuedPayload)) == true
-            onMessage(queuedPayload, viaNostr = wasViaNostr)
-        }
-        if (nostrPayloads != null && nostrPayloads.isEmpty()) {
-            queuedViaNostrByGroup.remove(conversationID)
+        plan.readyEntries.forEach { entry ->
+            onMessage(entry.payload, viaNostr = entry.viaNostr)
         }
         // Messages for an even newer epoch still need asking about.
         startRetryTimer(plan.nextRetryAtMs?.toLong())
@@ -103,12 +90,10 @@ class GroupInbox(
 
     fun removeGroup(conversationID: String) {
         buffer.removeGroup(conversationID)
-        queuedViaNostrByGroup.remove(conversationID)
     }
 
     fun clear() {
         buffer.clear()
-        queuedViaNostrByGroup.clear()
         retryTimer?.cancel()
         retryTimer = null
         retryTimerAtMs = Long.MAX_VALUE
@@ -243,31 +228,15 @@ class GroupInbox(
         record: GroupRecord,
         viaNostr: Boolean
     ) {
-        val nextRetryAt = buffer.enqueueAwaitingKey(
+        val nextRetryAt = buffer.enqueueAwaitingKeyWithSource(
             conversationId = conversationID,
             epoch = epoch.toUInt(),
             payload = payload,
+            viaNostr = viaNostr,
             nowMs = environment.nowMs.coerceAtLeast(0L).toULong()
         )
-        if (viaNostr) {
-            recordQueuedViaNostr(conversationID, payload)
-        }
         askAdmins(record, epoch)
         startRetryTimer(nextRetryAt?.toLong())
-    }
-
-    private fun recordQueuedViaNostr(conversationID: String, payload: ByteArray) {
-        val set = queuedViaNostrByGroup.getOrPut(conversationID) { LinkedHashSet() }
-        set.add(SealedPayload(payload))
-        while (set.size > MAX_QUEUED_VIA_NOSTR_PER_GROUP) {
-            val iterator = set.iterator()
-            if (iterator.hasNext()) {
-                iterator.next()
-                iterator.remove()
-            } else {
-                break
-            }
-        }
     }
 
     private fun askAdmins(record: GroupRecord, observedEpoch: Long) {
@@ -345,6 +314,5 @@ class GroupInbox(
         private const val NOTIFICATION_WINDOW_MS = 24 * 60 * 60 * 1000L
         internal const val WALKIE_LIVE_MAX_AGE_MS = 45_000L
         internal const val WALKIE_MAX_AUTOPLAY_DURATION_MS = 65_000L
-        private const val MAX_QUEUED_VIA_NOSTR_PER_GROUP = 64
     }
 }

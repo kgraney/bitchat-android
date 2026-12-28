@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.bitchat.android.geohash.Geohash
 import com.bitchat.android.services.DataManager
+import com.bitchat.core.GeohashActivityStatusFfi
+import com.bitchat.core.geohashActivityStatus
 import com.bitchat.core.privacyGenerateOpaqueSubscriptionId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -255,15 +257,18 @@ class GeohashActivityMonitor(private val context: Context) {
 }
 
 /**
- * The status chip's rule. Connected and either hearing traffic or past the grace period is a
- * live (possibly quiet) world; no relay connected after the grace period is offline.
+ * The status chip's rule, delegated to `bitchat-core`. Connected and either hearing traffic or
+ * past the grace period is a live (possibly quiet) world; no relay connected after the grace
+ * period is offline.
  */
 internal fun activityStatus(
     connected: Boolean,
     receivedTraffic: Boolean,
     graceElapsed: Boolean
-): GeohashActivityMonitor.Status = when {
-    connected && (receivedTraffic || graceElapsed) -> GeohashActivityMonitor.Status.LIVE
-    !connected && graceElapsed -> GeohashActivityMonitor.Status.OFFLINE
-    else -> GeohashActivityMonitor.Status.CONNECTING
+): GeohashActivityMonitor.Status = when (
+    geohashActivityStatus(connected, receivedTraffic, graceElapsed)
+) {
+    GeohashActivityStatusFfi.LIVE -> GeohashActivityMonitor.Status.LIVE
+    GeohashActivityStatusFfi.OFFLINE -> GeohashActivityMonitor.Status.OFFLINE
+    GeohashActivityStatusFfi.CONNECTING -> GeohashActivityMonitor.Status.CONNECTING
 }

@@ -122,8 +122,6 @@ class PeerManager(
 
     // RSSI readings can arrive before an announce populates the peer record; keep a fallback map.
     private val peerRSSI = ConcurrentHashMap<String, Int>()
-    private val announcedPeers = ConcurrentHashMap.newKeySet<String>()
-    private val announcedToPeers = ConcurrentHashMap.newKeySet<String>()
 
     // Centralized fingerprint management
     private val fingerprintManager = PeerFingerprintManager.getInstance()
@@ -273,7 +271,6 @@ class PeerManager(
         cleanupWakeup.trySend(Unit)
 
         if (result.isNewVerifiedPeer) {
-            announcedPeers.add(peerID)
             Log.d(TAG, "🆕 New verified peer: $nickname ($peerID)")
         } else if (isVerified) {
             Log.d(TAG, "🔄 Updated verified peer: $nickname ($peerID)")
@@ -378,15 +375,12 @@ class PeerManager(
         val result = registry.addOrUpdateLegacyPeer(peerID, nickname, nowMsU64(), monoNowMsU64())
         result.evictedStalePeerIds.forEach { stalePeerID ->
             peerRSSI.remove(stalePeerID)
-            announcedPeers.remove(stalePeerID)
-            announcedToPeers.remove(stalePeerID)
             fingerprintManager.removePeer(stalePeerID)
             try { delegate?.onPeerRemoved(stalePeerID) } catch (_: Exception) {}
         }
         cleanupWakeup.trySend(Unit)
 
         if (result.isFirstAnnounce) {
-            announcedPeers.add(peerID)
             notifyPeerListUpdate()
             return true
         }
@@ -402,8 +396,6 @@ class PeerManager(
             registry.removePeer(peerID, nowMsU64(), monoNowMsU64())
         }
         peerRSSI.remove(peerID)
-        announcedPeers.remove(peerID)
-        announcedToPeers.remove(peerID)
 
         // Also remove fingerprint mappings
         fingerprintManager.removePeer(peerID)
@@ -437,7 +429,6 @@ class PeerManager(
      * Mark peer as announced to
      */
     fun markPeerAsAnnouncedTo(peerID: String) {
-        announcedToPeers.add(peerID)
         registry.markAnnouncedTo(peerID)
     }
 
@@ -480,8 +471,6 @@ class PeerManager(
             registry.clear()
         }
         peerRSSI.clear()
-        announcedPeers.clear()
-        announcedToPeers.clear()
 
         // Also clear fingerprint mappings
         fingerprintManager.clearAllFingerprints()
@@ -509,8 +498,8 @@ class PeerManager(
                 val direct = if (info.isDirectConnection) "DIRECT" else "ROUTED"
                 appendLine("  - $peerID (${info.nickname})$addressInfo - $status/$direct, last seen ${timeSince}s ago, RSSI: $rssi")
             }
-            appendLine("Announced Peers: ${announcedPeers.size}")
-            appendLine("Announced To Peers: ${announcedToPeers.size}")
+            appendLine("Announced Peers: ${registry.announcedPeerCount()}")
+            appendLine("Announced To Peers: ${registry.announcedToPeerCount()}")
         }
     }
 
@@ -574,8 +563,6 @@ class PeerManager(
         stalePeerIDs.forEach { peerID ->
             Log.d(TAG, "Removing stale peer: $peerID")
             peerRSSI.remove(peerID)
-            announcedPeers.remove(peerID)
-            announcedToPeers.remove(peerID)
             fingerprintManager.removePeer(peerID)
             try { delegate?.onPeerRemoved(peerID) } catch (_: Exception) {}
         }

@@ -4,12 +4,11 @@ import android.util.Log
 import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.util.toHexString
+import com.bitchat.core.PacketDeduplicator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import java.util.Collections
-import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -60,12 +59,9 @@ object TransportBridgeService {
     }
 
     private val transports = ConcurrentHashMap<String, TransportLayer>()
-    private val seenPackets = Collections.synchronizedMap(
-        object : LinkedHashMap<String, Long>(MAX_SEEN_PACKETS, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean {
-                return size > MAX_SEEN_PACKETS
-            }
-        }
+    private val seenPackets = PacketDeduplicator(
+        capacity = MAX_SEEN_PACKETS.toUInt(),
+        ttlMs = SEEN_PACKET_TTL_MS.toULong()
     )
     private data class PreparedForward(
         val packet: BitchatPacket,
@@ -253,14 +249,9 @@ object TransportBridgeService {
 
         val key = "$kind:${logicalPacketId(packet)}"
         val now = System.currentTimeMillis()
-        synchronized(seenPackets) {
-            pruneSeen(now)
-            val previous = seenPackets[key]
-            if (previous != null && now - previous < SEEN_PACKET_TTL_MS) {
-                Log.d(TAG, "Dropping duplicate bridged packet type ${packet.type}")
-                return null
-            }
-            seenPackets[key] = now
+        if (!seenPackets.checkAndInsertKey(key.toByteArray(), now.coerceAtLeast(0L).toULong())) {
+            Log.d(TAG, "Dropping duplicate bridged packet type ${packet.type}")
+            return null
         }
 
         return PreparedForward(
@@ -271,21 +262,10 @@ object TransportBridgeService {
     }
 
     private fun releaseSeenPacket(prepared: PreparedForward) {
-        synchronized(seenPackets) {
-            if (seenPackets[prepared.seenKey] == prepared.reservedAtMs) {
-                seenPackets.remove(prepared.seenKey)
-            }
-        }
-    }
-
-    private fun pruneSeen(now: Long) {
-        val iterator = seenPackets.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (now - entry.value > SEEN_PACKET_TTL_MS) {
-                iterator.remove()
-            }
-        }
+        seenPackets.removeKeyIfTimestamp(
+            prepared.seenKey.toByteArray(),
+            prepared.reservedAtMs.coerceAtLeast(0L).toULong()
+        )
     }
 
     private fun logicalPacketId(packet: BitchatPacket): String =

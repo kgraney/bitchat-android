@@ -131,34 +131,38 @@ class GroupOutbox(private val vault: GroupVault) {
         if (isLoaded) vault.save(GroupStorageCoding.encodeOutbox(next))
     }
 
-    private fun toCore(message: OutboxMessage): CoreGroupOutboxEntry = CoreGroupOutboxEntry(
-        conversationId = message.conversationID,
-        messageId = message.messageID,
-        epoch = message.epoch.toUInt(),
-        payload = message.payload.bytes,
-        waiting = message.waiting.entries.map { (fp, attempts) ->
-            CoreOutboxWaitingMember(fp, attempts.coerceAtLeast(0).toUInt())
-        },
-        sentOverMesh = message.sentOverMesh,
-        confirmedByRelay = message.confirmedByRelay,
-        createdAtMs = message.createdAtMs.coerceAtLeast(0L).toULong()
-    )
-
-    private fun fromCore(entry: CoreGroupOutboxEntry): OutboxMessage = OutboxMessage(
-        conversationID = entry.conversationId,
-        messageID = entry.messageId,
-        epoch = entry.epoch.toLong(),
-        payload = SealedPayload(entry.payload),
-        waiting = entry.waiting.associate { it.fingerprint to it.failedAttempts.toInt() },
-        sentOverMesh = entry.sentOverMesh,
-        confirmedByRelay = entry.confirmedByRelay,
-        createdAtMs = entry.createdAtMs.toLong()
-    )
-
     companion object {
         const val MAX_PER_GROUP = 100
         const val MAX_TOTAL = 400
         const val MAX_TOTAL_BYTES = 4 * 1024 * 1024
         const val MAX_AGE_MS = 24 * 60 * 60 * 1000L
+
+        internal fun toCoreEntry(message: OutboxMessage): CoreGroupOutboxEntry = CoreGroupOutboxEntry(
+            conversationId = message.conversationID,
+            messageId = message.messageID,
+            epoch = message.epoch.toUInt(),
+            payload = message.payload.bytes,
+            waiting = message.waiting.entries.map { (fp, attempts) ->
+                CoreOutboxWaitingMember(fp, attempts.coerceAtLeast(0).toUInt())
+            },
+            sentOverMesh = message.sentOverMesh,
+            confirmedByRelay = message.confirmedByRelay,
+            createdAtMs = message.createdAtMs.coerceAtLeast(0L).toULong()
+        )
+
+        internal fun fromCoreEntry(entry: CoreGroupOutboxEntry): OutboxMessage = OutboxMessage(
+            conversationID = entry.conversationId,
+            messageID = entry.messageId,
+            epoch = entry.epoch.toLong(),
+            payload = SealedPayload(entry.payload),
+            waiting = entry.waiting.associate { it.fingerprint to it.failedAttempts.toInt() },
+            sentOverMesh = entry.sentOverMesh,
+            confirmedByRelay = entry.confirmedByRelay,
+            createdAtMs = entry.createdAtMs.toLong()
+        )
     }
+
+    private fun toCore(message: OutboxMessage): CoreGroupOutboxEntry = toCoreEntry(message)
+
+    private fun fromCore(entry: CoreGroupOutboxEntry): OutboxMessage = fromCoreEntry(entry)
 }

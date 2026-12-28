@@ -393,7 +393,7 @@ private fun GroupRegistryRecordFfi.toAndroid(): GroupRecord = GroupRecord(
     addedAtMs = addedAtMs
 )
 
-private fun GroupSnapshot.toCore(): GroupRegistrySnapshotFfi = GroupRegistrySnapshotFfi(
+internal fun GroupSnapshot.toCore(): GroupRegistrySnapshotFfi = GroupRegistrySnapshotFfi(
     records = records.values.map { it.toCore() },
     departedEpochs = departedEpochs.mapNotNull { (conversationID, epoch) ->
         GroupIds.groupID(conversationID)?.let { gid ->
@@ -402,7 +402,7 @@ private fun GroupSnapshot.toCore(): GroupRegistrySnapshotFfi = GroupRegistrySnap
     }
 )
 
-private fun GroupRegistrySnapshotFfi.toAndroid(): GroupSnapshot = GroupSnapshot(
+internal fun GroupRegistrySnapshotFfi.toAndroid(): GroupSnapshot = GroupSnapshot(
     records = records.associate { rec ->
         val androidRec = rec.toAndroid()
         androidRec.group.peerID to androidRec

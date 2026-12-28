@@ -7,6 +7,11 @@ import com.bitchat.android.model.BitchatMessage
 import com.bitchat.android.model.BitchatMessageType
 import com.bitchat.android.model.DeliveryStatus
 import com.bitchat.android.model.MessageAuthor
+import com.bitchat.core.publicMessageContentKey
+import com.bitchat.core.publicMessageIsDigest
+import com.bitchat.core.publicMessageIsReconstructedRecording
+import com.bitchat.core.publicMessageRecordingKey
+import com.bitchat.core.publicMessageRecordingKeyFromPath
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -531,14 +536,12 @@ internal class NearbyHistory(
     private fun JSONArray.strings(): List<String> = List(length(), ::getString)
 }
 
-/** By what a public message is recognised when it arrives again, possibly under another ID. */
+/**
+ * By what a public message is recognised when it arrives again, possibly under another ID.
+ * Digest and recording-key derivation are delegated to `bitchat-core`.
+ */
 internal object PublicMessageKeys {
-    /** Tells a digest from an ID, which may be a hash as well. */
-    private const val DIGEST_PREFIX = "#"
-
-    fun isDigest(key: String): Boolean = key.startsWith(DIGEST_PREFIX)
-
-    private val RECORDING = Regex("^(?:voice|video)_(?:live_)?([0-9a-fA-F]{16})(?:[_.]| \\(\\d+\\)).*")
+    fun isDigest(key: String): Boolean = publicMessageIsDigest(key)
 
     fun of(message: BitchatMessage): Set<String> =
         setOfNotNull(message.id, content(message), recording(message))
@@ -547,37 +550,30 @@ internal object PublicMessageKeys {
      * Radio copies of one message may carry different IDs. Bridged ones are told apart by the ID of
      * their event alone. A digest, so that what was deleted is not kept in another place.
      */
-    fun content(message: BitchatMessage): String? {
-        if (message.isBridged) return null
-        return digest(
-            message.senderPeerID ?: message.sender,
-            message.timestamp.time.toString(),
-            message.type.name,
-            message.channel ?: "",
-            message.content
-        )
-    }
+    fun content(message: BitchatMessage): String? = publicMessageContentKey(
+        isBridged = message.isBridged,
+        sender = message.sender,
+        senderPeerId = message.senderPeerID,
+        timestampMs = message.timestamp.time,
+        messageTypeName = message.type.name,
+        channel = message.channel,
+        content = message.content
+    )
 
     /** What the live stream of a person and the finished recording they send after it have in common. */
-    fun recording(message: BitchatMessage): String? {
-        if (message.type != BitchatMessageType.Audio && message.type != BitchatMessageType.Video) return null
-        val sender = message.senderPeerID ?: return null
-        val streamID = RECORDING.matchEntire(File(message.content).name)?.groupValues?.get(1) ?: return null
-        return recording(sender, message.type, streamID)
-    }
+    fun recording(message: BitchatMessage): String? = publicMessageRecordingKeyFromPath(
+        senderPeerId = message.senderPeerID,
+        messageTypeName = message.type.name,
+        contentPath = message.content
+    )
 
     fun recording(senderPeerID: String, type: BitchatMessageType, streamID: String): String =
-        digest("recording", senderPeerID.lowercase(), type.name, streamID.lowercase())
+        publicMessageRecordingKey(senderPeerID, type.name, streamID)
 
     /** Whether the file was put together here from live packets, and so may have gaps. */
-    fun isReconstructed(message: BitchatMessage): Boolean {
-        val sender = message.senderPeerID ?: return false
-        return recording(message) != null &&
-            File(message.content).name.contains("_${sender}_mesh", ignoreCase = true)
-    }
-
-    private fun digest(vararg parts: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(parts.joinToString("\u001F").toByteArray(Charsets.UTF_8))
-            .joinToString("", prefix = DIGEST_PREFIX) { "%02x".format(it) }
+    fun isReconstructed(message: BitchatMessage): Boolean = publicMessageIsReconstructedRecording(
+        senderPeerId = message.senderPeerID,
+        messageTypeName = message.type.name,
+        contentPath = message.content
+    )
 }

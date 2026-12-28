@@ -5,6 +5,8 @@ import com.bitchat.core.CrewMemberPin as CoreCrewMemberPin
 import com.bitchat.core.CrewRadarState as CoreCrewRadarState
 import com.bitchat.core.CrewShare as CoreCrewShare
 import com.bitchat.core.CrewShareDuration as CoreCrewShareDuration
+import com.bitchat.core.CrewTimedCheckIn as CoreCrewTimedCheckIn
+import com.bitchat.core.CrewTimedLocation as CoreCrewTimedLocation
 import com.bitchat.core.crewRelativeVector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -40,6 +42,18 @@ data class CrewMemberPin(
             else -> copy(location = liveLocation, checkIn = liveCheckIn)
         }
     }
+
+    internal fun toCore(): CoreCrewMemberPin = CoreCrewMemberPin(
+        fingerprint = fingerprint,
+        nickname = nickname,
+        location = location?.let {
+            CoreCrewTimedLocation(it.value.toCore(), it.sentAtMs, it.expiresAtMs)
+        },
+        checkIn = checkIn?.let {
+            CoreCrewTimedCheckIn(it.value.toCore(), it.sentAtMs, it.expiresAtMs)
+        },
+        updatedAtMs = updatedAtMs
+    )
 
     companion object {
         internal fun fromCore(core: CoreCrewMemberPin): CrewMemberPin = CrewMemberPin(
@@ -100,24 +114,21 @@ class CrewRadarStore(
         timestampMs: Long
     ): Boolean {
         val nowMs = clock()
-        val effectiveTimestampMs = minOf(timestampMs, nowMs)
-        val newCheckIn = telemetry.checkIn
-            ?.let { CrewTimed(it, effectiveTimestampMs, effectiveTimestampMs + CHECK_IN_TTL_MS) }
-            ?.takeIf { it.isLiveAt(nowMs) }
         return synchronized(lock) {
-            if (!core.record(
-                    conversationId = conversationID,
-                    fingerprint = fingerprint,
-                    nickname = nickname,
-                    location = telemetry.location?.toCore(),
-                    checkIn = telemetry.checkIn?.toCore(),
-                    timestampMs = timestampMs,
-                    nowMs = nowMs
-                )
-            ) return@synchronized false
-            publishPinsLocked()
-            scheduleExpiryLocked()
-            newCheckIn != null && _pins.value[conversationID]?.get(fingerprint)?.checkIn == newCheckIn
+            val outcome = core.recordWithOutcome(
+                conversationId = conversationID,
+                fingerprint = fingerprint,
+                nickname = nickname,
+                location = telemetry.location?.toCore(),
+                checkIn = telemetry.checkIn?.toCore(),
+                timestampMs = timestampMs,
+                nowMs = nowMs
+            )
+            if (outcome.changed) {
+                publishPinsLocked()
+                scheduleExpiryLocked()
+            }
+            outcome.isLatestLiveCheckIn
         }
     }
 

@@ -1,9 +1,7 @@
 package com.bitchat.android.groups
 
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.sqrt
+import com.bitchat.core.CrewRadarCenterFfi
+import com.bitchat.core.crewChooseRadarCenter
 
 /** What the crew radar is centred on, and so what its distances are measured from. */
 sealed interface CrewRadarCenter {
@@ -37,48 +35,31 @@ sealed interface CrewRadarCenter {
          * Our own pin first, then our position on this device. Without either: whoever asked
          * for help, SOS before Need help and then the latest; otherwise a lone located member,
          * or the middle of all of them. Null when no one is located.
+         *
+         * Selection priority and spherical centroid math are delegated to `bitchat-core`.
          */
         fun choose(
             myFingerprint: String,
             pins: List<CrewMemberPin>,
             localPosition: CrewLocationBeacon?
         ): CrewRadarCenter? {
-            pins.firstOrNull { it.fingerprint == myFingerprint }?.location?.value
-                ?.let { return Self(it, isShared = true) }
-            localPosition?.let { return Self(it, isShared = false) }
-
-            val located = pins.filter { it.fingerprint != myFingerprint && it.location != null }
-            if (located.isEmpty()) return null
-            val urgent = located
-                .filter { it.checkIn?.value?.status?.isUrgent == true }
-                .sortedWith(
-                    compareByDescending<CrewMemberPin> { it.checkIn?.value?.status == CrewCheckInStatus.SOS }
-                        .thenByDescending { it.checkIn?.sentAtMs }
-                        .thenBy { it.fingerprint }
+            val chosen = crewChooseRadarCenter(
+                myFingerprint = myFingerprint,
+                pins = pins.map { it.toCore() },
+                localPosition = localPosition?.toCore()
+            ) ?: return null
+            return when (chosen) {
+                is CrewRadarCenterFfi.SelfPin -> Self(
+                    location = CrewLocationBeacon.fromCore(chosen.location),
+                    isShared = chosen.isShared
                 )
-                .firstOrNull()
-            if (urgent != null) return Member(urgent, urgent.location!!.value)
-            if (located.size == 1) return Member(located[0], located[0].location!!.value)
-            return middleOf(located.map { it.location!!.value })
-                ?: located.minBy { it.fingerprint }.let { Member(it, it.location!!.value) }
-        }
-
-        /** The middle on the sphere, so that it also works across the antimeridian. */
-        private fun middleOf(locations: List<CrewLocationBeacon>): Middle? {
-            var x = 0.0
-            var y = 0.0
-            var z = 0.0
-            locations.forEach {
-                val lat = Math.toRadians(it.latitude)
-                val lon = Math.toRadians(it.longitude)
-                x += cos(lat) * cos(lon)
-                y += cos(lat) * sin(lon)
-                z += sin(lat)
+                is CrewRadarCenterFfi.Member -> {
+                    val memberPin = pins.firstOrNull { it.fingerprint == chosen.fingerprint }
+                        ?: return null
+                    Member(memberPin, CrewLocationBeacon.fromCore(chosen.location))
+                }
+                is CrewRadarCenterFfi.Middle -> Middle(chosen.latitude, chosen.longitude)
             }
-            val horizontal = sqrt(x * x + y * y)
-            // Spread evenly around the globe: there is no middle.
-            if (horizontal < 1e-9 && kotlin.math.abs(z) < 1e-9) return null
-            return Middle(Math.toDegrees(atan2(z, horizontal)), Math.toDegrees(atan2(y, x)))
         }
     }
 }
